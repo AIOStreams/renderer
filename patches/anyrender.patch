@@ -1,0 +1,22 @@
+diff --git a/crates/anyrender/src/lib.rs b/crates/anyrender/src/lib.rs
+index 0f2b5c5..628c611 100644
+--- a/crates/anyrender/src/lib.rs
++++ b/crates/anyrender/src/lib.rs
+@@ -302,6 +302,17 @@ pub trait PaintScene: RenderContext {
+ 
+     // --- Provided methods
+ 
++    /// Starts content that looked the same the last time it was drawn with this `id` and `version`, but for
++    /// where `transform` puts it. Returns false if the scene already has it, so it needn't be drawn again;
++    /// otherwise it is drawn and closed with [`end_group`](Self::end_group).
++    fn begin_group(&mut self, id: u64, version: u64, transform: Affine) -> bool {
++        let _ = (id, version, transform);
++        true
++    }
++
++    fn end_group(&mut self) {}
++
++
+     /// Append a recorded Scene Fragment to the current scene
+     fn append_scene(&mut self, scene: Scene, scene_transform: Affine) {
+         scene.replay(self, scene_transform);

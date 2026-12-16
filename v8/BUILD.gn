@@ -1,0 +1,17 @@
+# Read from inside V8's tree, where build.sh puts this folder.
+shared_library("script") {
+  sources = [
+    "script.cc",
+    "script.h",
+  ]
+  deps = [
+    "//:v8",
+    "//:v8_libbase",
+    "//:v8_libplatform",
+  ]
+  include_dirs = [ "." ]
+  configs -= [ "//build/config/gcc:symbol_visibility_hidden" ]
+  configs += [ "//build/config/gcc:symbol_visibility_default" ]
+  ldflags = [ "-Wl,--version-script=" + rebase_path("exports.txt", root_build_dir) ]
+  inputs = [ "exports.txt" ]
+}

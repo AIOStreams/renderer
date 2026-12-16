@@ -1,0 +1,10 @@
+target/
+node_modules/
+build/
+.gradle/
+local.properties
+/sources/
+/v8/prebuilt/
+/dom/dist/
+/android/src/main/jniLibs/
+/android/src/main/assets/

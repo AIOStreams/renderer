@@ -1,0 +1,362 @@
+//! What scripts can call as `host.<name>`. `dom/src/host.ts` has their types.
+use crate::Field;
+use crate::net::Request;
+use crate::page::{Page, with};
+use crate::pictures::Loaded;
+use crate::saved::Job;
+use script::{Arg, Call, RawCall};
+use std::ffi::c_int;
+use std::io::Read;
+use url::{Url, quirks};
+
+/// The widest a picture is decoded for the page to read.
+const WIDEST_BITMAP: u32 = 640;
+
+type Handler = fn(&mut Page, &Call);
+
+pub const ALL: &[(&str, Handler)] = &[
+    // The page's tree
+    ("createElement", |p, c| {
+        p.document.create_element(c.node(0), c.text(1), c.flag(2))
+    }),
+    ("createText", |p, c| {
+        p.document.create_text(c.node(0), c.text(1))
+    }),
+    ("setText", |p, c| p.document.set_text(c.node(0), c.text(1))),
+    ("setAttribute", |p, c| {
+        p.document
+            .set_attribute(c.node(0), c.text(1), c.text_if_any(2))
+    }),
+    ("setStyle", |p, c| {
+        p.document.set_style(c.node(0), c.text(1), c.text_if_any(2))
+    }),
+    ("setSheet", set_sheet),
+    ("insert", |p, c| {
+        p.document.insert(c.node(0), c.node(1), some(c.node(2)))
+    }),
+    ("remove", |p, c| p.document.remove(c.node(0))),
+    ("forget", |p, c| p.document.forget(c.node(0))),
+    ("setFocus", |p, c| p.document.set_focus(some(c.node(0)))),
+    // What it looks like
+    ("rect", rect),
+    ("metrics", metrics),
+    ("scrollTo", |p, c| {
+        p.document.scroll_to(c.node(0), c.number(1), c.number(2))
+    }),
+    ("computedStyle", |p, c| {
+        c.give_text(&p.document.computed_style(c.node(0), c.text(1)))
+    }),
+    ("watchSize", |p, c| {
+        p.document.watch_size(c.node(0), c.flag(1))
+    }),
+    ("matches", |p, c| {
+        c.give_bool(p.document.matches(c.node(0), c.text(1)))
+    }),
+    ("closest", |p, c| {
+        give_node(c, p.document.closest(c.node(0), c.text(1)))
+    }),
+    ("query", |p, c| {
+        give_node(c, p.document.query(some(c.node(0)), c.text(1)))
+    }),
+    ("queryAll", query_all),
+    ("atPoint", |p, c| {
+        give_node(
+            c,
+            p.document.at_point(c.number(0) as f32, c.number(1) as f32),
+        )
+    }),
+    // Files and requests
+    ("runScript", |p, c| {
+        p.scripts.push_back((c.node(0), c.text(1).into()))
+    }),
+    ("read", read),
+    ("fetch", fetch),
+    ("loadPicture", load_picture),
+    ("openBitmap", open_bitmap),
+    ("readBitmap", read_bitmap),
+    ("closeBitmap", |p, c| drop(p.bitmaps.remove(&c.node(0)))),
+    ("showCanvas", show_canvas),
+    ("connect", |p, c| {
+        p.sockets.connect(c.node(0), c.text(1).into())
+    }),
+    ("send", |p, c| p.sockets.send(c.node(0), c.text(1).into())),
+    ("disconnect", |p, c| p.sockets.close(c.node(0))),
+    // What is saved
+    ("storage", storage),
+    ("setStorage", |p, c| {
+        drop(std::fs::write(&p.storage, c.text(0)))
+    }),
+    ("database", database),
+    // The app
+    ("post", |p, c| p.app.on_message(c.text(0))),
+    ("openLink", |p, c| p.app.on_link(c.text(0))),
+    ("reload", |p, _| p.is_reloading = true),
+    ("field", field),
+    // Odds and ends
+    ("now", |p, c| c.give(p.began.elapsed().as_secs_f64() * 1e3)),
+    ("log", |_, c| log::info!(target: "page", "{}", c.text(0))),
+    ("encode", |_, c| c.give_bytes(c.text(0).as_bytes())),
+    ("decode", |_, c| {
+        c.give_text(&String::from_utf8_lossy(c.bytes(0)))
+    }),
+    ("random", random),
+    ("parseUrl", parse_url),
+    ("changeUrl", change_url),
+    #[cfg(feature = "inspect")]
+    ("reply", |p, c| p.reply = c.text(0).into()),
+    #[cfg(feature = "inspect")]
+    ("stats", |p, c| {
+        c.give_text(&format!("{:?}, heap {:?} MB", p.stats, p.script.heap()))
+    }),
+];
+
+pub extern "C" fn handle(call: *mut RawCall, op: c_int) {
+    let call = unsafe { Call::new(call) };
+    with(|page| ALL[op as usize].1(page, &call));
+}
+
+fn some(node: u32) -> Option<u32> {
+    (node > 0).then_some(node)
+}
+
+fn give_node(call: &Call, node: Option<u32>) {
+    call.give(node.unwrap_or(0) as f64);
+}
+
+/// What a page may name is never outside its app.
+fn file(page: &Page, path: &str) -> Option<Vec<u8>> {
+    if path.contains("..") {
+        None
+    } else {
+        page.files.read(path)
+    }
+}
+
+fn set_sheet(page: &mut Page, call: &Call) {
+    let path = call.text(1);
+    if let Some(css) = file(page, path) {
+        page.document
+            .set_sheet(call.node(0), path, &String::from_utf8_lossy(&css));
+    }
+}
+
+fn rect(page: &mut Page, call: &Call) {
+    let r = page.document.rect(call.node(0));
+    page.script
+        .set_numbers(&[r.x0, r.y0, r.width(), r.height()]);
+}
+
+fn metrics(page: &mut Page, call: &Call) {
+    let m = page.document.metrics(call.node(0));
+    let pairs = [
+        m.scroll,
+        m.scroll_size,
+        m.client_size,
+        m.offset,
+        m.offset_size,
+    ];
+    page.script
+        .set_numbers(pairs.map(|(a, b)| [a, b]).as_flattened());
+}
+
+fn query_all(page: &mut Page, call: &Call) {
+    let found = page.document.query_all(some(call.node(0)), call.text(1));
+    call.give_numbers(&found.into_iter().map(f64::from).collect::<Vec<_>>());
+}
+
+fn read(page: &mut Page, call: &Call) {
+    if let Some(file) = file(page, call.text(0)) {
+        call.give_bytes(&file);
+    }
+}
+
+fn fetch(page: &mut Page, call: &Call) {
+    let id = call.number(0);
+    let request = Request {
+        method: call.text(1).into(),
+        url: call.text(2).into(),
+        headers: call.text(3).into(),
+        body: call.bytes(4).to_vec(),
+    };
+    let (client, handle) = (page.client.clone(), page.handle.clone());
+    page.requests.run(move || {
+        let answer = client.send(&request);
+        handle.answer(move |script| {
+            match answer {
+                Ok(r) => script.call(
+                    c"hostFetched",
+                    &[
+                        Arg::Number(id),
+                        Arg::Number(r.status as f64),
+                        Arg::Text(&r.url),
+                        Arg::Text(&r.headers),
+                        Arg::Bytes(&r.body),
+                    ],
+                ),
+                Err(reason) => script.call(
+                    c"hostFetched",
+                    &[Arg::Number(id), Arg::Number(0.0), Arg::Text(&reason)],
+                ),
+            };
+        });
+    });
+}
+
+/// From its address, or from the file itself when the page has it.
+fn load_picture(page: &mut Page, call: &Call) {
+    let id = call.number(0);
+    let handle = page.handle.clone();
+    let done = move |loaded: Option<Loaded>| {
+        handle.answer(move |script| {
+            let mut args = vec![Arg::Number(id)];
+            if let Some(l) = &loaded {
+                args.extend([
+                    Arg::Text(&l.name),
+                    Arg::Number(l.width as f64),
+                    Arg::Number(l.height as f64),
+                ]);
+            }
+            script.call(c"hostPicture", &args);
+        });
+    };
+    match call.text_if_any(1) {
+        Some(url) => page.pictures.fetch(url.into(), done),
+        None => page.pictures.take_file(call.bytes(2).to_vec(), done),
+    }
+}
+
+fn open_bitmap(page: &mut Page, call: &Call) {
+    let id = call.node(0);
+    let handle = page.handle.clone();
+    page.pictures
+        .open(call.text(1), WIDEST_BITMAP, move |bitmap| {
+            handle.answer(move |script| {
+                let (width, height) = bitmap.as_ref().map_or((0, 0), |b| b.dimensions());
+                if let Some(bitmap) = bitmap {
+                    with(|page| page.bitmaps.insert(id, bitmap));
+                }
+                script.call(
+                    c"hostBitmap",
+                    &[id, width, height].map(|v| Arg::Number(v as f64)),
+                );
+            });
+        });
+}
+
+/// The pixels of a part of a bitmap, at another size.
+fn read_bitmap(page: &mut Page, call: &Call) {
+    let Some(bitmap) = page.bitmaps.get(&call.node(0)) else {
+        return;
+    };
+    let [x, y, width, height, to_width, to_height] =
+        std::array::from_fn(|i| call.number(i as c_int + 1).max(0.0).round() as u32);
+    let part = image::imageops::crop_imm(bitmap, x, y, width.max(1), height.max(1));
+    call.give_bytes(&image::imageops::thumbnail(&*part, to_width, to_height));
+}
+
+fn show_canvas(page: &mut Page, call: &Call) {
+    let node = call.node(0);
+    let size = (call.number(1) as u32, call.number(2) as u32);
+    let name = page
+        .pictures
+        .take_canvas(node, size, call.bytes(3).to_vec());
+    page.document.set_attribute(node, "src", Some(&name));
+    call.give_text(&name);
+}
+
+fn storage(page: &mut Page, call: &Call) {
+    if let Ok(text) = std::fs::read_to_string(&page.storage) {
+        call.give_text(&text);
+    }
+}
+
+fn database(page: &mut Page, call: &Call) {
+    let id = call.number(0);
+    let handle = page.handle.clone();
+    let job = Job {
+        kind: call.text(1).into(),
+        store: call.text(2).into(),
+        key: call.text(3).into(),
+        value: call.text(4).into(),
+        done: Box::new(move |answer| {
+            handle.answer(move |script| {
+                let mut args = vec![Arg::Number(id)];
+                args.extend(answer.as_deref().map(Arg::Text));
+                script.call(c"hostDatabase", &args);
+            });
+        }),
+    };
+    let _ = page.saved.send(job);
+}
+
+fn field(page: &mut Page, call: &Call) {
+    let field = call.text_if_any(0).map(|kind| Field {
+        kind,
+        text: call.text(1),
+    });
+    page.app.on_field(field, call.flag(2));
+}
+
+fn random(_: &mut Page, call: &Call) {
+    let mut bytes = vec![0; call.number(0) as usize];
+    let source = std::fs::File::open("/dev/urandom");
+    if source.and_then(|mut f| f.read_exact(&mut bytes)).is_ok() {
+        call.give_bytes(&bytes);
+    }
+}
+
+/// An address's parts on a line each, in the order of `PARTS` in `dom/src/url.ts`.
+fn parts(url: &Url) -> String {
+    use quirks as q;
+    [
+        q::href(url),
+        &q::origin(url),
+        q::protocol(url),
+        q::username(url),
+        q::password(url),
+        q::host(url),
+        q::hostname(url),
+        q::port(url),
+        q::pathname(url),
+        q::search(url),
+        q::hash(url),
+    ]
+    .join("\n")
+}
+
+fn parse_url(_: &mut Page, call: &Call) {
+    let base = call.text_if_any(1).and_then(|base| Url::parse(base).ok());
+    if let Ok(url) = Url::options().base_url(base.as_ref()).parse(call.text(0)) {
+        call.give_text(&parts(&url));
+    }
+}
+
+fn change_url(_: &mut Page, call: &Call) {
+    let Ok(mut url) = Url::parse(call.text(0)) else {
+        return;
+    };
+    let value = call.text(2);
+    // One that doesn't fit leaves the address as it was.
+    let _ = match call.text(1) {
+        "protocol" => quirks::set_protocol(&mut url, value),
+        "username" => quirks::set_username(&mut url, value),
+        "password" => quirks::set_password(&mut url, value),
+        "host" => quirks::set_host(&mut url, value),
+        "hostname" => quirks::set_hostname(&mut url, value),
+        "port" => quirks::set_port(&mut url, value),
+        "pathname" => {
+            quirks::set_pathname(&mut url, value);
+            Ok(())
+        }
+        "search" => {
+            quirks::set_search(&mut url, value);
+            Ok(())
+        }
+        "hash" => {
+            quirks::set_hash(&mut url, value);
+            Ok(())
+        }
+        _ => Ok(()),
+    };
+    call.give_text(&parts(&url));
+}

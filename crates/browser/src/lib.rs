@@ -1,0 +1,166 @@
+//! Runs a web app's page: its scripts, requests, storage and frames. What shows it implements [`Screen`]
+//! and [`App`], and drives it through the [`Handle`] that [`start`] gives.
+mod calls;
+#[cfg(feature = "inspect")]
+mod inspect;
+mod net;
+mod page;
+mod pictures;
+mod saved;
+mod sockets;
+mod trace;
+
+pub use paint::Hole;
+use script::Script;
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
+
+/// A native window, by the pointer its platform has for it.
+pub struct Window(pub *mut c_void);
+unsafe impl Send for Window {}
+
+/// An OpenGL ES 3 context that can move between windows. Used on the page's thread alone.
+pub trait Screen: Send {
+    /// Makes the context current for a window. Its first call creates it.
+    fn attach(&mut self, window: Window) -> Result<(), String>;
+    fn detach(&mut self);
+    /// Shows the frame, waiting for the display when it is ahead of it.
+    fn swap(&mut self);
+    fn gl(&self) -> glow::Context;
+}
+
+/// The app's files, by their path from its index.html. Read on the page's thread.
+pub trait Files: Send + Sync {
+    fn read(&self, path: &str) -> Option<Vec<u8>>;
+}
+
+/// The text field that has focus.
+pub struct Field<'a> {
+    /// `text`, `password`, `number` and so on, as `inputmode` or `type` has it, or `textarea`.
+    pub kind: &'a str,
+    pub text: &'a str,
+}
+
+/// Hears from the page, on its thread.
+pub trait App: Send {
+    /// A message the page posted to its port.
+    fn on_message(&self, text: &str);
+    /// A link to anywhere but the page.
+    fn on_link(&self, url: &str);
+    fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool);
+    /// The page can't be shown, now or any more.
+    fn on_failed(&self, reason: &str);
+}
+
+pub struct Setup {
+    pub files: Arc<dyn Files>,
+    pub app: Box<dyn App>,
+    pub screen: Box<dyn Screen>,
+    /// What the drawing takes of a window, in device pixels, and how many of those a CSS pixel is.
+    pub size: (u32, u32),
+    pub scale: f32,
+    /// The address the page believes it was loaded from.
+    pub address: String,
+    /// Runs before any script of the page's own.
+    pub start_script: String,
+    /// The name of the port on `window` through which the page and the app talk.
+    pub port: String,
+    pub user_agent: String,
+    pub language: String,
+    /// Where pictures and compiled scripts are kept, which can be emptied, and what the page saves.
+    pub cache: PathBuf,
+    pub data: PathBuf,
+    pub is_see_through: bool,
+    /// For the JavaScript engine.
+    pub flags: String,
+}
+
+pub struct Key {
+    /// As `KeyboardEvent.key` names it.
+    pub name: String,
+    pub code: u32,
+    pub is_down: bool,
+    pub repeats: u32,
+}
+
+type Answer = Box<dyn FnOnce(Script) + Send>;
+
+enum Message {
+    Attach(Window),
+    /// Answered once the window is no longer drawn on.
+    Detach(Sender<()>),
+    Key(Key),
+    Post(String),
+    Cut(Option<Hole>),
+    Type(String),
+    /// What another thread has for the page with this number.
+    Answer(u32, Answer),
+    Stop,
+}
+
+/// Reaches the page from any thread.
+#[derive(Clone)]
+pub struct Handle {
+    to: Sender<Message>,
+    /// The page's number, as one that was loaded before may still be sent answers.
+    page: u32,
+}
+
+impl Handle {
+    fn tell(&self, message: Message) {
+        let _ = self.to.send(message);
+    }
+
+    fn answer(&self, answer: impl FnOnce(Script) + Send + 'static) {
+        self.tell(Message::Answer(self.page, Box::new(answer)));
+    }
+
+    pub fn attach(&self, window: Window) {
+        self.tell(Message::Attach(window));
+    }
+
+    /// Returns once the page has let go of its window.
+    pub fn detach(&self) {
+        let (done, is_done) = channel();
+        self.tell(Message::Detach(done));
+        let _ = is_done.recv();
+    }
+
+    pub fn key(&self, key: Key) {
+        self.tell(Message::Key(key));
+    }
+
+    /// Posts a message to the page's port.
+    pub fn post(&self, text: String) {
+        self.tell(Message::Post(text));
+    }
+
+    /// Cuts a hole in what the page draws, or fills it in again.
+    pub fn cut(&self, hole: Option<Hole>) {
+        self.tell(Message::Cut(hole));
+    }
+
+    /// What a keyboard made of the focused field's text.
+    pub fn type_text(&self, text: String) {
+        self.tell(Message::Type(text));
+    }
+
+    pub fn stop(&self) {
+        self.tell(Message::Stop);
+    }
+}
+
+/// Starts the page on a thread of its own. One to a process.
+pub fn start(setup: Setup) -> Handle {
+    let (to, from) = channel();
+    let handle = Handle { to, page: 0 };
+    let own = handle.clone();
+    std::thread::Builder::new()
+        .name("page".into())
+        .stack_size(8 << 20)
+        .spawn(move || page::run(setup, from, own))
+        .unwrap();
+    handle
+}

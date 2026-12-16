@@ -1,0 +1,7 @@
+{
+  global:
+    script_*;
+    call_*;
+  local:
+    *;
+};

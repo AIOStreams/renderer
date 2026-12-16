@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/android", "crates/browser", "crates/document", "crates/paint", "crates/script"]
+exclude = ["sources"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/AIOStreams/renderer"
+publish = false
+
+[workspace.dependencies]
+browser = { path = "crates/browser" }
+document = { path = "crates/document" }
+paint = { path = "crates/paint" }
+script = { path = "crates/script" }
+anyrender = "0.16"
+blitz-dom = { path = "sources/blitz/packages/blitz-dom", default-features = false, features = ["svg", "woff", "autofocus"] }
+blitz-html = { path = "sources/blitz/packages/blitz-html" }
+blitz-paint = { path = "sources/blitz/packages/blitz-paint", default-features = false, features = ["svg"] }
+blitz-traits = { path = "sources/blitz/packages/blitz-traits" }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+glow = "0.18"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+jni-sys = "0.4"
+kurbo = "0.13"
+log = "0.4"
+peniko = "0.6"
+rusqlite = { version = "0.37", features = ["bundled"] }
+swash = "0.2"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
+ureq = "3"
+url = "2"
+
+[patch.crates-io]
+anyrender = { path = "sources/anyrender/crates/anyrender" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+debug = 1

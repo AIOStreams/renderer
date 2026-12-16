@@ -1,0 +1,1150 @@
+diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
+index 7cf4f49..afc76a0 100644
+--- a/packages/blitz-dom/src/document.rs
++++ b/packages/blitz-dom/src/document.rs
+@@ -284,6 +284,10 @@ pub struct BaseDocument {
+     /// every node is treated as damaged on every `resolve`, so the same damage
+     /// pipeline reconstructs and relays out the whole tree.
+     pub(crate) incremental_layout: bool,
++    /// Counts the resolves, to date each node's last change by.
++    pub(crate) paint_version: u64,
++    /// Something other than a style changed sizes, such as the window's.
++    pub(crate) needs_layout: bool,
+     /// The time the document was created, on the embedder's clock
+     pub(crate) time_origin: Timestamp,
+     /// The time of the current frame, set by [`resolve_frame`](Self::resolve_frame)
+@@ -394,6 +398,9 @@ pub struct BaseDocument {
+     /// May contain multiple nodes for the same id: `get_element_by_id`
+     /// returns the first in tree order.
+     pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
++    /// Selectors scripts have asked with, as they ask with the same few all the time.
++    pub(crate) parsed_selectors:
++        std::cell::RefCell<HashMap<String, selectors::SelectorList<style::selector_parser::SelectorImpl>>>,
+     /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
+     pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
+     /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
+@@ -560,6 +567,7 @@ impl BaseDocument {
+             animations: DocumentAnimationSet::default(),
+             snapshots,
+             nodes_to_id,
++            parsed_selectors: Default::default(),
+             viewport_initialized: viewport.window_size != (0, 0),
+             viewport,
+             media_type,
+@@ -567,6 +575,8 @@ impl BaseDocument {
+             flags: DocumentFlags::empty(),
+             style_threading: config.style_threading,
+             incremental_layout: config.incremental.unwrap_or(true),
++            paint_version: 1,
++            needs_layout: true,
+             time_origin: config.time_origin,
+             frame_time: config.time_origin,
+             subdocument_depth: config.subdocument_depth,
+@@ -1493,7 +1503,43 @@ impl BaseDocument {
+         // HTML raw text and XML CDATA must retain literal entity spellings.
+         let css = self.nodes[target_id].text_content();
+         let sheet = self.make_stylesheet(&css, Origin::Author);
+-        self.add_stylesheet_for_node(sheet, target_id);
++        if !self.replace_declarations(target_id, &sheet) {
++            self.add_stylesheet_for_node(sheet, target_id);
++        }
++    }
++
++    /// Gives a node's sheet the values of one with the same selectors, restyling only what they match.
++    fn replace_declarations(&mut self, node_id: NodeId, new: &DocumentStyleSheet) -> bool {
++        use style::stylesheets::{CssRule, StylesheetInDocument};
++        let Some(old) = self.nodes_to_stylesheet.get(&node_id) else {
++            return false;
++        };
++        let mut changed = Vec::new();
++        {
++            let guard = self.guard.read();
++            let (old, new) = (old.0.contents(&guard).rules(&guard), new.0.contents(&guard).rules(&guard));
++            if old.is_empty() || old.len() != new.len() {
++                return false;
++            }
++            for pair in old.iter().zip(new) {
++                let (CssRule::Style(old), CssRule::Style(new)) = pair else {
++                    return false;
++                };
++                let (old, new) = (old.read_with(&guard), new.read_with(&guard));
++                if old.rules.is_some() || new.rules.is_some() || old.selectors != new.selectors {
++                    return false;
++                }
++                let block = new.block.read_with(&guard).clone();
++                changed.push((old.selectors.clone(), old.block.clone(), block));
++            }
++        }
++        for (selectors, block, values) in changed {
++            *block.write_with(&mut self.guard.write()) = values;
++            for id in self.query_selector_all_raw(&selectors) {
++                self.nodes[id].set_restyle_hint(RestyleHint::restyle_subtree());
++            }
++        }
++        true
+     }
+ 
+     pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
+@@ -2836,6 +2882,7 @@ impl BaseDocument {
+         if changes.is_empty() {
+             return;
+         }
++        self.needs_layout = true;
+ 
+         let media_data = make_media_data(&self.viewport, self.media_type.clone());
+         let device = self.stylist.device_mut();
+@@ -3228,6 +3275,31 @@ impl BaseDocument {
+         self.find_element_by_tag_name(&local_name!("title"))
+     }
+ 
++    /// The colour ::placeholder has in an input, its opacity included.
++    pub fn placeholder_color(&self, node_id: NodeId) -> Option<style::color::AbsoluteColor> {
++        let node = self.get_node(node_id)?;
++        let own = node.primary_styles()?;
++        let guard = self.guard.read();
++        let style = self.stylist.lazily_compute_pseudo_element_style(
++            &StylesheetGuards::same(&guard),
++            crate::stylo::BlitzNode(node),
++            &style::selector_parser::PseudoElement::Placeholder,
++            style::stylist::RuleInclusion::All,
++            &own,
++            false,
++            None,
++        );
++        let mut color = own.clone_color();
++        match style {
++            Some(s) => {
++                color = s.clone_color();
++                color.alpha *= s.clone_opacity();
++            }
++            None => color.alpha *= 0.5,
++        }
++        Some(color)
++    }
++
+     pub fn with_text_input(
+         &mut self,
+         node_id: NodeId,
+@@ -3272,7 +3344,7 @@ impl BaseDocument {
+             let Some(element) = node.element_data() else {
+                 return false;
+             };
+-            element.name.local == local_name!("canvas") && element.has_attr(local_name!("src"))
++            matches!(element.special_data, SpecialElementData::Canvas(_))
+         })
+     }
+ 
+diff --git a/packages/blitz-dom/src/layout/construct.rs b/packages/blitz-dom/src/layout/construct.rs
+index 9f9225a..ab3a731 100644
+--- a/packages/blitz-dom/src/layout/construct.rs
++++ b/packages/blitz-dom/src/layout/construct.rs
+@@ -930,12 +930,15 @@ fn create_text_editor(
+     } else {
+         node.attr(local_name!("value")).unwrap_or("").to_string()
+     };
++    let placeholder = node.attr(local_name!("placeholder")).unwrap_or("").to_string();
+     let is_focussed = node.is_focussed();
+     let element = &mut node.data.downcast_element_mut().unwrap();
+     if !matches!(element.special_data, SpecialElementData::TextInput(_)) {
+         let mut text_input_data = TextInputData::new(is_multiline);
+         let editor = &mut text_input_data.editor;
+-        editor.set_text(&initial_text);
++        let empty = initial_text.is_empty() && !placeholder.is_empty();
++        editor.set_text(if empty { &placeholder } else { &initial_text });
++        text_input_data.shows_placeholder = empty;
+         element.special_data = SpecialElementData::TextInput(text_input_data);
+ 
+         // An input focused before its editor existed (e.g. focused before the first layout)
+diff --git a/packages/blitz-dom/src/layout/damage.rs b/packages/blitz-dom/src/layout/damage.rs
+index 65d8386..ae6ea73 100644
+--- a/packages/blitz-dom/src/layout/damage.rs
++++ b/packages/blitz-dom/src/layout/damage.rs
+@@ -305,6 +305,7 @@ impl BaseDocument {
+         if !has_damage && !node.has_damaged_descendants() && !is_anonymous {
+             return;
+         }
++        node.paint_version.set(self.paint_version);
+         let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
+         let children = std::mem::take(&mut node.children);
+         let (before, after) = (node.before(), node.after());
+diff --git a/packages/blitz-dom/src/layout/inline/layout.rs b/packages/blitz-dom/src/layout/inline/layout.rs
+index e083856..9c36807 100644
+--- a/packages/blitz-dom/src/layout/inline/layout.rs
++++ b/packages/blitz-dom/src/layout/inline/layout.rs
+@@ -1081,6 +1081,14 @@ impl LayoutPassState<'_> {
+             }
+         }
+ 
++        let limit = self.nodes[node_id]
++            .primary_styles()
++            .and_then(|style| crate::node::line_limit(&style));
++        if let Some(limit) = limit.filter(|limit| *limit < line_count) {
++            let shown = inline_layout.layout.lines().take(limit);
++            height = shown.map(|line| line.metrics().line_height).sum();
++        }
++
+         let height = height / scale;
+         #[cfg(feature = "floats")]
+         let height = if is_bfc_root {
+diff --git a/packages/blitz-dom/src/layout/paint_tree.rs b/packages/blitz-dom/src/layout/paint_tree.rs
+index c12f561..dd29aa9 100644
+--- a/packages/blitz-dom/src/layout/paint_tree.rs
++++ b/packages/blitz-dom/src/layout/paint_tree.rs
+@@ -31,17 +31,37 @@ use taffy::{Point, Rect};
+ /// Walks `Node::containing_block` (the out-of-flow containing block for boxes
+ /// hoisted by Taffy, otherwise `layout_parent`, which is set for every layout
+ /// child by `resolve_layout_children`, anonymous blocks included).
+-pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: NodeId) -> Point<f32> {
+-    let child = &tree[child_id];
+-    let mut position = Point::ZERO;
+-    let mut current = child.containing_block();
++pub fn hoisted_child_position(
++    tree: &NodeTree,
++    sc_root_id: NodeId,
++    child_id: NodeId,
++) -> Point<f32> {
++    /// Adds up the boxes from `from` outwards, stopping at `until`, and says whether it was met.
++    fn walk(tree: &NodeTree, from: Option<NodeId>, until: Option<NodeId>) -> (Point<f32>, bool) {
++        let mut position = Point::ZERO;
++        let mut current = from;
++        while let Some(id) = current {
++            if Some(id) == until {
++                return (position, true);
++            }
++            let Some(node) = tree.get(id) else { break };
++            let location = node.final_layout().location;
++            let scroll_offset = *node.scroll_offset();
++            position.x += location.x - scroll_offset.x as f32;
++            position.y += location.y - scroll_offset.y as f32;
++            current = node.containing_block();
++        }
++        (position, false)
++    }
++    let Some(child) = tree.get(child_id) else { return Point::ZERO };
++    let (mut position, met) = walk(tree, child.containing_block(), Some(sc_root_id));
+ 
+     // A fixed-position box whose containing block is the root element is
+     // positioned against the viewport and does not scroll with it: cancel the
+-    // scroll the walk below (or the stacking-context root itself) applies.
++    // scroll the walk above (or the stacking-context root itself) applies.
+     // A fixed box contained by a transformed ancestor scrolls with it.
+     if child.position() == Position::Fixed
+-        && let Some(cb) = current.and_then(|id| tree.get(id))
++        && let Some(cb) = child.containing_block().and_then(|id| tree.get(id))
+         && cb.is_root_element()
+     {
+         let scroll_offset = *cb.scroll_offset();
+@@ -49,19 +69,12 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
+         position.x += scroll_offset.x as f32 + viewport_scroll.x as f32;
+         position.y += scroll_offset.y as f32 + viewport_scroll.y as f32;
+     }
+-
+-    while let Some(id) = current {
+-        if id == sc_root_id {
+-            break;
+-        }
+-        let Some(node) = tree.get(id) else {
+-            break;
+-        };
+-        let location = node.final_layout().location;
+-        let scroll_offset = *node.scroll_offset();
+-        position.x += location.x - scroll_offset.x as f32;
+-        position.y += location.y - scroll_offset.y as f32;
+-        current = node.containing_block();
++    // A box contained further up than the context that paints it is placed by where both are on the page.
++    if !met && let Some(root) = tree.get(sc_root_id) {
++        let (around, _) = walk(tree, root.containing_block(), None);
++        let own = root.final_layout().location;
++        position.x -= around.x + own.x;
++        position.y -= around.y + own.y;
+     }
+     position
+ }
+@@ -371,12 +384,12 @@ impl BaseDocument {
+                 while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
+                     && anchor == index
+                 {
+-                    self.attach_hoisted_past_parent(hoisted_id, is_flex_or_grid, &mut entries);
++                    self.attach_hoisted_past_parent(node_id, hoisted_id, is_flex_or_grid, &mut entries);
+                     next_hoisted += 1;
+                 }
+             }
+             for &(_, hoisted_id) in &hoisted_past_parent[next_hoisted..] {
+-                self.attach_hoisted_past_parent(hoisted_id, is_flex_or_grid, &mut entries);
++                self.attach_hoisted_past_parent(node_id, hoisted_id, is_flex_or_grid, &mut entries);
+             }
+ 
+             self.scratch.keyed_children[keyed_base..].sort_by_key(|&(paint_order, _)| paint_order);
+@@ -423,6 +436,19 @@ impl BaseDocument {
+         }
+     }
+ 
++    /// The stacking context nearest to `id` below `node_id`, if there is one.
++    fn stacking_context_within(&self, node_id: NodeId, id: NodeId) -> Option<NodeId> {
++        let mut current = self.nodes.get(id)?.layout_parent.get()?;
++        while current != node_id {
++            let node = self.nodes.get(current)?;
++            if node.stacking_context.is_some() {
++                return Some(current);
++            }
++            current = node.layout_parent.get()?;
++        }
++        None
++    }
++
+     /// Visit an out-of-flow box hoisted to its containing block past its
+     /// layout parent and place it in the paint lists: z-indexed boxes go to
+     /// the enclosing stacking context like any other z-indexed positioned
+@@ -430,19 +456,31 @@ impl BaseDocument {
+     /// positioned boxes (the caller's stable sort keeps tree order).
+     fn attach_hoisted_past_parent(
+         &mut self,
++        node_id: NodeId,
+         child_id: NodeId,
+         is_flex_or_grid: bool,
+         entries: &mut ThinVec<HoistedPaintChild>,
+     ) {
++        let is_sc_root = self.nodes[child_id].is_stacking_context_root(false);
+         self.build_paint_tree_impl(
+             child_id,
+-            match self.nodes[child_id].is_stacking_context_root(false) {
++            match is_sc_root {
+                 true => None,
+                 false => Some(entries),
+             },
+         );
+ 
+         let z_index = self.nodes[child_id].z_index();
++        // Nothing paints outside the nearest stacking context, whatever contains the box. That context is
++        // already built, as it comes before its ancestor here is done.
++        if is_sc_root && let Some(context) = self.stacking_context_within(node_id, child_id) {
++            let sc = self.nodes[context].stacking_context.as_mut().unwrap();
++            sc.children.retain(|c| c.node_id != child_id);
++            sc.children.push(HoistedPaintChild::new(child_id, z_index));
++            sc.sort();
++            sc.hoisted_content_bbox.set((0, Rect::ZERO));
++            return;
++        }
+         if z_index != 0 {
+             entries.push(HoistedPaintChild::new(child_id, z_index));
+         } else {
+diff --git a/packages/blitz-dom/src/mutator.rs b/packages/blitz-dom/src/mutator.rs
+index d43f905..f3c72e6 100644
+--- a/packages/blitz-dom/src/mutator.rs
++++ b/packages/blitz-dom/src/mutator.rs
+@@ -401,14 +401,17 @@ impl DocumentMutator<'_> {
+             element.classes = crate::node::parse_classes(value);
+         }
+ 
+-        if *attr == local_name!("value") {
++        if *attr == local_name!("value") || *attr == local_name!("placeholder") {
++            let placeholder = element.attr(local_name!("placeholder")).unwrap_or("").to_string();
++            let value = element.attr(local_name!("value")).unwrap_or("").to_string();
+             if let Some(input_data) = element.text_input_data_mut() {
+                 // Update text input value
+-                if input_data.editor.raw_text() != value {
+-                    input_data.set_text(
++                if input_data.shows_placeholder || input_data.editor.raw_text() != value {
++                    input_data.set_value(
+                         &mut self.doc.font_ctx.lock().unwrap(),
+                         &mut self.doc.layout_ctx,
+-                        value,
++                        &value,
++                        &placeholder,
+                     );
+                     if self.doc.focus_node_id == Some(node_id) {
+                         self.doc.focused_input_committed_value =
+@@ -551,12 +554,14 @@ impl DocumentMutator<'_> {
+ 
+         // Update text input value
+         if name.local == local_name!("value") {
++            let placeholder = element.attr(local_name!("placeholder")).unwrap_or("").to_string();
+             if let Some(input_data) = element.text_input_data_mut() {
+                 if input_data.editor.raw_text() != "" {
+-                    input_data.set_text(
++                    input_data.set_value(
+                         &mut self.doc.font_ctx.lock().unwrap(),
+                         &mut self.doc.layout_ctx,
+                         "",
++                        &placeholder,
+                     );
+                     if self.doc.focus_node_id == Some(node_id) {
+                         self.doc.focused_input_committed_value =
+@@ -1321,6 +1326,13 @@ impl<'doc> DocumentMutator<'doc> {
+                 node.set_has_snapshot(false);
+             }
+ 
++            // The slot's next node would have the same handle there, and take these over.
++            #[cfg(not(target_pointer_width = "64"))]
++            {
++                let opaque_id = node.opaque();
++                doc.animations.sets.write().retain(|key, _| key.node != opaque_id);
++            }
++
+             // If the node has an "id" attribute remove it from the ID map.
+             if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
+                 doc.remove_from_id_map(&id_attr, node_id);
+@@ -1551,6 +1563,9 @@ impl<'doc> DocumentMutator<'doc> {
+                     custom_paint_source_id,
+                 });
+                 node.element_data_mut().unwrap().special_data = canvas_data;
++            } else {
++                // Any other source is a picture of what has been drawn on it.
++                self.load_image(target_id);
+             }
+         }
+     }
+diff --git a/packages/blitz-dom/src/net.rs b/packages/blitz-dom/src/net.rs
+index 2c36681..05664a1 100644
+--- a/packages/blitz-dom/src/net.rs
++++ b/packages/blitz-dom/src/net.rs
+@@ -591,6 +591,11 @@ impl NetHandler for ResourceHandler<ImageHandler> {
+ 
+ impl ImageHandler {
+     fn parse(&self, bytes: Bytes) -> Result<Resource, String> {
++        // A host that decodes pictures itself sends only the size and the key it knows each by.
++        if let Some(rest) = bytes.strip_prefix(b"HOSTIMG\0") {
++            let at = |i: usize| u32::from_le_bytes(rest[i..i + 4].try_into().unwrap());
++            return Ok(Resource::Image(self.kind, at(0), at(4), Arc::new(rest[8..16].to_vec())));
++        }
+         let image_err = match image::ImageReader::new(Cursor::new(&bytes))
+             .with_guessed_format()
+             .expect("IO errors impossible with Cursor")
+diff --git a/packages/blitz-dom/src/node/mod.rs b/packages/blitz-dom/src/node/mod.rs
+index e97afd6..a327e2a 100644
+--- a/packages/blitz-dom/src/node/mod.rs
++++ b/packages/blitz-dom/src/node/mod.rs
+@@ -31,4 +31,4 @@ pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
+ pub use stylo_data::ComputedStyleRef;
+ #[cfg(feature = "svg")]
+ pub use svg::{SvgImageData, SvgIntrinsicDimensions};
+-pub use text::{GeneratedTextInputEvent, TextInputData};
++pub use text::{GeneratedTextInputEvent, TextInputData, line_limit};
+diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
+index 9d6799a..a0c889f 100644
+--- a/packages/blitz-dom/src/node/node.rs
++++ b/packages/blitz-dom/src/node/node.rs
+@@ -124,6 +124,12 @@ pub struct Node {
+     /// when the subtree is skipped as clean. Empty for stacking-context roots.
+     pub sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
+ 
++    /// When this node or anything in its subtree last changed how it paints.
++    pub paint_version: Cell<u64>,
++    /// How many boxes its subtree paints, or `u32::MAX` when it can't be kept between frames, with the
++    /// `paint_version` this was counted at.
++    pub paint_weight: Cell<(u64, u32)>,
++
+     // Flags
+     pub flags: NodeFlags,
+     /// Whether the node's box is out of flow (absolutely positioned and not `display: none`).
+@@ -463,6 +469,8 @@ impl Node {
+             paint_children: RefCell::new(None),
+             stacking_context: None,
+             sc_contribution_cache: RefCell::new(ThinVec::new()),
++            paint_version: Cell::new(1),
++            paint_weight: Cell::new((0, 0)),
+ 
+             flags: NodeFlags::empty(),
+             out_of_flow: AtomicBool::new(false),
+diff --git a/packages/blitz-dom/src/node/text.rs b/packages/blitz-dom/src/node/text.rs
+index 4baa73b..162377f 100644
+--- a/packages/blitz-dom/src/node/text.rs
++++ b/packages/blitz-dom/src/node/text.rs
+@@ -13,6 +13,15 @@ use std::range::Range;
+ use crate::text::parley::TextBrush;
+ use crate::util::ACTION_MOD;
+ 
++/// How many of its lines an element shows, when `line-clamp` says.
++pub fn line_limit(style: &style::properties::ComputedValues) -> Option<usize> {
++    use style::values::generics::Optional;
++    match &style.get_box().line_clamp.max_lines.lines {
++        Optional::Some(lines) => Some(lines.0 as usize),
++        Optional::None => None,
++    }
++}
++
+ pub enum GeneratedTextInputEvent {
+     BeforeInput(BlitzBeforeInputEvent),
+     Input,
+@@ -36,6 +45,8 @@ pub struct TextInputData {
+     wrap_width: Option<f32>,
+     /// Whether the input is a singleline or multiline input
+     pub is_multiline: bool,
++    /// Whether the editor holds the placeholder, as there is no value.
++    pub shows_placeholder: bool,
+     /// The scroll offset of the text content within the input, in CSS (unscaled) pixels.
+     ///
+     /// For single-line inputs this is a horizontal offset; for multi-line inputs it is a
+@@ -62,6 +73,7 @@ impl TextInputData {
+             editor,
+             wrap_width: None,
+             is_multiline,
++            shows_placeholder: false,
+             scroll_offset: 0.0,
+             content_box_subpixel_offset: taffy::Point::ZERO,
+         }
+@@ -155,6 +167,21 @@ impl TextInputData {
+             .extend_selection_to_point(point.x * scale, point.y * scale);
+     }
+ 
++    /// Puts in the value, or the placeholder when that is empty.
++    pub fn set_value(
++        &mut self,
++        font_ctx: &mut FontContext,
++        layout_ctx: &mut LayoutContext<TextBrush>,
++        value: &str,
++        placeholder: &str,
++    ) {
++        self.shows_placeholder = value.is_empty() && !placeholder.is_empty();
++        self.set_text(font_ctx, layout_ctx, if self.shows_placeholder { placeholder } else { value });
++        if self.shows_placeholder {
++            self.editor.driver(font_ctx, layout_ctx).move_to_text_start();
++        }
++    }
++
+     pub fn set_text(
+         &mut self,
+         font_ctx: &mut FontContext,
+diff --git a/packages/blitz-dom/src/query_selector.rs b/packages/blitz-dom/src/query_selector.rs
+index fb10e02..40e4355 100644
+--- a/packages/blitz-dom/src/query_selector.rs
++++ b/packages/blitz-dom/src/query_selector.rs
+@@ -206,8 +206,17 @@ impl BaseDocument {
+         &self,
+         input: &str,
+     ) -> Result<SelectorList<SelectorImpl>, ParseError> {
++        if let Some(known) = self.parsed_selectors.borrow().get(input) {
++            return Ok(known.clone());
++        }
+         let url_extra_data = self.url.url_extra_data();
+-        SelectorParser::parse_author_origin_no_namespace(input, &url_extra_data)
++        let list = SelectorParser::parse_author_origin_no_namespace(input, &url_extra_data)?;
++        let mut known = self.parsed_selectors.borrow_mut();
++        if known.len() >= 512 {
++            known.clear();
++        }
++        known.insert(input.to_string(), list.clone());
++        Ok(list)
+     }
+ }
+ 
+diff --git a/packages/blitz-dom/src/resolve.rs b/packages/blitz-dom/src/resolve.rs
+index 594745a..d7ba9ae 100644
+--- a/packages/blitz-dom/src/resolve.rs
++++ b/packages/blitz-dom/src/resolve.rs
+@@ -115,11 +115,24 @@ impl BaseDocument {
+         }
+ 
+         // Propagate damage flags (from mutation and restyles) up and down the tree
+-        self.propagate_damage_flags(root_node_id);
++        let damage = self.propagate_damage_flags(root_node_id);
++        self.paint_version += 1;
+         timer.record_time("damage");
++        // Colours, opacities and transforms change nobody's size, so there is nothing to lay out.
++        let resized = self.needs_layout
++            || damage.intersects(
++                crate::layout::damage::ONLY_RELAYOUT
++                    | crate::layout::damage::REORDER_CHILDREN
++                    | CONSTRUCT_BOX
++                    | CONSTRUCT_FC
++                    | CONSTRUCT_DESCENDENT,
++            );
++        self.needs_layout = false;
+ 
+         // Fix up tree for layout (insert anonymous blocks as necessary, etc)
+-        self.resolve_layout_children();
++        if resized {
++            self.resolve_layout_children();
++        }
+         #[cfg(debug_assertions)]
+         self.assert_layout_parents_consistent();
+         timer.record_time("construct");
+@@ -132,7 +145,9 @@ impl BaseDocument {
+         timer.record_time("pconstruct");
+ 
+         // Next we resolve layout with the data resolved by stlist
+-        self.resolve_layout();
++        if resized {
++            self.resolve_layout();
++        }
+         self.clamp_viewport_scroll();
+         self.clamp_scroll_animation();
+         self.queue_scrollend_events();
+diff --git a/packages/blitz-dom/src/stylo/animations.rs b/packages/blitz-dom/src/stylo/animations.rs
+index 9b6e75f..8679d53 100644
+--- a/packages/blitz-dom/src/stylo/animations.rs
++++ b/packages/blitz-dom/src/stylo/animations.rs
+@@ -57,7 +57,7 @@ impl AnimationDriver {
+         let (now, timestamp) = (*now, *timestamp);
+         let mut sets = animations.sets.write();
+         for (key, set) in sets.iter_mut() {
+-            let node_id = NodeId::from_u64(key.node.id() as u64);
++            let node_id = nodes.id_from_opaque(key.node);
+ 
+             // Drop animations belonging to nodes that are no longer in the
+             // document. A removed element is never restyled, so it would never
+@@ -71,7 +71,7 @@ impl AnimationDriver {
+             if !in_document {
+                 // Removing an element cancels its animations and transitions
+                 let animation_count = set.animations.len();
+-                SetEvents::new(key, timestamp, events).cancel_all(set, animation_count, now);
++                SetEvents::new(key, node_id, timestamp, events).cancel_all(set, animation_count, now);
+                 set.animations.clear();
+                 set.transitions.clear();
+                 continue;
+@@ -87,7 +87,7 @@ impl AnimationDriver {
+                 animation_counts.insert(key.clone(), set.animations.len());
+             }
+ 
+-            let mut set_events = SetEvents::new(key, timestamp, events);
++            let mut set_events = SetEvents::new(key, node_id, timestamp, events);
+ 
+             for animation in set.animations.iter_mut() {
+                 // Stylo doesn't use the start time of a paused animation. Keep it at what it
+@@ -142,7 +142,8 @@ impl AnimationDriver {
+         } = self;
+         let mut sets = document.animations.sets.write();
+         for (key, set) in sets.iter_mut() {
+-            let mut set_events = SetEvents::new(key, timestamp, &mut events);
++            let node_id = document.nodes.id_from_opaque(key.node);
++            let mut set_events = SetEvents::new(key, node_id, timestamp, &mut events);
+             let old_animation_count = animation_counts.get(key).copied().unwrap_or(0);
+ 
+             // Drop the animations and transitions of elements which the traversal has just
+@@ -211,7 +212,7 @@ impl AnimationDriver {
+             if sets.keys().any(|key| key.node == node) {
+                 continue;
+             }
+-            let node_id = NodeId::from_u64(node.id() as u64);
++            let node_id = document.nodes.id_from_opaque(node);
+             if let Some(data) = document
+                 .nodes
+                 .get(node_id)
+@@ -251,7 +252,7 @@ impl AnimationDriver {
+ /// Whether the element of an animation set is in the document and generates a box: it has
+ /// styles (those in a `display: none` subtree don't), and they aren't `display: none`
+ fn is_rendered(document: &BaseDocument, key: &AnimationSetKey) -> bool {
+-    let node_id = NodeId::from_u64(key.node.id() as u64);
++    let node_id = document.nodes.id_from_opaque(key.node);
+     document.nodes.get(node_id).is_some_and(|node| {
+         node.flags.is_in_document()
+             && node
+@@ -295,14 +296,19 @@ struct SetEvents<'a> {
+ }
+ 
+ impl<'a> SetEvents<'a> {
+-    fn new(key: &AnimationSetKey, timestamp: Timestamp, events: &'a mut Vec<DomEvent>) -> Self {
++    fn new(
++        key: &AnimationSetKey,
++        node_id: NodeId,
++        timestamp: Timestamp,
++        events: &'a mut Vec<DomEvent>,
++    ) -> Self {
+         let pseudo_element = key
+             .pseudo_element
+             .as_ref()
+             .map(|pseudo| pseudo.to_css_string())
+             .unwrap_or_default();
+         Self {
+-            node_id: NodeId::from_u64(key.node.id() as u64),
++            node_id,
+             pseudo_element,
+             timestamp,
+             events,
+diff --git a/packages/blitz-dom/src/stylo/dom.rs b/packages/blitz-dom/src/stylo/dom.rs
+index 80bc140..ed040f2 100644
+--- a/packages/blitz-dom/src/stylo/dom.rs
++++ b/packages/blitz-dom/src/stylo/dom.rs
+@@ -291,14 +291,18 @@ impl selectors::Element for BlitzNode<'_> {
+             NonTSPseudoClass::FocusWithin => {
+                 self.element_state().contains(ElementState::FOCUS_WITHIN)
+             }
+-            NonTSPseudoClass::FocusVisible => false,
++            NonTSPseudoClass::FocusVisible => {
++                self.element_state().contains(ElementState::FOCUSRING)
++            }
+             NonTSPseudoClass::Fullscreen => false,
+             NonTSPseudoClass::Hover => self.element_state().contains(ElementState::HOVER),
+             NonTSPseudoClass::Indeterminate => false,
+             NonTSPseudoClass::Lang(_) => false,
+             NonTSPseudoClass::CustomState(_) => false,
+             NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
+-            NonTSPseudoClass::PlaceholderShown => false,
++            NonTSPseudoClass::PlaceholderShown => self.0.element_data().is_some_and(|e| {
++                e.attr(local_name!("placeholder")).is_some_and(|p| !p.is_empty()) && e.attr(local_name!("value")).is_none_or(str::is_empty)
++            }),
+             NonTSPseudoClass::ReadWrite => false,
+             NonTSPseudoClass::ReadOnly => false,
+             NonTSPseudoClass::MozTableBorderNonzero => false,
+diff --git a/packages/blitz-dom/src/stylo/prefs.rs b/packages/blitz-dom/src/stylo/prefs.rs
+index 0f56ac3..333133f 100644
+--- a/packages/blitz-dom/src/stylo/prefs.rs
++++ b/packages/blitz-dom/src/stylo/prefs.rs
+@@ -38,6 +38,7 @@ pub(crate) fn init_stylo_prefs() {
+         style_config::set_pref!("layout.css.scroll-behavior.enabled", true);
+         style_config::set_pref!("layout.css.scrollbar-styling.enabled", true);
+         style_config::set_pref!("layout.css.text-decoration-inset.enabled", true);
++        style_config::set_pref!("layout.css.line-clamp.enabled", true);
+         style_config::set_pref!("layout.css.text-overflow.enabled", true);
+         style_config::set_pref!("layout.css.text-underline-position.enabled", true);
+         style_config::set_pref!("layout.css.transform-box.enabled", true);
+diff --git a/packages/blitz-dom/src/stylo/traversal.rs b/packages/blitz-dom/src/stylo/traversal.rs
+index 25b00b9..2f725c4 100644
+--- a/packages/blitz-dom/src/stylo/traversal.rs
++++ b/packages/blitz-dom/src/stylo/traversal.rs
+@@ -98,7 +98,7 @@ impl crate::document::BaseDocument {
+             .extend(nodes_needing_style_image_flush);
+ 
+         for opaque in self.snapshots.keys() {
+-            let id = NodeId::from_u64(opaque.id() as u64);
++            let id = self.nodes.id_from_opaque(*opaque);
+             if let Some(node) = self.nodes.get_mut(id) {
+                 node.set_has_snapshot(false);
+             }
+diff --git a/packages/blitz-dom/src/tree.rs b/packages/blitz-dom/src/tree.rs
+index d92a84a..0d8c67d 100644
+--- a/packages/blitz-dom/src/tree.rs
++++ b/packages/blitz-dom/src/tree.rs
+@@ -33,6 +33,9 @@ fn to_id(key: NodeKey) -> NodeId {
+ /// `None`, and indexing panics) instead of aliasing the new occupant.
+ pub struct NodeTree {
+     map: SlotMap<NodeKey, Node>,
++    /// The version each slot was last given, for [`Self::id_from_opaque`].
++    #[cfg(not(target_pointer_width = "64"))]
++    versions: Vec<u32>,
+     /// Bumped whenever box geometry may have moved (layout ran or a scroll
+     /// offset changed). Values derived from `final_layout()` (e.g. hoisted
+     /// paint child offsets) are memoised against it. Starts at 1 so that a
+@@ -47,6 +50,8 @@ impl NodeTree {
+     pub(crate) fn new() -> Self {
+         Self {
+             map: SlotMap::with_key(),
++            #[cfg(not(target_pointer_width = "64"))]
++            versions: Vec::new(),
+             geometry_generation: AtomicU64::new(1),
+             viewport_scroll: crate::Point::ZERO,
+         }
+@@ -98,7 +103,28 @@ impl NodeTree {
+ 
+     /// Insert a node constructed with knowledge of its own id.
+     pub(crate) fn insert_with_key(&mut self, f: impl FnOnce(NodeId) -> Node) -> NodeId {
+-        to_id(self.map.insert_with_key(|key| f(to_id(key))))
++        let id = to_id(self.map.insert_with_key(|key| f(to_id(key))));
++        #[cfg(not(target_pointer_width = "64"))]
++        {
++            let slot = id.as_u64() as u32 as usize;
++            if slot >= self.versions.len() {
++                self.versions.resize(slot + 1, 0);
++            }
++            self.versions[slot] = (id.as_u64() >> 32) as u32;
++        }
++        id
++    }
++
++    /// The node Stylo's handle stands for. A handle is as wide as a pointer, so where that is 32 bits it has
++    /// only the slot, and means the node now in it.
++    pub(crate) fn id_from_opaque(&self, node: style::dom::OpaqueNode) -> NodeId {
++        #[cfg(target_pointer_width = "64")]
++        return NodeId::from_u64(node.id() as u64);
++        #[cfg(not(target_pointer_width = "64"))]
++        {
++            let version = self.versions.get(node.id()).copied().unwrap_or(0);
++            NodeId::from_u64((version as u64) << 32 | node.id() as u64)
++        }
+     }
+ 
+     /// Remove the node with the given id, returning it if it was still live.
+diff --git a/packages/blitz-paint/src/filters.rs b/packages/blitz-paint/src/filters.rs
+index db9966f..95bc054 100644
+--- a/packages/blitz-paint/src/filters.rs
++++ b/packages/blitz-paint/src/filters.rs
+@@ -5,20 +5,20 @@ pub(crate) use style::computed_values::filter::single_value::T as StyloFilter;
+ use anyrender::filters::{Filter, FilterEffect};
+ use kurbo::Rect;
+ 
+-pub(crate) fn convert_filters(filters: &[StyloFilter], bounds: Rect) -> Option<Filter> {
++pub(crate) fn convert_filters(filters: &[StyloFilter], bounds: Rect, scale: f64) -> Option<Filter> {
+     if filters.is_empty() {
+         return None;
+     }
+ 
+     Some(Filter::linear_list(
+-        filters.iter().filter_map(convert_single_filter),
++        filters.iter().filter_map(|filter| convert_single_filter(filter, scale as f32)),
+         bounds,
+     ))
+ }
+ 
+-pub(crate) fn convert_single_filter(filter: &StyloFilter) -> Option<FilterEffect> {
++pub(crate) fn convert_single_filter(filter: &StyloFilter, scale: f32) -> Option<FilterEffect> {
+     Some(match filter {
+-        StyloFilter::Blur(radius) => FilterEffect::blur(radius.px()),
++        StyloFilter::Blur(radius) => FilterEffect::blur(radius.px() * scale),
+         StyloFilter::Brightness(amount) => FilterEffect::brightness(amount.0),
+         StyloFilter::Contrast(amount) => FilterEffect::contrast(amount.0),
+         StyloFilter::Grayscale(amount) => FilterEffect::grayscale(amount.0),
+diff --git a/packages/blitz-paint/src/render.rs b/packages/blitz-paint/src/render.rs
+index fa8956d..72a0bcc 100644
+--- a/packages/blitz-paint/src/render.rs
++++ b/packages/blitz-paint/src/render.rs
+@@ -48,6 +48,7 @@ use style::computed_values::direction::T as Direction;
+ use style::computed_values::isolation::T as Isolation;
+ use style::computed_values::position::T as Position;
+ use style::values::generics::color::GenericColor;
++use style::values::specified::text::TextOverflowSide;
+ use taffy::Layout;
+ 
+ /// An opacity just below 1.0, used to force the renderer to allocate an isolated
+@@ -134,6 +135,8 @@ pub struct BlitzDomPainter<'dom, 'a> {
+     #[cfg(feature = "scrollbars")]
+     pub(crate) scrollbar_drag_target: Option<blitz_dom::node::ScrollbarRef>,
+     pub(crate) layer_manager: LayerManager,
++    /// Inside a group, which holds no others.
++    grouped: std::cell::Cell<bool>,
+     /// Reusable scratch allocations shared by all text layouts painted for this document.
+     pub(crate) draw_text_context: RefCell<DrawTextContext>,
+     /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
+@@ -196,6 +199,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+             #[cfg(feature = "scrollbars")]
+             scrollbar_drag_target: dom.scrollbar_drag_target(),
+             layer_manager,
++            grouped: std::cell::Cell::new(false),
+             draw_text_context: RefCell::new(DrawTextContext::default()),
+             selection_ranges,
+             custom_widget_scenes,
+@@ -433,7 +437,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+                     TextPaintOptions {
+                         scale: self.scale,
+                         brush_override: Some(Color::BLACK),
+-                        hint: self.visual_zoom == 1.0,
++                        hint: self.visual_zoom == 1.0, cut: None,
+                     },
+                     node.id,
+                     &mut self.draw_text_context.borrow_mut(),
+@@ -670,9 +674,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+                 let unscrolled_transform = cx.transform;
+ 
+                 let border_box = cx.frame.border_box_path().bounding_box();
+-                let filter = convert_filters(&effects.filter.0, border_box).map(Arc::new);
++                let filter = convert_filters(&effects.filter.0, border_box, cx.scale).map(Arc::new);
+                 let backdrop_filter =
+-                    convert_filters(&effects.backdrop_filter.0, border_box).map(Arc::new);
++                    convert_filters(&effects.backdrop_filter.0, border_box, cx.scale).map(Arc::new);
+ 
+                 // Adjust effect layer clip by filter expansion area
+                 //
+@@ -777,6 +781,78 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+             .maybe_pop_layer(scene, css_clip_layer_pushed);
+     }
+ 
++    /// How many boxes a subtree paints, or `u32::MAX` when something in it scrolls, so that it can look
++    /// different without changing, or takes in what is painted around it.
++    fn weight(&self, node: &Node) -> u32 {
++        let version = node.paint_version.get();
++        let (counted, weight) = node.paint_weight.get();
++        if counted == version {
++            return weight;
++        }
++        let mut weight = 1u32;
++        if let Some(styles) = node.primary_styles() {
++            let b = styles.get_box();
++            let effects = styles.get_effects();
++            let scrolls = |o: Overflow| matches!(o, Overflow::Scroll | Overflow::Auto);
++            let offset = node.scroll_offset();
++            if scrolls(b.overflow_x)
++                || scrolls(b.overflow_y)
++                || offset.x != 0.0
++                || offset.y != 0.0
++                || !effects.backdrop_filter.0.is_empty()
++                || node.data.is_element_with_tag_name(&local_name!("input"))
++            {
++                weight = u32::MAX;
++            }
++        }
++        let mut add = |ids: &[NodeId]| {
++            for id in ids {
++                let Some(child) = self.dom.get_node(*id) else { continue };
++                if matches!(child.data, NodeData::Element(_) | NodeData::AnonymousBlock(_)) {
++                    weight = weight.saturating_add(self.weight(child));
++                }
++            }
++        };
++        if let Some(children) = &*node.layout_children.borrow() {
++            add(children);
++        }
++        add(&node.hoisted_children.borrow());
++        node.paint_weight.set((version, weight));
++        weight
++    }
++
++    /// Paints a subtree small enough to keep, unless the scene has it as it is.
++    fn render_kept(
++        &self,
++        scene: &mut impl PaintScene,
++        node: &Node,
++        parent_style_transform: Affine,
++        clip_rect: Rect,
++    ) -> bool {
++        const LIGHTEST: u32 = 4;
++        const HEAVIEST: u32 = 80;
++        if self.grouped.get() || !(LIGHTEST..=HEAVIEST).contains(&self.weight(node)) {
++            return false;
++        }
++        let transform = self.node_transform(node, parent_style_transform);
++        let size = node.final_layout().size;
++        let own = Rect::new(0.0, 0.0, size.width as f64 * self.scale, size.height as f64 * self.scale);
++        let bbox = transform.transform_rect_bbox(node.scrollable_overflow().union(own));
++        if !bbox.overlaps(clip_rect) {
++            return true;
++        }
++        let id = node.id.as_u64();
++        if scene.begin_group(id, node.paint_version.get(), parent_style_transform) {
++            self.grouped.set(true);
++            // All of it, as the next frame may show more.
++            let everywhere = Rect::new(-1e7, -1e7, 1e7, 1e7);
++            self.render_element(scene, node.id, parent_style_transform, everywhere);
++            self.grouped.set(false);
++            scene.end_group();
++        }
++        true
++    }
++
+     fn render_node(
+         &self,
+         scene: &mut impl PaintScene,
+@@ -788,7 +864,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+ 
+         match &node.data {
+             NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
+-                self.render_element(scene, node_id, parent_style_transform, clip_rect)
++                if !self.render_kept(scene, node, parent_style_transform, clip_rect) {
++                    self.render_element(scene, node_id, parent_style_transform, clip_rect)
++                }
+             }
+             NodeData::Text(TextNodeData { .. }) => {
+                 // Text nodes should never be rendered directly
+@@ -1072,17 +1150,28 @@ impl ElementCx<'_, '_> {
+                 );
+             }
+ 
++            let limit = blitz_dom::node::line_limit(&self.style)
++                .filter(|limit| *limit < text_layout.layout.len());
++            let is_clipped = !matches!(self.style.get_box().overflow_x, Overflow::Visible);
++            let overflow = &self.style.get_text().text_overflow.second;
++            let cut = crate::text::LineCut {
++                width: self.frame.content_box().width() as f32,
++                cuts_long: is_clipped && matches!(overflow, TextOverflowSide::Ellipsis),
++                last: limit.map(|limit| limit - 1),
++            };
++
+             // Render text
+             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+             crate::text::stroke_text(
+                 scene,
+-                text_layout.layout.lines(),
++                text_layout.layout.lines().take(limit.unwrap_or(usize::MAX)),
+                 self.context.dom,
+                 transform,
+                 TextPaintOptions {
+                     scale: self.scale,
+                     brush_override: None,
+                     hint: self.visual_zoom == 1.0,
++                    cut: Some(cut),
+                 },
+                 self.node.id,
+                 &mut draw_text_context,
+@@ -1148,6 +1237,7 @@ impl ElementCx<'_, '_> {
+             }
+ 
+             // Render text
++            let placeholder = input_data.shows_placeholder.then(|| self.context.dom.placeholder_color(self.node.id)).flatten();
+             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+             crate::text::stroke_text(
+                 scene,
+@@ -1156,8 +1246,8 @@ impl ElementCx<'_, '_> {
+                 transform,
+                 TextPaintOptions {
+                     scale: self.scale,
+-                    brush_override: None,
+-                    hint: self.visual_zoom == 1.0,
++                    brush_override: placeholder.map(|c| c.as_srgb_color()),
++                    hint: self.visual_zoom == 1.0, cut: None,
+                 },
+                 self.node.id,
+                 &mut draw_text_context,
+@@ -1217,7 +1307,7 @@ impl ElementCx<'_, '_> {
+                 TextPaintOptions {
+                     scale: self.scale,
+                     brush_override: None,
+-                    hint: self.visual_zoom == 1.0,
++                    hint: self.visual_zoom == 1.0, cut: None,
+                 },
+                 self.node.id,
+                 &mut draw_text_context,
+diff --git a/packages/blitz-paint/src/render/border.rs b/packages/blitz-paint/src/render/border.rs
+index aa1597d..9413e90 100644
+--- a/packages/blitz-paint/src/render/border.rs
++++ b/packages/blitz-paint/src/render/border.rs
+@@ -155,6 +155,10 @@ struct BorderSide {
+ impl ElementCx<'_, '_> {
+     /// Draw all borders for a node
+     pub(crate) fn draw_border(&self, scene: &mut impl PaintScene) {
++        let bw = self.frame.border_width;
++        if bw.x0 == 0.0 && bw.x1 == 0.0 && bw.y0 == 0.0 && bw.y1 == 0.0 {
++            return;
++        }
+         let border = self.style.get_border();
+         let current_color = self.style.clone_color();
+         let side = |style: BorderStyle, color: &StyloColor| BorderSide {
+@@ -267,7 +271,7 @@ impl ElementCx<'_, '_> {
+         let edges = [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left];
+         for (edge, side) in edges.into_iter().zip(sides) {
+             let color = side.color;
+-            if color.components[3] <= 0.0 {
++            if color.components[3] <= 0.0 || frame.edge_width(edge) <= 0.0 {
+                 continue;
+             }
+ 
+diff --git a/packages/blitz-paint/src/text/parley.rs b/packages/blitz-paint/src/text/parley.rs
+index cee691e..6073f9c 100644
+--- a/packages/blitz-paint/src/text/parley.rs
++++ b/packages/blitz-paint/src/text/parley.rs
+@@ -98,6 +98,18 @@ pub(crate) struct TextPaintOptions {
+     pub scale: f64,
+     pub brush_override: Option<Color>,
+     pub hint: bool,
++    pub cut: Option<LineCut>,
++}
++
++/// How lines are cut short with an ellipsis.
++#[derive(Clone, Copy)]
++pub(crate) struct LineCut {
++    /// The room for a line.
++    pub width: f32,
++    /// Whether lines too long for it are cut.
++    pub cuts_long: bool,
++    /// The last line shown, when there are more.
++    pub last: Option<usize>,
+ }
+ 
+ pub(crate) fn stroke_text<'a>(
+@@ -113,6 +125,7 @@ pub(crate) fn stroke_text<'a>(
+         scale,
+         brush_override,
+         hint,
++        cut,
+     } = options;
+     let DrawTextContext {
+         stack,
+@@ -133,7 +146,7 @@ pub(crate) fn stroke_text<'a>(
+     // ancestor chain on every run, we cache each node's resolved values here and,
+     // for each run, only resolve styles for the nodes newly descended into (popping
+     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
+-    for line in lines {
++    for (index, line) in lines.enumerate() {
+         // Decorations accumulated for this line, keyed by decorating box, so each box is
+         // painted once (spanning all its runs) using its own font — matching Firefox, which
+         // draws one decoration per box rather than one stepped segment per differently-sized
+@@ -281,8 +294,16 @@ pub(crate) fn stroke_text<'a>(
+         }
+ 
+         // Pass 3: the glyphs themselves.
+-        for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
+-            draw_glyph_run(scene, &glyph_run, record.fill_color, transform, hint);
++        let line_end = line.metrics().offset + line.metrics().advance;
++        let cut = cut.filter(|cut| {
++            cut.last == Some(index) || (cut.cuts_long && line_end > cut.width + 0.5)
++        });
++        if let Some(cut) = cut {
++            draw_cut_line(scene, &line, run_records, cut.width, transform, hint);
++        } else {
++            for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
++                draw_glyph_run(scene, &glyph_run, record.fill_color, transform, hint);
++            }
+         }
+ 
+         // Pass 4: decorations, on top of the glyphs.
+@@ -321,6 +342,55 @@ pub(crate) fn glyph_runs<'a, 'b>(
+     })
+ }
+ 
++/// Draws as much of a line as leaves room for an ellipsis, and the ellipsis.
++fn draw_cut_line(
++    scene: &mut impl PaintScene,
++    line: &Line<'_, TextBrush>,
++    run_records: &[RunRecord],
++    width: f32,
++    transform: Affine,
++    hint: bool,
++) {
++    let mut runs = glyph_runs(line).zip(run_records).peekable();
++    while let Some((run, record)) = runs.next() {
++        let Some((id, space, advance)) = ellipsis(&run) else {
++            draw_glyph_run(scene, &run, record.fill_color, transform, hint);
++            continue;
++        };
++        let room = width - advance;
++        if run.offset() + run.advance() <= room && runs.peek().is_some() {
++            draw_glyph_run(scene, &run, record.fill_color, transform, hint);
++            continue;
++        }
++        let mut glyphs: Vec<_> = run
++            .positioned_glyphs()
++            .take_while(|glyph| glyph.x + glyph.advance <= room)
++            .collect();
++        while glyphs.last().is_some_and(|glyph| glyph.id == space) {
++            glyphs.pop();
++        }
++        let end = glyphs.last().map_or(run.offset(), |g| g.x + g.advance);
++        glyphs.push(parley::Glyph {
++            id,
++            x: end,
++            y: run.baseline(),
++            advance,
++        });
++        draw_glyphs(scene, &run, glyphs.into_iter(), record.fill_color, transform, hint);
++        return;
++    }
++}
++
++/// The ellipsis and the space in a run's font, and the ellipsis's width.
++fn ellipsis(run: &GlyphRun<'_, TextBrush>) -> Option<(u32, u32, f32)> {
++    use skrifa::{FontRef, MetadataProvider, instance::LocationRef, instance::Size};
++    let font = run.run().font();
++    let font = FontRef::from_index(font.data.as_ref(), font.index).ok()?;
++    let (id, space) = (font.charmap().map('\u{2026}')?, font.charmap().map(' ')?);
++    let metrics = font.glyph_metrics(Size::new(run.run().font_size()), LocationRef::default());
++    Some((id.to_u32(), space.to_u32(), metrics.advance_width(id)?))
++}
++
+ /// Draw a glyph run's glyphs in a single colour.
+ pub(crate) fn draw_glyph_run(
+     scene: &mut impl PaintScene,
+@@ -328,6 +398,18 @@ pub(crate) fn draw_glyph_run(
+     color: Color,
+     transform: Affine,
+     hint: bool,
++) {
++    let glyphs = glyph_run.positioned_glyphs();
++    draw_glyphs(scene, glyph_run, glyphs, color, transform, hint);
++}
++
++fn draw_glyphs(
++    scene: &mut impl PaintScene,
++    glyph_run: &GlyphRun<'_, TextBrush>,
++    glyphs: impl Iterator<Item = parley::Glyph> + Clone,
++    color: Color,
++    transform: Affine,
++    hint: bool,
+ ) {
+     let run = glyph_run.run();
+     let font_size = run.font_size();
+@@ -367,7 +449,7 @@ pub(crate) fn draw_glyph_run(
+         1.0,
+         transform,
+         glyph_xform,
+-        glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
++        glyphs.map(|glyph| anyrender::Glyph {
+             id: glyph.id as _,
+             x: glyph.x,
+             y: glyph.y,

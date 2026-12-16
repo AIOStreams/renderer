@@ -1,0 +1,109 @@
+import { report } from './events';
+import { define, expose } from './host';
+
+type Callback = (...args: unknown[]) => unknown;
+interface Timer {
+  id: number;
+  callback: Callback;
+  args: unknown[];
+  due: number;
+  every: number | null;
+}
+
+const WANTS_FRAME = 15;
+
+const tasks: (() => unknown)[] = [];
+const timers = new Map<number, Timer>();
+let frames = new Map<number, Callback>();
+/** Those of the frame being made. */
+let due = new Map<number, Callback>();
+let lastId = 0;
+let frameTime = 0;
+
+export function wake(): void {
+  host.numbers[WANTS_FRAME] = 1;
+}
+
+export function queueTask(task: () => unknown): void {
+  tasks.push(task);
+}
+
+/** Runs code of the page's, whose errors go no further. */
+export function run(callback: Callback, args: unknown[], where: string): void {
+  try {
+    callback(...args);
+  } catch (e) {
+    report(e, where);
+  }
+}
+
+function nextTimer(): Timer | undefined {
+  let next: Timer | undefined;
+  for (const timer of timers.values()) if (!next || timer.due < next.due) next = timer;
+  return next;
+}
+
+expose({
+  hostWake: wake,
+
+  /** Runs one thing that is due, and says how long until the next: 0 for at once, less for never. */
+  hostTask(): number {
+    const task = tasks.shift();
+    const timer = task ? undefined : nextTimer();
+    const now = host.now();
+    if (task) run(task, [], 'in a task');
+    else if (timer && timer.due <= now) {
+      if (timer.every === null) timers.delete(timer.id);
+      else timer.due = now + Math.max(4, timer.every);
+      run(timer.callback, timer.args, 'in a timer');
+    }
+    if (tasks.length) return 0;
+    const next = nextTimer();
+    return next ? Math.max(0, next.due - host.now()) : -1;
+  },
+
+  hostFrameStart(now: number): number {
+    host.numbers[WANTS_FRAME] = 0;
+    frameTime = now;
+    due = frames;
+    frames = new Map();
+    return due.size;
+  },
+
+  hostFrameCallback() {
+    for (const [id, callback] of due) {
+      due.delete(id);
+      return run(callback, [frameTime], 'in an animation frame');
+    }
+  },
+});
+
+export function currentFrame(): number {
+  return frameTime;
+}
+
+function setTimer(callback: unknown, ms: unknown, args: unknown[], every: number | null): number {
+  const id = ++lastId;
+  const f = typeof callback === 'function' ? (callback as Callback) : () => undefined;
+  timers.set(id, { id, callback: f, args, due: host.now() + Math.max(0, Number(ms) || 0), every });
+  return id;
+}
+
+export const setTimeout = (callback: unknown, ms?: unknown, ...args: unknown[]) => setTimer(callback, ms, args, null);
+export const clearTimeout = (id: number) => void timers.delete(id);
+
+const IDLE_MS = 40;
+
+define('setTimeout', setTimeout);
+define('clearTimeout', clearTimeout);
+define('setInterval', (callback: unknown, ms: unknown, ...args: unknown[]) => setTimer(callback, ms, args, Number(ms) || 0));
+define('clearInterval', clearTimeout);
+define('requestIdleCallback', (callback: Callback) => setTimer(() => callback({ didTimeout: false, timeRemaining: () => 8 }), IDLE_MS, [], null));
+define('cancelIdleCallback', clearTimeout);
+define('queueMicrotask', (callback: Callback) => void Promise.resolve().then(() => run(callback, [], 'in a microtask')));
+define('requestAnimationFrame', (callback: Callback) => {
+  frames.set(++lastId, callback);
+  wake();
+  return lastId;
+});
+define('cancelAnimationFrame', (id: number) => void (frames.delete(id) || due.delete(id)));

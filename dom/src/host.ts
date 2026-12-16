@@ -1,0 +1,81 @@
+/** What `crates/browser/src/calls.rs` answers. Nodes go by number, 0 being none. */
+interface Host {
+  /** Where `rect` and `metrics` put their answers. The last is 1 while the page wants a frame. */
+  readonly numbers: Float64Array;
+
+  createElement(node: number, tag: string, isSvg: boolean): void;
+  createText(node: number, text: string): void;
+  setText(node: number, text: string): void;
+  setAttribute(node: number, name: string, value?: string): void;
+  setStyle(node: number, property: string, value?: string): void;
+  setSheet(node: number, path: string): void;
+  insert(parent: number, node: number, before: number): void;
+  remove(node: number): void;
+  forget(node: number): void;
+  setFocus(node: number): void;
+
+  /** Left, top, width and height. */
+  rect(node: number): void;
+  /** Pairs: scroll position, scroll size, client size, offset and offset size. */
+  metrics(node: number): void;
+  scrollTo(node: number, x: number, y: number): void;
+  computedStyle(node: number, property: string): string;
+  watchSize(node: number, isWatched: boolean): void;
+  matches(node: number, selector: string): boolean;
+  closest(node: number, selector: string): number;
+  query(within: number, selector: string): number;
+  queryAll(within: number, selector: string): number[];
+  atPoint(x: number, y: number): number;
+
+  runScript(id: number, path: string): void;
+  read(path: string): Uint8Array | undefined;
+  fetch(id: number, method: string, url: string, headers: string, body: Uint8Array): void;
+  loadPicture(id: number, url: string | undefined, file?: Uint8Array): void;
+  openBitmap(id: number, name: string): void;
+  readBitmap(id: number, x: number, y: number, width: number, height: number, toWidth: number, toHeight: number): Uint8Array | undefined;
+  closeBitmap(id: number): void;
+  showCanvas(node: number, width: number, height: number, rgba: Uint8ClampedArray): string;
+  connect(id: number, url: string): void;
+  send(id: number, text: string): void;
+  disconnect(id: number): void;
+
+  storage(): string | undefined;
+  setStorage(text: string): void;
+  database(id: number, kind: string, store: string, key: string, value: string): void;
+
+  post(text: string): void;
+  openLink(url: string): void;
+  /** Starts the page again once the script returns. */
+  reload(): void;
+  field(kind: string | undefined, text: string, showsKeyboard: boolean): void;
+
+  now(): number;
+  log(text: string): void;
+  encode(text: string): Uint8Array;
+  decode(bytes: Uint8Array): string;
+  random(count: number): Uint8Array;
+  parseUrl(url: string, base?: string): string | undefined;
+  changeUrl(url: string, part: string, value: string): string | undefined;
+
+  /** Only in builds that can be inspected. */
+  reply?(text: string): void;
+}
+
+declare global {
+  const host: Host;
+}
+
+export const global = globalThis as unknown as Record<string, unknown>;
+
+/** Functions the host calls by name. */
+export function expose(functions: Record<string, (...args: never[]) => unknown>): void {
+  Object.assign(global, functions);
+}
+
+export function define(name: string, value: unknown): void {
+  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+}
+
+export const WIDTH = host.numbers[0];
+export const HEIGHT = host.numbers[1];
+export const RATIO = host.numbers[2];

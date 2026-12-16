@@ -1,0 +1,73 @@
+/// The last of Unicode's Latin Extended-B. The system's fonts draw other scripts.
+const LAST_LATIN: u32 = 0x24F;
+
+/// A sheet as it goes in the page: addresses in it start from the page, not from its own folder, and
+/// faces without Latin letters are left out, as every face named is loaded at once.
+pub fn prepare(css: &str, path: &str) -> String {
+    // Stylo knows the prefixed name in Firefox alone.
+    let css = css.replace("-webkit-line-clamp", "line-clamp");
+    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css.as_str();
+    while let Some(at) = rest.find("@font-face") {
+        rebase(&rest[..at], folder, &mut out);
+        let end = rest[at..].find('}').map_or(rest.len(), |end| at + end + 1);
+        if is_latin(&rest[at..end]) {
+            rebase(&rest[at..end], folder, &mut out);
+        }
+        rest = &rest[end..];
+    }
+    rebase(rest, folder, &mut out);
+    out
+}
+
+fn rebase(css: &str, folder: &str, out: &mut String) {
+    let mut parts = css.split("url(");
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        out.push_str("url(");
+        let (quote, address) = match part.as_bytes().first() {
+            Some(b'"' | b'\'') => part.split_at(1),
+            _ => ("", part),
+        };
+        out.push_str(quote);
+        let is_whole = address.starts_with(['/', '#'])
+            || address
+                .split(['/', ')'])
+                .next()
+                .is_some_and(|s| s.contains(':'));
+        if is_whole {
+            out.push_str(address);
+            continue;
+        }
+        let (mut folder, mut address) = (folder, address);
+        while let Some(above) = address.strip_prefix("../") {
+            address = above;
+            folder = folder.rsplit_once('/').map_or("", |(folder, _)| folder);
+        }
+        if !folder.is_empty() {
+            out.push_str(folder);
+            out.push('/');
+        }
+        out.push_str(address.trim_start_matches("./"));
+    }
+}
+
+fn is_latin(face: &str) -> bool {
+    let Some((_, ranges)) = face.split_once("unicode-range:") else {
+        return true;
+    };
+    let ranges = ranges.split([';', '}']).next().unwrap_or_default();
+    ranges.split(',').any(|range| {
+        let first = range
+            .trim()
+            .trim_start_matches(['U', 'u'])
+            .trim_start_matches('+');
+        let first = first
+            .split('-')
+            .next()
+            .unwrap_or_default()
+            .replace('?', "0");
+        u32::from_str_radix(&first, 16).is_ok_and(|first| first <= LAST_LATIN)
+    })
+}

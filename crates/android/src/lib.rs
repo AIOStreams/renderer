@@ -1,0 +1,181 @@
+#![cfg(target_os = "android")]
+//! What `Renderer.kt` calls, and the calls back into it.
+mod assets;
+mod egl;
+mod jni;
+mod logcat;
+
+use assets::Assets;
+use browser::{App, Field, Handle, Hole, Key, Setup, Window};
+use egl::Egl;
+use jni::{Listener, text};
+use jni_sys::{JNIEnv, jboolean, jfloat, jint, jlong, jobject, jstring};
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[link(name = "android")]
+unsafe extern "C" {
+    fn ANativeWindow_fromSurface(env: *mut JNIEnv, surface: jobject) -> *mut c_void;
+}
+
+impl App for Listener {
+    fn on_message(&self, text: &str) {
+        self.call(&self.on_message, &[Some(text)], false);
+    }
+
+    fn on_link(&self, url: &str) {
+        self.call(&self.on_link, &[Some(url)], false);
+    }
+
+    fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool) {
+        let (kind, text) = field.map_or((None, None), |f| (Some(f.kind), Some(f.text)));
+        self.call(&self.on_field, &[kind, text], shows_keyboard);
+    }
+
+    fn on_failed(&self, reason: &str) {
+        self.call(&self.on_failed, &[Some(reason)], false);
+    }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
+    env: *mut JNIEnv,
+    this: jobject,
+    assets: jobject,
+    folder: jstring,
+    width: jint,
+    height: jint,
+    scale: jfloat,
+    address: jstring,
+    start_script: jstring,
+    port: jstring,
+    user_agent: jstring,
+    language: jstring,
+    cache: jstring,
+    data: jstring,
+    is_see_through: jboolean,
+) -> jlong {
+    logcat::start();
+    let handle = unsafe {
+        browser::start(Setup {
+            files: Arc::new(Assets::new(
+                env,
+                assets,
+                text(env, folder),
+                Listener::new(env, this),
+            )),
+            app: Box::new(Listener::new(env, this)),
+            screen: Box::new(Egl::default()),
+            size: (width as u32, height as u32),
+            scale,
+            address: text(env, address),
+            start_script: text(env, start_script),
+            port: text(env, port),
+            user_agent: text(env, user_agent),
+            language: text(env, language),
+            cache: PathBuf::from(text(env, cache)),
+            data: PathBuf::from(text(env, data)),
+            is_see_through,
+            flags: String::new(),
+        })
+    };
+    Box::into_raw(Box::new(handle)) as jlong
+}
+
+/// `handle` is what `start` returned, until `stop` is given it.
+unsafe fn page<'a>(handle: jlong) -> &'a Handle {
+    unsafe { &*(handle as *const Handle) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_attach(
+    env: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    surface: jobject,
+) {
+    unsafe { page(handle).attach(Window(ANativeWindow_fromSurface(env, surface))) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_detach(
+    _: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+) {
+    unsafe { page(handle).detach() };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_key(
+    env: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    name: jstring,
+    code: jint,
+    is_down: jboolean,
+    repeats: jint,
+) {
+    let key = Key {
+        name: unsafe { text(env, name) },
+        code: code as u32,
+        is_down,
+        repeats: repeats as u32,
+    };
+    unsafe { page(handle).key(key) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_post(
+    env: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    message: jstring,
+) {
+    unsafe { page(handle).post(text(env, message)) };
+}
+
+/// Without a width there is no hole.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_cut(
+    _: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    left: jfloat,
+    top: jfloat,
+    width: jfloat,
+    height: jfloat,
+    top_radius: jfloat,
+    bottom_radius: jfloat,
+) {
+    let hole = Hole {
+        left,
+        top,
+        width,
+        height,
+        radii: [top_radius, top_radius, bottom_radius, bottom_radius],
+    };
+    unsafe { page(handle).cut((width > 0.0).then_some(hole)) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_type(
+    env: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    value: jstring,
+) {
+    unsafe { page(handle).type_text(text(env, value)) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_stop(
+    _: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+) {
+    unsafe { Box::from_raw(handle as *mut Handle) }.stop();
+}

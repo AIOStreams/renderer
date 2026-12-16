@@ -1,0 +1,397 @@
+use crate::net::{Client, Pool};
+use crate::pictures::Pictures;
+use crate::saved::{self, Job};
+use crate::sockets::{News, Sockets};
+use crate::trace::section;
+use crate::{App, Files, Handle, Key, Message, Screen, Setup, Window, calls};
+use document::{Document, Picture, Resources};
+use image::RgbaImage;
+use paint::{FrameStats, Hole, Painter};
+use script::{Arg, Script};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+const HOST: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../dom/dist/host.js"
+));
+
+/// Tasks run this long before a frame that is waiting gets its turn.
+const TURN: Duration = Duration::from_millis(8);
+/// Compiled scripts are saved once the page has settled down.
+const KEEP_AFTER: Duration = Duration::from_secs(15);
+
+/// `host.numbers[15]`, where the page asks for a frame by a 1.
+const WANTS_FRAME: usize = 15;
+
+/// What the page's calls work on.
+pub struct Page {
+    pub script: Script,
+    pub document: Document,
+    pub files: Arc<dyn Files>,
+    pub app: Rc<dyn App>,
+    pub client: Client,
+    pub requests: Pool,
+    pub pictures: Pictures,
+    pub sockets: Sockets,
+    pub saved: Sender<Job>,
+    /// Decoded pictures the page reads, by its numbers for them.
+    pub bitmaps: HashMap<u32, RgbaImage>,
+    /// Scripts waiting to be run, by the page's numbers for them.
+    pub scripts: VecDeque<(u32, String)>,
+    pub handle: Handle,
+    pub storage: PathBuf,
+    pub began: Instant,
+    pub stats: FrameStats,
+    pub is_reloading: bool,
+    #[cfg(feature = "inspect")]
+    pub reply: String,
+}
+
+thread_local! {
+    static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) };
+}
+
+pub fn with<T>(f: impl FnOnce(&mut Page) -> T) -> T {
+    PAGE.with_borrow_mut(|page| f(page.as_mut().unwrap()))
+}
+
+struct PageResources {
+    files: Arc<dyn Files>,
+    pictures: Pictures,
+}
+
+impl Resources for PageResources {
+    fn picture(&self, name: &str) -> Option<Picture> {
+        self.pictures.picture(name)
+    }
+
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        self.pictures.read(name).or_else(|| self.files.read(name))
+    }
+}
+
+/// What draws the page, while it has a window.
+struct View {
+    screen: Box<dyn Screen>,
+    painter: Option<Painter>,
+    size: (u32, u32),
+    hole: Option<Hole>,
+    is_see_through: bool,
+    is_attached: bool,
+}
+
+impl View {
+    fn attach(&mut self, window: Window) -> Result<(), String> {
+        self.screen.attach(window)?;
+        if self.painter.is_none() {
+            self.painter = Some(Painter::new(self.screen.gl(), self.is_see_through)?);
+        }
+        self.is_attached = true;
+        Ok(())
+    }
+
+    fn detach(&mut self) {
+        self.is_attached = false;
+        self.screen.detach();
+    }
+
+    /// Says whether there is more to draw.
+    fn draw(&mut self, now: f64) -> bool {
+        let Some(painter) = &mut self.painter else {
+            return false;
+        };
+        let more = with(|page| {
+            let moves = section(c"layout", || page.document.advance(now));
+            let Page {
+                document,
+                pictures,
+                stats,
+                ..
+            } = page;
+            *stats = section(c"draw", || {
+                painter.draw(self.size, self.hole.as_ref(), pictures, |scene| {
+                    document.paint(scene)
+                })
+            });
+            moves || stats.waiting > 0
+        });
+        section(c"swap", || self.screen.swap());
+        more
+    }
+}
+
+/// Runs the page, and again each time it reloads, until it is stopped.
+pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
+    for folder in [&setup.cache, &setup.data] {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let app: Rc<dyn App> = setup.app.into();
+    let client = Client::new(&setup.user_agent);
+    let pictures = Pictures::new(&setup.cache, client.clone());
+    let resources = Arc::new(PageResources {
+        files: setup.files.clone(),
+        pictures: pictures.clone(),
+    });
+    let mut view = View {
+        screen: setup.screen,
+        painter: None,
+        size: setup.size,
+        hole: None,
+        is_see_through: setup.is_see_through,
+        is_attached: false,
+    };
+    for number in 1.. {
+        let Some(script) = Script::new(&setup.flags) else {
+            app.on_failed("the JavaScript engine doesn't start");
+            break;
+        };
+        script.define(calls::ALL.iter().map(|call| call.0), calls::handle);
+        let handle = Handle {
+            page: number,
+            ..handle.clone()
+        };
+        let news = handle.clone();
+        let began = Instant::now();
+        PAGE.set(Some(Page {
+            script,
+            document: Document::new(setup.size, setup.scale, resources.clone()),
+            files: setup.files.clone(),
+            app: app.clone(),
+            client: client.clone(),
+            requests: Pool::new("requests", 6),
+            pictures: pictures.clone(),
+            sockets: Sockets::new(move |id, what| tell_of_socket(&news, id, what)),
+            saved: saved::start(setup.data.join("saved.db")),
+            bitmaps: HashMap::new(),
+            scripts: VecDeque::new(),
+            storage: setup.data.join("storage.json"),
+            began,
+            stats: FrameStats::default(),
+            is_reloading: false,
+            #[cfg(feature = "inspect")]
+            reply: String::new(),
+            handle: handle.clone(),
+        }));
+        #[cfg(feature = "inspect")]
+        crate::inspect::listen(handle);
+
+        let page = Running {
+            number,
+            script,
+            began,
+            cache: setup.cache.clone(),
+        };
+        let size = [setup.size.0, setup.size.1].map(|v| (v as f32 / setup.scale) as f64);
+        script.set_numbers(&[size[0], size[1], setup.scale as f64]);
+        page.run_script("host.js", HOST);
+        page.script.call(
+            c"hostStart",
+            &[
+                Arg::Text(&setup.address),
+                Arg::Text(&setup.port),
+                Arg::Text(&setup.start_script),
+                Arg::Text(&setup.user_agent),
+                Arg::Text(&setup.language),
+            ],
+        );
+        let end = page.run_until_over(&mut view, &from);
+        script.call(c"hostStop", &[]);
+        PAGE.set(None);
+        script.free();
+        if end == End::Stop {
+            break;
+        }
+    }
+    view.detach();
+}
+
+#[derive(PartialEq)]
+enum End {
+    Stop,
+    Reload,
+}
+struct Running {
+    number: u32,
+    script: Script,
+    began: Instant,
+    cache: PathBuf,
+}
+
+impl Running {
+    fn now(&self) -> f64 {
+        self.began.elapsed().as_secs_f64() * 1e3
+    }
+
+    fn run_script(&self, path: &str, code: &[u8]) -> bool {
+        let compiled = format!("{}.{}.compiled", path.replace('/', "-"), code.len());
+        self.script
+            .run(path, code, &self.cache.join(Path::new(&compiled)))
+    }
+
+    /// Every piece of the page's own code runs in a call of its own, as its promises run between them.
+    fn run_until_over(&self, view: &mut View, from: &Receiver<Message>) -> End {
+        let mut wait = Some(0.0);
+        let mut is_kept = false;
+        loop {
+            if with(|page| page.is_reloading) {
+                return End::Reload;
+            }
+            let first = match wait {
+                Some(ms) if ms <= 0.0 => from.try_recv().ok(),
+                Some(ms) => match from.recv_timeout(Duration::from_secs_f64(ms / 1e3)) {
+                    Err(RecvTimeoutError::Disconnected) => return End::Stop,
+                    message => message.ok(),
+                },
+                None => match from.recv() {
+                    Ok(message) => Some(message),
+                    Err(_) => return End::Stop,
+                },
+            };
+            let mut next = first;
+            while let Some(message) = next {
+                if !self.take(view, message) {
+                    return End::Stop;
+                }
+                next = from.try_recv().ok();
+            }
+            self.run_waiting_scripts();
+            wait = section(c"tasks", || self.run_tasks());
+            if view.is_attached && self.script.numbers()[WANTS_FRAME] == 1.0 {
+                self.frame(view);
+                wait = Some(0.0);
+                self.script.idle();
+            } else if wait != Some(0.0) {
+                self.script.idle();
+            }
+            if !is_kept && self.began.elapsed() > KEEP_AFTER {
+                is_kept = true;
+                self.script.keep();
+            }
+        }
+    }
+
+    /// False once the page is to stop.
+    fn take(&self, view: &mut View, message: Message) -> bool {
+        match message {
+            Message::Attach(window) => {
+                if let Err(reason) = view.attach(window) {
+                    with(|page| page.app.on_failed(&reason));
+                    return false;
+                }
+                self.script.call(c"hostWake", &[]);
+            }
+            Message::Detach(done) => {
+                view.detach();
+                let _ = done.send(());
+            }
+            Message::Key(key) => section(c"key", || self.key(key)),
+            Message::Post(text) => drop(self.script.call(c"hostMessage", &[Arg::Text(&text)])),
+            Message::Cut(hole) => {
+                view.hole = hole;
+                self.script.call(c"hostWake", &[]);
+            }
+            Message::Type(text) => drop(self.script.call(c"hostType", &[Arg::Text(&text)])),
+            Message::Answer(page, answer) if page == self.number => {
+                section(c"answer", || answer(self.script))
+            }
+            Message::Answer(..) => {}
+            Message::Stop => return false,
+        }
+        true
+    }
+
+    fn key(&self, key: Key) {
+        let args = [
+            Arg::Text(&key.name),
+            Arg::Number(key.code as f64),
+            Arg::Number(key.is_down as u8 as f64),
+            Arg::Number(key.repeats as f64),
+        ];
+        // The page's own listeners first, then what the key does unless they prevented it.
+        if self.script.call(c"hostKey", &args) == Some(1.0) {
+            self.script.call(c"hostKeyDefault", &args);
+        }
+    }
+
+    fn run_waiting_scripts(&self) {
+        while let Some((id, path)) = with(|page| page.scripts.pop_front()) {
+            let code = with(|page| page.files.read(&path));
+            self.script
+                .call(c"hostScriptStart", &[Arg::Number(id as f64)]);
+            let ran = code.is_some_and(|code| self.run_script(&path, &code));
+            let args = [Arg::Number(id as f64), Arg::Number(ran as u8 as f64)];
+            self.script.call(c"hostScriptEnd", &args);
+        }
+    }
+
+    /// How long until the next task is due, or nothing without one.
+    fn run_tasks(&self) -> Option<f64> {
+        let until = Instant::now() + TURN;
+        loop {
+            let next =
+                section(c"task", || self.script.call(c"hostTask", &[])).filter(|ms| *ms >= 0.0);
+            let has_scripts = with(|page| !page.scripts.is_empty());
+            if next != Some(0.0) && !has_scripts {
+                return next;
+            }
+            if has_scripts || Instant::now() > until {
+                return Some(0.0);
+            }
+        }
+    }
+
+    fn frame(&self, view: &mut View) {
+        let now = self.now();
+        let callbacks = self
+            .script
+            .call(c"hostFrameStart", &[Arg::Number(now)])
+            .unwrap_or(0.0);
+        for _ in 0..callbacks as u32 {
+            self.script.call(c"hostFrameCallback", &[]);
+        }
+        self.script.call(c"hostFramePaint", &[]);
+        let more = view.draw(now);
+        let (ended, resized) =
+            with(|page| (page.document.take_ended(), page.document.take_resized()));
+        for e in ended {
+            let args = [
+                Arg::Number(e.node as f64),
+                Arg::Text(e.event),
+                Arg::Text(&e.name),
+            ];
+            self.script.call(c"hostEnded", &args);
+        }
+        for r in resized {
+            let numbers = [
+                r.client_size.0,
+                r.client_size.1,
+                r.border_size.0,
+                r.border_size.1,
+            ];
+            let [a, b, c, d] = numbers.map(|v| Arg::Number(v as f64));
+            self.script
+                .call(c"hostResized", &[Arg::Number(r.node as f64), a, b, c, d]);
+        }
+        self.script
+            .call(c"hostFrameEnd", &[Arg::Number(more as u8 as f64)]);
+    }
+}
+
+fn tell_of_socket(handle: &Handle, id: u32, news: News) {
+    handle.answer(move |script| {
+        let id = Arg::Number(id as f64);
+        match news {
+            News::Open => script.call(c"hostSocket", &[id, Arg::Text("open")]),
+            News::Text(text) => {
+                script.call(c"hostSocket", &[id, Arg::Text("message"), Arg::Text(&text)])
+            }
+            News::Closed => script.call(c"hostSocket", &[id, Arg::Text("close")]),
+        };
+    });
+}

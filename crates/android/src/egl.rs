@@ -1,0 +1,167 @@
+use browser::{Screen, Window};
+use std::ffi::{CString, c_char, c_void};
+use std::ptr::null_mut;
+
+type Ptr = *mut c_void;
+
+#[link(name = "EGL")]
+unsafe extern "C" {
+    fn eglGetDisplay(id: Ptr) -> Ptr;
+    fn eglInitialize(display: Ptr, major: *mut i32, minor: *mut i32) -> u32;
+    fn eglChooseConfig(
+        display: Ptr,
+        attributes: *const i32,
+        configs: *mut Ptr,
+        size: i32,
+        count: *mut i32,
+    ) -> u32;
+    fn eglCreateContext(display: Ptr, config: Ptr, share: Ptr, attributes: *const i32) -> Ptr;
+    fn eglCreateWindowSurface(
+        display: Ptr,
+        config: Ptr,
+        window: Ptr,
+        attributes: *const i32,
+    ) -> Ptr;
+    fn eglMakeCurrent(display: Ptr, draw: Ptr, read: Ptr, context: Ptr) -> u32;
+    fn eglSwapBuffers(display: Ptr, surface: Ptr) -> u32;
+    fn eglDestroySurface(display: Ptr, surface: Ptr) -> u32;
+    fn eglDestroyContext(display: Ptr, context: Ptr) -> u32;
+    fn eglGetProcAddress(name: *const c_char) -> Ptr;
+    fn eglGetError() -> i32;
+}
+
+#[link(name = "android")]
+unsafe extern "C" {
+    fn ANativeWindow_release(window: Ptr);
+}
+
+const ALPHA_SIZE: i32 = 0x3021;
+const BLUE_SIZE: i32 = 0x3022;
+const GREEN_SIZE: i32 = 0x3023;
+const RED_SIZE: i32 = 0x3024;
+const SURFACE_TYPE: i32 = 0x3033;
+const WINDOW_BIT: i32 = 0x4;
+const RENDERABLE_TYPE: i32 = 0x3040;
+const OPENGL_ES3_BIT: i32 = 0x40;
+const CONTEXT_CLIENT_VERSION: i32 = 0x3098;
+const NONE: i32 = 0x3038;
+
+pub struct Egl {
+    display: Ptr,
+    config: Ptr,
+    context: Ptr,
+    surface: Ptr,
+    window: Ptr,
+}
+
+unsafe impl Send for Egl {}
+
+impl Default for Egl {
+    fn default() -> Self {
+        Self {
+            display: null_mut(),
+            config: null_mut(),
+            context: null_mut(),
+            surface: null_mut(),
+            window: null_mut(),
+        }
+    }
+}
+
+impl Drop for Egl {
+    fn drop(&mut self) {
+        self.detach();
+        if !self.context.is_null() {
+            unsafe { eglDestroyContext(self.display, self.context) };
+        }
+    }
+}
+
+fn failed(what: &str) -> String {
+    format!("{what}: {:#x}", unsafe { eglGetError() })
+}
+
+impl Egl {
+    fn create(&mut self) -> Result<(), String> {
+        unsafe {
+            let display = eglGetDisplay(null_mut());
+            if eglInitialize(display, null_mut(), null_mut()) == 0 {
+                return Err(failed("no display"));
+            }
+            let attributes = [
+                RED_SIZE,
+                8,
+                GREEN_SIZE,
+                8,
+                BLUE_SIZE,
+                8,
+                ALPHA_SIZE,
+                8,
+                RENDERABLE_TYPE,
+                OPENGL_ES3_BIT,
+                SURFACE_TYPE,
+                WINDOW_BIT,
+                NONE,
+            ];
+            let (mut config, mut count) = (null_mut(), 0);
+            eglChooseConfig(display, attributes.as_ptr(), &mut config, 1, &mut count);
+            if count == 0 {
+                return Err("OpenGL ES 3 is missing".into());
+            }
+            let version = [CONTEXT_CLIENT_VERSION, 3, NONE];
+            let context = eglCreateContext(display, config, null_mut(), version.as_ptr());
+            if context.is_null() {
+                return Err(failed("no OpenGL ES 3 context"));
+            }
+            (self.display, self.config, self.context) = (display, config, context);
+            Ok(())
+        }
+    }
+}
+
+impl Screen for Egl {
+    fn attach(&mut self, Window(window): Window) -> Result<(), String> {
+        self.detach();
+        self.window = window;
+        if self.context.is_null() {
+            self.create()?;
+        }
+        unsafe {
+            self.surface =
+                eglCreateWindowSurface(self.display, self.config, window, [NONE].as_ptr());
+            if self.surface.is_null()
+                || eglMakeCurrent(self.display, self.surface, self.surface, self.context) == 0
+            {
+                return Err(failed("no surface"));
+            }
+        }
+        Ok(())
+    }
+
+    fn detach(&mut self) {
+        unsafe {
+            if !self.surface.is_null() {
+                eglMakeCurrent(self.display, null_mut(), null_mut(), null_mut());
+                eglDestroySurface(self.display, self.surface);
+                self.surface = null_mut();
+            }
+            if !self.window.is_null() {
+                ANativeWindow_release(self.window);
+                self.window = null_mut();
+            }
+        }
+    }
+
+    fn swap(&mut self) {
+        unsafe { eglSwapBuffers(self.display, self.surface) };
+    }
+
+    fn gl(&self) -> glow::Context {
+        unsafe {
+            glow::Context::from_loader_function(|name| {
+                let name = CString::new(name).unwrap();
+                eglGetProcAddress(name.as_ptr()).cast_const()
+            })
+        }
+    }
+}

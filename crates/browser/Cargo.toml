@@ -1,0 +1,27 @@
+[package]
+name = "browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Evaluates what is sent to 127.0.0.1:21480 in the page. Never for a release.
+inspect = []
+# Draws with the system's fonts where the page's own lack a character.
+system-fonts = ["document/system-fonts"]
+
+[dependencies]
+document.workspace = true
+paint.workspace = true
+script.workspace = true
+futures-util.workspace = true
+glow.workspace = true
+image.workspace = true
+log.workspace = true
+rusqlite.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+ureq.workspace = true
+url.workspace = true
