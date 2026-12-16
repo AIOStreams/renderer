@@ -1,0 +1,47 @@
+name: V8
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.cpu }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [arm64, arm, x64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
+      - name: 32-bit libraries
+        run: sudo apt-get update && sudo apt-get install -y libc6-i386 lib32gcc-s1
+      - run: bash v8/build.sh "$RUNNER_TEMP/v8" out ${{ matrix.cpu }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v8-${{ matrix.cpu }}
+          path: out
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          pattern: v8-*
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar -czf libscript-android.tar.gz -C out .
+          sha256sum libscript-android.tar.gz | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release create "v8-$(cat v8/version.txt)" libscript-android.tar.gz \
+            --target "$GITHUB_SHA" --latest=false --title "V8 $(cat v8/version.txt)" \
+            --notes "V8 with \`script.h\` as its only interface, for \`v8/prebuilt\`."
