@@ -1,5 +1,5 @@
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..369cc2e 100644
+index 7cf4f49..0255551 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
 @@ -1,5 +1,6 @@
@@ -9,7 +9,15 @@ index 7cf4f49..369cc2e 100644
  use crate::layout::construct::ConstructionTask;
  use crate::layout::damage::ALL_DAMAGE;
  use crate::mutator::ViewportMut;
-@@ -284,6 +285,10 @@ pub struct BaseDocument {
+@@ -57,6 +58,7 @@ use style::animation::{AnimationSetKey, DocumentAnimationSet};
+ use style::attr::{AttrIdentifier, AttrValue};
+ use style::computed_value_flags::ComputedValueFlags;
+ use style::data::{ElementData as StyloElementData, ElementStyles};
++use style::invalidation::element::relative_selector::HandledAnchors;
+ use style::invalidation::element::restyle_hints::RestyleHint;
+ use style::media_queries::MediaType;
+ use style::properties::ComputedValues;
+@@ -284,6 +286,10 @@ pub struct BaseDocument {
      /// every node is treated as damaged on every `resolve`, so the same damage
      /// pipeline reconstructs and relays out the whole tree.
      pub(crate) incremental_layout: bool,
@@ -20,17 +28,18 @@ index 7cf4f49..369cc2e 100644
      /// The time the document was created, on the embedder's clock
      pub(crate) time_origin: Timestamp,
      /// The time of the current frame, set by [`resolve_frame`](Self::resolve_frame)
-@@ -385,6 +390,9 @@ pub struct BaseDocument {
+@@ -385,6 +391,10 @@ pub struct BaseDocument {
      // TODO: collapse animating state into a bitflags
      /// Whether there are active CSS animations/transitions (so we should re-render every frame)
      pub(crate) has_active_animations: bool,
 +    pub(crate) motions: HashMap<NodeId, crate::Motion>,
 +    /// Nodes which changed while they had no styles, so that there is no snapshot of them
 +    pub(crate) changed_before_styled: Vec<NodeId>,
++    pub(crate) invalidated_by_has: RefCell<HandledAnchors>,
      /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
      pub(crate) has_canvas: bool,
      /// Whether there are subdocuments that are animating (so we should re-render every frame)
-@@ -394,6 +402,10 @@ pub struct BaseDocument {
+@@ -394,6 +404,10 @@ pub struct BaseDocument {
      /// May contain multiple nodes for the same id: `get_element_by_id`
      /// returns the first in tree order.
      pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
@@ -41,7 +50,7 @@ index 7cf4f49..369cc2e 100644
      /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
      pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
      /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
-@@ -432,6 +444,7 @@ pub struct BaseDocument {
+@@ -432,6 +446,7 @@ pub struct BaseDocument {
      /// dedicated storage on the node because their style changed (populated by
      /// the style traversal and by pseudo-element box construction).
      pub(crate) pending_style_image_nodes: Vec<NodeId>,
@@ -49,7 +58,7 @@ index 7cf4f49..369cc2e 100644
  
      // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
      // keyed by request id
-@@ -560,6 +573,7 @@ impl BaseDocument {
+@@ -560,6 +575,7 @@ impl BaseDocument {
              animations: DocumentAnimationSet::default(),
              snapshots,
              nodes_to_id,
@@ -57,7 +66,7 @@ index 7cf4f49..369cc2e 100644
              viewport_initialized: viewport.window_size != (0, 0),
              viewport,
              media_type,
-@@ -567,6 +581,8 @@ impl BaseDocument {
+@@ -567,6 +583,8 @@ impl BaseDocument {
              flags: DocumentFlags::empty(),
              style_threading: config.style_threading,
              incremental_layout: config.incremental.unwrap_or(true),
@@ -66,16 +75,17 @@ index 7cf4f49..369cc2e 100644
              time_origin: config.time_origin,
              frame_time: config.time_origin,
              subdocument_depth: config.subdocument_depth,
-@@ -591,6 +607,8 @@ impl BaseDocument {
+@@ -591,6 +609,9 @@ impl BaseDocument {
              active_node_id: None,
              mousedown_node_id: None,
              has_active_animations: false,
 +            motions: HashMap::new(),
 +            changed_before_styled: Vec::new(),
++            invalidated_by_has: RefCell::default(),
              subdoc_is_animating: false,
              has_canvas: false,
              sub_document_nodes: HashSet::new(),
-@@ -606,6 +624,7 @@ impl BaseDocument {
+@@ -606,6 +627,7 @@ impl BaseDocument {
              image_cache: HashMap::new(),
              pending_images: HashMap::new(),
              pending_style_image_nodes: Vec::new(),
@@ -83,7 +93,7 @@ index 7cf4f49..369cc2e 100644
              pending_critical_resources: HashSet::new(),
              controls_to_form: HashMap::new(),
              net_provider,
-@@ -1493,7 +1512,46 @@ impl BaseDocument {
+@@ -1493,7 +1515,46 @@ impl BaseDocument {
          // HTML raw text and XML CDATA must retain literal entity spellings.
          let css = self.nodes[target_id].text_content();
          let sheet = self.make_stylesheet(&css, Origin::Author);
@@ -131,7 +141,7 @@ index 7cf4f49..369cc2e 100644
      }
  
      pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-@@ -1849,6 +1907,7 @@ impl BaseDocument {
+@@ -1849,6 +1910,7 @@ impl BaseDocument {
          // makes Stylo's invalidation unwrap its (absent) primary style and panic.
          let has_been_styled = node.primary_styles().is_some();
          if !has_been_styled {
@@ -139,7 +149,7 @@ index 7cf4f49..369cc2e 100644
              return;
          }
  
-@@ -2836,6 +2895,7 @@ impl BaseDocument {
+@@ -2836,6 +2898,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -147,7 +157,7 @@ index 7cf4f49..369cc2e 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -3228,6 +3288,31 @@ impl BaseDocument {
+@@ -3228,6 +3291,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -179,7 +189,7 @@ index 7cf4f49..369cc2e 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3272,7 +3357,7 @@ impl BaseDocument {
+@@ -3272,7 +3360,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };
@@ -2090,7 +2100,7 @@ index 9b6e75f..74a9918 100644
              timestamp,
              events,
 diff --git a/packages/blitz-dom/src/stylo/dom.rs b/packages/blitz-dom/src/stylo/dom.rs
-index 80bc140..5396ad0 100644
+index 80bc140..8d907c3 100644
 --- a/packages/blitz-dom/src/stylo/dom.rs
 +++ b/packages/blitz-dom/src/stylo/dom.rs
 @@ -291,14 +291,20 @@ impl selectors::Element for BlitzNode<'_> {
@@ -2116,7 +2126,27 @@ index 80bc140..5396ad0 100644
              NonTSPseudoClass::ReadWrite => false,
              NonTSPseudoClass::ReadOnly => false,
              NonTSPseudoClass::MozTableBorderNonzero => false,
-@@ -720,7 +726,6 @@ impl<'a> TElement for BlitzNode<'a> {
+@@ -510,10 +516,15 @@ impl<'a> TElement for BlitzNode<'a> {
+     where
+         F: FnMut(&style::LocalName),
+     {
+-        if let Some(attrs) = self.data.attrs() {
+-            for attr in attrs.iter() {
+-                callback(GenericAtomIdent::cast(&attr.name.local));
+-            }
++        self.each_attr(|name, _| callback(name));
++    }
++
++    fn each_attr<F>(&self, mut callback: F)
++    where
++        F: FnMut(&style::LocalName, Option<&str>),
++    {
++        for attr in self.data.attrs().into_iter().flatten() {
++            callback(GenericAtomIdent::cast(&attr.name.local), Some(&attr.value));
+         }
+     }
+ 
+@@ -720,7 +731,6 @@ impl<'a> TElement for BlitzNode<'a> {
      where
          F: FnMut(&AtomIdent),
      {
@@ -2263,10 +2293,10 @@ index 0f56ac3..bafa253 100644
          style_config::set_pref!("layout.css.transform-box.enabled", true);
 diff --git a/packages/blitz-dom/src/stylo/relative_selectors.rs b/packages/blitz-dom/src/stylo/relative_selectors.rs
 new file mode 100644
-index 0000000..d713bc2
+index 0000000..06aeb4c
 --- /dev/null
 +++ b/packages/blitz-dom/src/stylo/relative_selectors.rs
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,207 @@
 +//! Finding the elements whose `:has()` selectors depend on what changed, for them to be restyled.
 +
 +use blitz_traits::node_id::NodeId;
@@ -2314,6 +2344,7 @@ index 0000000..d713bc2
 +                snapshots: Some(&snapshots),
 +                invalidated,
 +                sibling_traversal_map: SiblingTraversalMap::default(),
++                handled: &self.invalidated_by_has,
 +            };
 +            invalidator.invalidate_relative_selectors_for_this(
 +                &self.stylist,
@@ -2448,6 +2479,7 @@ index 0000000..d713bc2
 +            snapshots: None,
 +            invalidated,
 +            sibling_traversal_map: SiblingTraversalMap::new(element, previous, next),
++            handled: &self.invalidated_by_has,
 +        }
 +        .invalidate_relative_selectors_for_dom_mutation(
 +            has_subtree,
@@ -2473,7 +2505,7 @@ index 0000000..d713bc2
 +    element.mark_ancestors_dirty();
 +}
 diff --git a/packages/blitz-dom/src/stylo/traversal.rs b/packages/blitz-dom/src/stylo/traversal.rs
-index 25b00b9..ad80364 100644
+index 25b00b9..0adad00 100644
 --- a/packages/blitz-dom/src/stylo/traversal.rs
 +++ b/packages/blitz-dom/src/stylo/traversal.rs
 @@ -4,6 +4,7 @@ use blitz_traits::node_id::NodeId;
@@ -2500,10 +2532,11 @@ index 25b00b9..ad80364 100644
          let guard = &self.guard;
          let guards = StylesheetGuards {
              author: &guard.read(),
-@@ -49,6 +52,18 @@ impl crate::document::BaseDocument {
+@@ -49,6 +52,19 @@ impl crate::document::BaseDocument {
          self.stylist
              .flush(&guards)
              .process_style(root, Some(&self.snapshots));
++        self.invalidated_by_has.get_mut().clear();
 +        self.invalidate_relative_selectors_for_snapshots();
 +        for node_id in changed_before_styled {
 +            if self.nodes.contains_key(node_id) {
@@ -2519,7 +2552,7 @@ index 25b00b9..ad80364 100644
  
          let mut animation_driver = AnimationDriver::new(now, self.frame_time);
          animation_driver.advance(&self.animations, &mut self.nodes);
-@@ -90,6 +105,8 @@ impl crate::document::BaseDocument {
+@@ -90,6 +106,8 @@ impl crate::document::BaseDocument {
              // A subtree that becomes `display: none` skips the out-of-flow pass.
              // Clear its hoisted lists so rounding won't visit boxes from the
              // last visible layout that have lost their styles or been removed.
@@ -2528,16 +2561,19 @@ index 25b00b9..ad80364 100644
              for node_id in traverser.newly_hidden_nodes.into_inner().unwrap() {
                  self.clear_subtree_hoisted_children(node_id);
              }
-@@ -98,7 +115,7 @@ impl crate::document::BaseDocument {
+@@ -97,8 +115,10 @@ impl crate::document::BaseDocument {
+         self.pending_style_image_nodes
              .extend(nodes_needing_style_image_flush);
  
++        self.invalidated_by_has.get_mut().clear();
++
          for opaque in self.snapshots.keys() {
 -            let id = NodeId::from_u64(opaque.id() as u64);
 +            let id = self.nodes.id_from_opaque(*opaque);
              if let Some(node) = self.nodes.get_mut(id) {
                  node.set_has_snapshot(false);
              }
-@@ -194,6 +211,7 @@ pub struct RecalcStyle<'a> {
+@@ -194,6 +214,7 @@ pub struct RecalcStyle<'a> {
      /// because their style changed during this traversal.
      nodes_needing_style_image_flush: Mutex<Vec<NodeId>>,
      newly_hidden_nodes: Mutex<Vec<NodeId>>,
@@ -2545,7 +2581,7 @@ index 25b00b9..ad80364 100644
  }
  
  impl<'a> RecalcStyle<'a> {
-@@ -202,6 +220,14 @@ impl<'a> RecalcStyle<'a> {
+@@ -202,6 +223,14 @@ impl<'a> RecalcStyle<'a> {
              context,
              nodes_needing_style_image_flush: Mutex::new(Vec::new()),
              newly_hidden_nodes: Mutex::new(Vec::new()),
@@ -2560,7 +2596,7 @@ index 25b00b9..ad80364 100644
          }
      }
  }
-@@ -224,14 +250,9 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
+@@ -224,14 +253,9 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
              if was_displayed && data.styles.is_display_none() {
                  self.newly_hidden_nodes.lock().unwrap().push(el.id);
              }
@@ -2577,7 +2613,7 @@ index 25b00b9..ad80364 100644
              }
  
              if !data.damage.is_empty() {
-@@ -300,8 +321,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
+@@ -300,8 +324,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
  fn sync_pseudo_element_styles(
      el: &Node,
      data: &style::data::ElementData,
@@ -2587,7 +2623,7 @@ index 25b00b9..ad80364 100644
  ) {
      let before_node_id = el.before();
      let after_node_id = el.after();
-@@ -340,20 +360,19 @@ fn sync_pseudo_element_styles(
+@@ -340,20 +363,19 @@ fn sync_pseudo_element_styles(
          if !old_style.get_box().get_display().is_none()
              && pe_style.get_box().get_display().is_none()
          {

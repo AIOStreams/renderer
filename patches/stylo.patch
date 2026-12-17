@@ -1,3 +1,456 @@
+diff --git a/style/dom.rs b/style/dom.rs
+index c2a1cf3..8efc5a2 100644
+--- a/style/dom.rs
++++ b/style/dom.rs
+@@ -558,6 +558,14 @@ pub trait TElement:
+     where
+         F: FnMut(&LocalName);
+ 
++    /// Internal iterator for the attribute names of this element, and their values if known.
++    fn each_attr<F>(&self, mut callback: F)
++    where
++        F: FnMut(&LocalName, Option<&str>),
++    {
++        self.each_attr_name(|name| callback(name, None))
++    }
++
+     /// Internal iterator for the part names that this element exports for a
+     /// given part name.
+     fn each_exported_part<F>(&self, _name: &AtomIdent, _callback: F)
+diff --git a/style/invalidation/element/relative_selector.rs b/style/invalidation/element/relative_selector.rs
+index 0a898f0..271b494 100644
+--- a/style/invalidation/element/relative_selector.rs
++++ b/style/invalidation/element/relative_selector.rs
+@@ -22,10 +22,10 @@ use crate::invalidation::element::state_and_attributes::{
+     check_dependency, dependency_may_be_relevant, invalidated_descendants, invalidated_self,
+     invalidated_sibling_subtree, push_invalidation, should_process_descendants,
+ };
++use crate::selector_parser::SelectorImpl;
+ use crate::stylist::{CascadeData, Stylist};
+ use crate::{FxHashMap, FxHashSet};
+ use dom::ElementState;
+-use selectors::OpaqueElement;
+ use selectors::kleene_value::KleeneValue;
+ use selectors::matching::{
+     ElementSelectorFlags, MatchingContext, MatchingForInvalidation, MatchingMode,
+@@ -33,7 +33,9 @@ use selectors::matching::{
+     early_reject_by_local_name, matches_compound_selector, matches_selector,
+ };
+ use selectors::parser::SelectorKey;
++use selectors::{Element, OpaqueElement};
+ use smallvec::{SmallVec, smallvec};
++use std::cell::RefCell;
+ use std::ops::DerefMut;
+ 
+ /// Kind of DOM mutation this relative selector invalidation is being carried out in.
+@@ -254,6 +256,8 @@ where
+     pub invalidated: fn(E, &InvalidationResult),
+     /// The traversal map that should be used to process invalidations.
+     pub sibling_traversal_map: SiblingTraversalMap<E>,
++    /// Anchors to skip, and those processed are added.
++    pub handled: &'a RefCell<HandledAnchors>,
+ }
+ 
+ struct RelativeSelectorInvalidation<'a> {
+@@ -325,6 +329,8 @@ where
+     dependencies: FxHashMap<E, ElementDependencies<'a>>,
+     /// Dependencies that created an invalidation right away.
+     invalidations: AlreadyInvalidated<'a, E>,
++    /// Indices into `invalidations`, as only those of one selector can collapse.
++    invalidations_by_selector: FxHashMap<SelectorKey, SmallVec<[usize; 1]>>,
+     /// The top element in the subtree being invalidated.
+     top: E,
+     /// Optional context that will be used to try and skip invalidations
+@@ -337,13 +343,24 @@ where
+ 
+ type Invalidations<'a> = SmallVec<[RelativeSelectorInvalidation<'a>; 1]>;
+ type InnerInvalidations<'a, E> = SmallVec<[(E, RelativeSelectorInvalidation<'a>); 1]>;
+-/// Anchors already processed for a given outer dependency, host and invalidation kind.
+-type HandledAnchors<E> = FxHashSet<(
+-    E,
+-    *const Dependency,
+-    Option<OpaqueElement>,
+-    RelativeDependencyInvalidationKind,
+-)>;
++/// Anchors already processed for a given outer dependency, host and invalidation kind. They can be
++/// kept between invalidations until elements are styled or the style data is rebuilt.
++#[derive(Default)]
++pub struct HandledAnchors(
++    FxHashSet<(
++        OpaqueElement,
++        *const Dependency,
++        Option<OpaqueElement>,
++        RelativeDependencyInvalidationKind,
++    )>,
++);
++
++impl HandledAnchors {
++    /// Forgets all anchors.
++    pub fn clear(&mut self) {
++        self.0.clear();
++    }
++}
+ 
+ struct ToInvalidate<'a, E: TElement + 'a> {
+     /// Dependencies to run through normal invalidator.
+@@ -450,6 +467,7 @@ where
+         Self {
+             dependencies: FxHashMap::default(),
+             invalidations: AlreadyInvalidated::default(),
++            invalidations_by_selector: FxHashMap::default(),
+             top,
+             quirks_mode,
+             optimization_context,
+@@ -464,7 +482,12 @@ where
+         host: Option<OpaqueElement>,
+     ) {
+         let in_subtree = element != self.top;
+-        if let Some(entry) = self.invalidations.iter_mut().find(|entry| {
++        let same_selector = self
++            .invalidations_by_selector
++            .entry(SelectorKey::new(&dependency.selector))
++            .or_default();
++        let collapsed = same_selector.iter().copied().find(|index| {
++            let entry = &self.invalidations[*index];
+             // If we're in the subtree of DOM manipulation - worrying the about positioning of this element
+             // is irrelevant, because the DOM structure is either completely new or about to go away.
+             let both_in_subtree = in_subtree && entry.element != self.top;
+@@ -476,9 +499,11 @@ where
+                 entry.dependency,
+                 both_in_subtree || same_element,
+             )
+-        }) {
+-            entry.update(element, host, dependency)
++        });
++        if let Some(index) = collapsed {
++            self.invalidations[index].update(element, host, dependency)
+         } else {
++            same_selector.push(self.invalidations.len());
+             self.invalidations
+                 .push(AlreadyInvalidatedEntry::new(element, host, dependency));
+         }
+@@ -504,6 +529,18 @@ where
+             // Nothing in the compound changed, we can safely ignore.
+             return;
+         }
++        // Elements beside the mutated one, which have no context, may have matched before.
++        if self.optimization_context.is_some()
++            && Self::matches_compound(
++                self.quirks_mode,
++                dependency,
++                element,
++                host,
++                &mut SelectorCaches::default(),
++            ) == KleeneValue::False
++        {
++            return;
++        }
+         match dependency.invalidation_kind() {
+             DependencyInvalidationKind::FullSelector => unreachable!(),
+             DependencyInvalidationKind::Normal(..) | DependencyInvalidationKind::Scope(..) => {
+@@ -550,10 +587,28 @@ where
+     ) -> bool {
+         debug_assert!(element.has_snapshot());
+         let mut selector_caches = SelectorCaches::default();
+-        let mut matching_context = MatchingContext::<'_, E::Impl>::new_for_visited(
++        let matches_now =
++            Self::matches_compound(quirks_mode, dependency, element, host, &mut selector_caches);
++        let wrapper = ElementWrapper::new(element, snapshots);
++        let matched_then =
++            Self::matches_compound(quirks_mode, dependency, wrapper, host, &mut selector_caches);
++        matched_then != matches_now || matches_now == KleeneValue::Unknown
++    }
++
++    fn matches_compound<T>(
++        quirks_mode: QuirksMode,
++        dependency: &Dependency,
++        element: T,
++        host: Option<OpaqueElement>,
++        selector_caches: &mut SelectorCaches,
++    ) -> KleeneValue
++    where
++        T: Element<Impl = SelectorImpl>,
++    {
++        let mut matching_context = MatchingContext::new_for_visited(
+             MatchingMode::Normal,
+             None,
+-            &mut selector_caches,
++            selector_caches,
+             VisitedHandlingMode::AllLinksVisitedAndUnvisited,
+             quirks_mode,
+             NeedsSelectorFlags::No,
+@@ -566,21 +621,12 @@ where
+         } else {
+             SubjectOrPseudoElement::No
+         };
+-        let matches_now = matches_compound_selector(
++        matches_compound_selector(
+             &mut dependency.selector.iter_from(dependency.selector_offset),
+             element,
+             &mut matching_context,
+             is_rightmost,
+-        );
+-
+-        let wrapper = ElementWrapper::new(element, snapshots);
+-        let matched_then = matches_compound_selector(
+-            &mut dependency.selector.iter_from(dependency.selector_offset),
+-            wrapper,
+-            &mut matching_context,
+-            is_rightmost,
+-        );
+-        matched_then != matches_now || matches_now == KleeneValue::Unknown
++        )
+     }
+ 
+     /// Get the dependencies in a list format.
+@@ -909,7 +955,7 @@ where
+ 
+     /// Carry out complete invalidation triggered by a relative selector invalidation.
+     fn invalidate_from_dependencies(&self, to_invalidate: ToInvalidate<'a, E>) {
+-        let mut handled = HandledAnchors::default();
++        let mut handled = self.handled.borrow_mut();
+         for (element, dependencies) in to_invalidate.dependencies {
+             let mut selector_caches = SelectorCaches::default();
+             let mut processor = RelativeSelectorInnerInvalidationProcessor::new(
+@@ -933,7 +979,7 @@ where
+         &self,
+         element: E,
+         invalidation: &RelativeSelectorInvalidation<'a>,
+-        handled: &mut HandledAnchors<E>,
++        handled: &mut HandledAnchors,
+     ) {
+         // This contains the main reason for why relative selector invalidation is handled
+         // separately - It travels ancestor and/or earlier sibling direction.
+@@ -1052,12 +1098,12 @@ where
+         &self,
+         element: E,
+         invalidation: &RelativeSelectorInvalidation<'a>,
+-        handled: &mut HandledAnchors<E>,
++        handled: &mut HandledAnchors,
+     ) -> bool {
+         let outer_dependency = invalidation.dependency;
+         let host = invalidation.host;
+-        if !handled.insert((
+-            element,
++        if !handled.0.insert((
++            element.opaque(),
+             std::ptr::from_ref(outer_dependency),
+             host,
+             invalidation.kind,
+diff --git a/style/selector_map.rs b/style/selector_map.rs
+index d5cb851..8772d34 100644
+--- a/style/selector_map.rs
++++ b/style/selector_map.rs
+@@ -13,11 +13,13 @@ use crate::dom::TElement;
+ use crate::rule_tree::CascadeLevel;
+ use crate::selector_parser::SelectorImpl;
+ use crate::stylist::{CascadeData, ContainerConditionId, Rule, ScopeConditionId, Stylist};
+-use crate::{Atom, LocalName, Namespace, ShrinkIfNeeded, WeakAtom};
++use crate::values::AtomString;
++use crate::{Atom, FxHashMap, LocalName, Namespace, ShrinkIfNeeded, WeakAtom};
+ use dom::ElementState;
+ use hashbrown::hash_map;
+ use hashbrown::{HashMap, HashSet};
+ use precomputed_hash::PrecomputedHash;
++use selectors::attr::{AttrSelectorOperator, ParsedCaseSensitivity};
+ use selectors::matching::MatchingContext;
+ use selectors::parser::{Combinator, Component, SelectorIter};
+ use smallvec::SmallVec;
+@@ -33,8 +35,9 @@ pub struct PrecomputedHasher {
+     initialized: bool,
+ }
+ 
+-/// A vector of relevant attributes, that can be useful for revalidation.
+-pub type RelevantAttributes = thin_vec::ThinVec<LocalName>;
++/// A vector of relevant attributes, that can be useful for revalidation. Those whose value is
++/// relevant as well come with it.
++pub type RelevantAttributes = thin_vec::ThinVec<(LocalName, Option<AtomString>)>;
+ 
+ /// This is a set of pseudo-classes that are both relatively-rare (they don't
+ /// affect most elements by default) and likely or known to have global rules
+@@ -112,6 +115,22 @@ pub trait SelectorMapEntry: Sized + Clone {
+     fn set_bucket_matches(&mut self, _: BucketMatches) {}
+ }
+ 
++/// The value of an attribute, which can be looked up by its text.
++#[derive(Clone, Debug, Eq, MallocSizeOf, PartialEq)]
++pub struct AttributeValue(AtomString);
++
++impl Borrow<str> for AttributeValue {
++    fn borrow(&self) -> &str {
++        self.0.as_ref()
++    }
++}
++
++impl Hash for AttributeValue {
++    fn hash<H: Hasher>(&self, hasher: &mut H) {
++        Borrow::<str>::borrow(self).hash(hasher);
++    }
++}
++
+ /// Map element data to selector-providing objects for which the last simple
+ /// selector starts with them.
+ ///
+@@ -151,6 +170,9 @@ pub struct SelectorMap<T: 'static> {
+     pub local_name_hash: PrecomputedHashMap<LocalName, SmallVec<[T; 1]>>,
+     /// A hash from attributes to rules which contain that attribute selector.
+     pub attribute_hash: PrecomputedHashMap<LocalName, SmallVec<[T; 1]>>,
++    /// A hash from attributes to rules which need them to have an exact value, by that value.
++    pub attribute_value_hash:
++        PrecomputedHashMap<LocalName, FxHashMap<AttributeValue, SmallVec<[T; 1]>>>,
+     /// A hash from namespace to rules which contain that namespace selector.
+     pub namespace_hash: PrecomputedHashMap<Namespace, SmallVec<[T; 1]>>,
+     /// Rules for pseudo-states that are rare but have global selectors.
+@@ -176,6 +198,7 @@ impl<T> SelectorMap<T> {
+             id_hash: MaybeCaseInsensitiveHashMap::new(),
+             class_hash: MaybeCaseInsensitiveHashMap::new(),
+             attribute_hash: HashMap::default(),
++            attribute_value_hash: HashMap::default(),
+             local_name_hash: HashMap::default(),
+             namespace_hash: HashMap::default(),
+             rare_pseudo_classes: SmallVec::new(),
+@@ -189,6 +212,7 @@ impl<T> SelectorMap<T> {
+         self.id_hash.shrink_if_needed();
+         self.class_hash.shrink_if_needed();
+         self.attribute_hash.shrink_if_needed();
++        self.attribute_value_hash.shrink_if_needed();
+         self.local_name_hash.shrink_if_needed();
+         self.namespace_hash.shrink_if_needed();
+     }
+@@ -199,6 +223,7 @@ impl<T> SelectorMap<T> {
+         self.id_hash.clear();
+         self.class_hash.clear();
+         self.attribute_hash.clear();
++        self.attribute_value_hash.clear();
+         self.local_name_hash.clear();
+         self.namespace_hash.clear();
+         self.rare_pseudo_classes.clear();
+@@ -215,6 +240,18 @@ impl<T> SelectorMap<T> {
+     pub fn len(&self) -> usize {
+         self.count
+     }
++
++    /// The entries which need an attribute to have this value, or any value if it isn't known.
++    fn entries_by_value<'a>(
++        &'a self,
++        name: &LocalName,
++        value: Option<&str>,
++    ) -> impl Iterator<Item = (&'a AttributeValue, &'a SmallVec<[T; 1]>)> {
++        let by_value = self.attribute_value_hash.get(name);
++        let exact = by_value.and_then(|map| map.get_key_value(value?));
++        let all = by_value.filter(|_| value.is_none());
++        exact.into_iter().chain(all.into_iter().flatten())
++    }
+ }
+ 
+ impl SelectorMap<Rule> {
+@@ -280,8 +317,9 @@ impl SelectorMap<Rule> {
+             }
+         });
+ 
+-        rule_hash_target.each_attr_name(|name| {
+-            if let Some(rules) = self.attribute_hash.get(name) {
++        rule_hash_target.each_attr(|name, value| {
++            let by_value = self.entries_by_value(name, value).map(|(_, rules)| rules);
++            for rules in self.attribute_hash.get(name).into_iter().chain(by_value) {
+                 SelectorMap::get_matching_rules(
+                     element,
+                     rules,
+@@ -445,6 +483,12 @@ impl<T: SelectorMapEntry> SelectorMap<T> {
+                         hash.try_reserve(1)?;
+                         hash.entry_ref(name).or_default()
+                     },
++                    Bucket::AttributeValue { name, value } => {
++                        self.attribute_value_hash.try_reserve(1)?;
++                        let by_value = self.attribute_value_hash.entry_ref(name).or_default();
++                        by_value.try_reserve(1)?;
++                        by_value.entry(AttributeValue(value.clone())).or_default()
++                    },
+                     Bucket::Namespace(url) => {
+                         self.namespace_hash.try_reserve(1)?;
+                         self.namespace_hash.entry_ref(url).or_default()
+@@ -581,13 +625,16 @@ impl<T: SelectorMapEntry> SelectorMap<T> {
+             return false;
+         }
+ 
+-        element.each_attr_name(|name| {
++        element.each_attr(|name, value| {
+             if done {
+                 return;
+             }
+-            if let Some(v) = self.attribute_hash.get(name) {
++            let by_value = self.entries_by_value(name, value);
++            let by_value = by_value.map(|(value, entries)| (Some(value), entries));
++            let by_name = self.attribute_hash.get(name).map(|entries| (None, entries));
++            for (value, v) in by_name.into_iter().chain(by_value) {
+                 if let Some(ref mut relevant_attributes) = relevant_attributes {
+-                    relevant_attributes.push(name.clone());
++                    relevant_attributes.push((name.clone(), value.map(|value| value.0.clone())));
+                 }
+                 for entry in v.iter() {
+                     if !f(entry) {
+@@ -706,13 +753,18 @@ enum Bucket<'a> {
+         name: &'a LocalName,
+         lower_name: &'a LocalName,
+     },
++    AttributeValue {
++        name: &'a LocalName,
++        value: &'a AtomString,
++    },
+     Class(&'a Atom),
+     ID(&'a Atom),
+     Root,
+ }
+ 
+ impl<'a> Bucket<'a> {
+-    /// root > id > class > local name > namespace > pseudo-classes > universal.
++    /// root > id > class > attribute value > attribute > local name > pseudo-classes > namespace >
++    /// universal.
+     #[inline]
+     fn specificity(&self) -> usize {
+         match *self {
+@@ -721,9 +773,10 @@ impl<'a> Bucket<'a> {
+             Bucket::RarePseudoClasses => 2,
+             Bucket::LocalName { .. } => 3,
+             Bucket::Attribute { .. } => 4,
+-            Bucket::Class(..) => 5,
+-            Bucket::ID(..) => 6,
+-            Bucket::Root => 7,
++            Bucket::AttributeValue { .. } => 5,
++            Bucket::Class(..) => 6,
++            Bucket::ID(..) => 7,
++            Bucket::Root => 8,
+         }
+     }
+ 
+@@ -774,9 +827,26 @@ fn specific_bucket_for<'a>(
+             }
+             Bucket::Class(class)
+         },
+-        Component::AttributeInNoNamespace { ref local_name, .. } => {
++        Component::AttributeInNoNamespace {
++            ref local_name,
++            operator,
++            ref value,
++            case_sensitivity,
++        } => {
+             // Depends on the attribute value, or might have namespaced attributes (ugh!).
+             *bucket_matches = BucketMatches::Unknown;
++            if operator == AttrSelectorOperator::Equal
++                && matches!(
++                    case_sensitivity,
++                    ParsedCaseSensitivity::CaseSensitive
++                        | ParsedCaseSensitivity::ExplicitCaseSensitive
++                )
++            {
++                return Bucket::AttributeValue {
++                    name: local_name,
++                    value,
++                };
++            }
+             Bucket::Attribute {
+                 name: local_name,
+                 lower_name: local_name,
 diff --git a/style/servo/animation.rs b/style/servo/animation.rs
 index 75d3742..28e4e3e 100644
 --- a/style/servo/animation.rs
