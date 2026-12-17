@@ -1452,6 +1452,7 @@ dependencies = [
  "anyrender",
  "glow",
  "kurbo",
+ "log",
  "peniko",
  "skrifa",
  "swash",

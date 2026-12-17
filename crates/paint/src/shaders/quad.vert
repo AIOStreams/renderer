@@ -10,8 +10,10 @@ layout(location = 6) in vec4 aClip;
 layout(location = 7) in vec4 aClipRadii;
 // What pixels are scaled by, and what is added then.
 uniform vec4 uView;
+uniform vec4 uMask[3];
 out vec2 vUv;
 out vec2 vPos;
+out vec3 vMask;
 flat out lowp vec4 vColor;
 flat out vec3 vKind;
 flat out vec4 vShape;
@@ -22,6 +24,8 @@ flat out vec4 vClipRadii;
 void main() {
   vUv = aUv;
   vPos = aPos;
+  vec3 at = vec3(aPos, 1.0);
+  vMask = vec3(dot(uMask[0].xyz, at), dot(uMask[1].xyz, at), dot(uMask[2].xyz, at));
   vColor = aColor;
   vKind = aKind;
   vShape = aShape;

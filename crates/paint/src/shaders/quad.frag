@@ -1,26 +1,47 @@
+// A program for one sort of quad has these as constants, see programs.rs. In the one for any, each quad says.
+#ifdef SORTED
+#define TINTED false
+#else
+#define TINTED true
+#define KIND int(vKind.x + 0.5)
+#define PLAIN false
+#define ROUND (vRadii != vec4(0.0))
+#define EDGED (KIND == 0 || KIND == 4 || (KIND == 2 && ROUND))
+#define SIDE int(floor(vKind.z + 0.5))
+#define CLIPPED (vClip.z < 1e6 && (KIND != 3 || SIDE < 0))
+#define BLURRED (vKind.y > 0.3)
+#endif
+
+// Its colours, gone some way to grey, or only its outline.
+mediump vec4 picture() {
+  mediump vec4 c = texture(uPicture, vUv);
+  if (TINTED && vKind.z > 0.5) return c.a * vColor;
+  if (TINTED && vKind.y != 0.0) c.rgb = clamp(mix(c.rgb, vec3(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722))), vKind.y), 0.0, c.a);
+  return c * vColor;
+}
+
+float shadow() {
+  float d = edge(vShape, vRadii);
+  float a = BLURRED ? 1.0 - smoothstep(-1.8 * vKind.y, 1.8 * vKind.y, d) : clamp(0.5 - d, 0.0, 1.0);
+  if (SIDE > 0) return (1.0 - a) * inside(vClip, vClipRadii);
+  return SIDE == 0 ? a * (1.0 - inside(vClip, vClipRadii)) : a;
+}
+
+float shape() {
+  if (ROUND) return inside(vShape, vRadii);
+  vec2 past = abs(vPos - vShape.xy) - vShape.zw;
+  return clamp(0.5 - max(past.x, past.y), 0.0, 1.0);
+}
+
 void main() {
-  mediump vec4 c;
+  mediump vec4 c = vColor;
   float cover = masked();
-  if (vKind.x < 0.5) {
-    c = vColor * ramp(vUv.x, vUv.y);
-    cover *= inside(vShape, vRadii);
-  } else if (vKind.x < 1.5) {
-    c = vColor * texture(uAtlas, vUv).r;
-  } else if (vKind.x < 2.5) {
-    c = picture();
-    if (vRadii != vec4(0.0)) cover *= inside(vShape, vRadii);
-  } else if (vKind.x > 3.5) {
-    c = vColor * ramp(length(vUv), vKind.y);
-    cover *= inside(vShape, vRadii);
-  } else {
-    float d = edge(vShape, vRadii);
-    float sigma = vKind.y;
-    float a = sigma > 0.3 ? 1.0 - smoothstep(-1.8 * sigma, 1.8 * sigma, d) : clamp(0.5 - d, 0.0, 1.0);
-    if (vKind.z > 0.5) a = (1.0 - a) * inside(vClip, vClipRadii);
-    else if (vKind.z > -0.5) a *= 1.0 - inside(vClip, vClipRadii);
-    c = vColor * a;
-  }
-  bool isHollow = vKind.x > 2.5 && vKind.x < 3.5 && vKind.z > -0.5;
-  if (!isHollow && vClip.z < 1e6) cover *= inside(vClip, vClipRadii);
+  if (KIND == 1) c *= texture(uAtlas, vUv).r;
+  else if (KIND == 2) c = picture();
+  else if (KIND == 3) cover *= shadow();
+  else if (KIND == 4) c *= ramp(length(vUv), vKind.y);
+  else if (!PLAIN) c *= ramp(vUv.x, vUv.y);
+  if (EDGED) cover *= shape();
+  if (CLIPPED) cover *= inside(vClip, vClipRadii);
   oColor = c * cover;
 }

@@ -1,7 +1,8 @@
-use crate::gl::{bytes_of, fill, program, texture};
+use crate::gl::{bytes_of, fill, texture};
 use crate::glass::Glass;
 use crate::offscreen::{Offscreen, Part, View};
 use crate::pictures::{Pictures, key_of, premultiplied};
+use crate::programs::Programs;
 use crate::scene::{Batch, MASKS, Memory, PictureUse, Scene, Vertex};
 use crate::{atlas, ramps};
 use glow::HasContext;
@@ -10,39 +11,8 @@ use std::time::Instant;
 
 /// What pictures may take on the GPU before some are let go.
 const PICTURE_BUDGET: usize = 64 << 20;
-
-const VERTEX: &str = include_str!("shaders/quad.vert");
-const SHARED: &str = include_str!("shaders/shared.frag");
-const QUADS: &str = include_str!("shaders/quad.frag");
-const PICTURE: &str = include_str!("shaders/picture.frag");
-const GLASS: &str = include_str!("shaders/glass.frag");
-
-struct Program {
-    program: glow::Program,
-    view: Option<glow::UniformLocation>,
-    mask: Option<glow::UniformLocation>,
-    masks: Option<glow::UniformLocation>,
-    is_cut: Option<glow::UniformLocation>,
-    cut_from: Option<glow::UniformLocation>,
-    cut_last: Option<glow::UniformLocation>,
-}
-
-impl Program {
-    unsafe fn new(gl: &glow::Context, fragment: &str) -> Result<Self, String> {
-        unsafe {
-            let program = program(gl, VERTEX, &format!("{SHARED}{fragment}"))?;
-            Ok(Self {
-                view: gl.get_uniform_location(program, "uView"),
-                mask: gl.get_uniform_location(program, "uMask"),
-                masks: gl.get_uniform_location(program, "uMasks"),
-                is_cut: gl.get_uniform_location(program, "uIsCut"),
-                cut_from: gl.get_uniform_location(program, "uCutFrom"),
-                cut_last: gl.get_uniform_location(program, "uCutLast"),
-                program,
-            })
-        }
-    }
-}
+/// What one frame uploads of pictures, more than which takes a TV's GPU longer than a frame lasts.
+const UPLOAD_BUDGET: usize = 4 << 20;
 
 struct GlassParts {
     from: Option<glow::UniformLocation>,
@@ -110,9 +80,7 @@ const BUFFERS: usize = 3;
 
 pub struct Painter {
     gl: glow::Context,
-    quads: Program,
-    picture: Program,
-    glass: Program,
+    programs: Programs,
     glass_parts: GlassParts,
     arrays: [(glow::VertexArray, glow::Buffer); BUFFERS],
     indices: glow::Buffer,
@@ -127,6 +95,10 @@ pub struct Painter {
     memory: Memory,
     vertices: Vec<Vertex>,
     frame: u64,
+    /// Of the memory the atlas texture was made for.
+    generation: u64,
+    /// What the screen is cleared to.
+    backdrop: [f32; 4],
     see_through: bool,
 }
 
@@ -134,9 +106,7 @@ impl Painter {
     /// `see_through` leaves what isn't painted clear, for what is beneath.
     pub fn new(gl: glow::Context, see_through: bool) -> Result<Self, String> {
         unsafe {
-            let quads = Program::new(&gl, QUADS)?;
-            let picture = Program::new(&gl, PICTURE)?;
-            let glass = Program::new(&gl, GLASS)?;
+            let programs = Programs::new(&gl)?;
             let indices = gl.create_buffer()?;
             let mut arrays = Vec::with_capacity(BUFFERS);
             for _ in 0..BUFFERS {
@@ -150,10 +120,8 @@ impl Painter {
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             Ok(Self {
-                quads,
-                picture,
-                glass_parts: GlassParts::new(&gl, glass.program),
-                glass,
+                glass_parts: GlassParts::new(&gl, programs.glass.program),
+                programs,
                 arrays: arrays.try_into().unwrap(),
                 indices,
                 indexed_quads: 0,
@@ -166,6 +134,8 @@ impl Painter {
                 memory: Memory::default(),
                 vertices: Vec::new(),
                 frame: 0,
+                generation: 0,
+                backdrop: [0.0; 4],
                 see_through,
                 gl,
             })
@@ -196,7 +166,10 @@ impl Painter {
             }
             break scene;
         };
-        let batches = scene.batches(|id| self.pictures.get(&id).is_some_and(|p| p.opaque));
+        let (backdrop, batches) =
+            scene.batches(|id| self.pictures.get(&id).is_some_and(|p| p.opaque));
+        let empty = [0, 0, 0, if self.see_through { 0 } else { 255 }];
+        self.backdrop = backdrop.unwrap_or(empty).map(|v| v as f32 / 255.0);
         let wanted = std::mem::take(&mut scene.pictures);
         let cuts = std::mem::take(&mut scene.cuts);
         let parts = Parts {
@@ -227,6 +200,7 @@ impl Painter {
             if hole.is_some() {
                 self.cut(screen(width, height), end);
             }
+            self.programs.make_wanted(&self.gl);
         }
         self.let_go();
         self.behind.let_go(&self.gl, self.frame);
@@ -244,6 +218,13 @@ impl Painter {
     unsafe fn upload_shared(&mut self) {
         let gl = &self.gl;
         unsafe {
+            if self.generation != self.memory.generation {
+                self.generation = self.memory.generation;
+                // The GPU may still be drawing a frame with what the old one held.
+                if let Ok(atlas) = texture(gl, glow::R8, atlas::SIZE as u32, atlas::SIZE as u32) {
+                    gl.delete_texture(std::mem::replace(&mut self.atlas, atlas));
+                }
+            }
             if let Some((from, to)) = self.memory.atlas.dirty.take() {
                 gl.active_texture(glow::TEXTURE1);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
@@ -285,12 +266,18 @@ impl Painter {
         pictures: &dyn Pictures,
     ) -> usize {
         let mut waiting = 0;
+        let mut uploaded = 0;
         for (id, picture) in wanted {
             // One drawn a good deal larger than it was decoded for is decoded again.
             let needed = picture.drawn.0.min(picture.width);
             if self.pictures.get(&id).is_some_and(|p| {
                 p.blur == picture.blur && (p.blur > 0.0 || p.width * 5 / 4 >= needed)
             }) {
+                continue;
+            }
+            let pixels = needed as usize * picture.drawn.1.min(picture.height) as usize;
+            if uploaded > 0 && uploaded + pixels * 4 > UPLOAD_BUDGET {
+                waiting += 1;
                 continue;
             }
             let decoded;
@@ -319,6 +306,7 @@ impl Painter {
                     continue;
                 };
                 fill(&self.gl, 0, width, height, glow::RGBA, rgba);
+                uploaded += rgba.len();
                 let held = Held {
                     texture,
                     width,
@@ -383,8 +371,8 @@ impl Painter {
     }
 
     unsafe fn set_backdrop(&self) {
-        let alpha = if self.see_through { 0.0 } else { 1.0 };
-        unsafe { self.gl.clear_color(0.0, 0.0, 0.0, alpha) };
+        let [r, g, b, a] = self.backdrop;
+        unsafe { self.gl.clear_color(r, g, b, a) };
     }
 
     unsafe fn draw_cuts(&mut self, parts: &Parts) -> usize {
@@ -457,6 +445,7 @@ impl Painter {
         key.add(bytes_of(&[edges]));
         key.add(bytes_of(&[part.blur]));
         key.add(&self.memory.generation.to_le_bytes());
+        key.add(bytes_of(&self.backdrop));
         for batch in batches {
             let texture = batch
                 .picture
@@ -486,24 +475,20 @@ impl Painter {
 
     unsafe fn draw_batches(&mut self, view: [f32; 4], batches: &[Batch], parts: &Parts) {
         let gl = &self.gl;
-        let mut drawing = None;
-        let mut masks = [None; 3];
-        let mut cuts = [None; 3];
+        let (mut drawing, mut masks, mut cut) = (None, None, None);
         for batch in batches {
-            let kind = match (batch.glass, batch.plain) {
-                (Some(_), _) => 2,
-                (None, true) => 1,
-                (None, false) => 0,
-            };
-            let program = [&self.quads, &self.picture, &self.glass][kind];
+            let program = self.programs.of(batch);
             unsafe {
-                if drawing != Some(kind) {
-                    drawing = Some(kind);
+                if drawing != Some(program.program) {
+                    (drawing, masks, cut) = (Some(program.program), None, None);
                     gl.use_program(Some(program.program));
                     gl.uniform_4_f32_slice(program.view.as_ref(), &view);
                 }
+                let mut is_opaque = batch.is_opaque;
                 if let Some(id) = batch.picture {
-                    let texture = self.pictures.get_mut(&id).map(|p| {
+                    let held = self.pictures.get_mut(&id);
+                    is_opaque &= held.as_ref().is_some_and(|p| p.opaque);
+                    let texture = held.map(|p| {
                         p.used = self.frame;
                         p.texture
                     });
@@ -517,8 +502,8 @@ impl Painter {
                         continue;
                     }
                 }
-                if cuts[kind] != Some(batch.cut) {
-                    cuts[kind] = Some(batch.cut);
+                if cut != Some(batch.cut) {
+                    cut = Some(batch.cut);
                     let cut = batch.cut.map(|i| i as usize);
                     let place = cut.and_then(|i| self.cuts.place(i, &parts.cuts[i].0));
                     gl.uniform_1_i32(program.is_cut.as_ref(), place.is_some() as i32);
@@ -530,9 +515,8 @@ impl Painter {
                         gl.uniform_2_f32_slice(program.cut_last.as_ref(), &place.last);
                     }
                 }
-                let set = &mut masks[kind];
-                if *set != Some(batch.masks) {
-                    *set = Some(batch.masks);
+                if masks != Some(batch.masks) {
+                    masks = Some(batch.masks);
                     let count = batch.masks.iter().filter(|m| m.row > 0).count();
                     gl.uniform_1_i32(program.masks.as_ref(), count as i32);
                     if count > 0 {
@@ -541,21 +525,27 @@ impl Painter {
                         gl.uniform_4_f32_slice(program.mask.as_ref(), values.as_flattened());
                     }
                 }
+                // Blending has the GPU read and draw what is beneath, for nothing here.
+                if is_opaque {
+                    gl.disable(glow::BLEND);
+                }
                 let (first, count) = (batch.first as i32 * 24, batch.count as i32 * 6);
                 gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, first);
+                if is_opaque {
+                    gl.enable(glow::BLEND);
+                }
             }
         }
     }
-
     unsafe fn cut(&self, view: [f32; 4], first: usize) {
         let gl = &self.gl;
         let count = (self.vertices.len() / 4 - first) as i32;
         let first = first as i32;
         unsafe {
-            gl.use_program(Some(self.quads.program));
-            gl.uniform_4_f32_slice(self.quads.view.as_ref(), &view);
-            gl.uniform_1_i32(self.quads.masks.as_ref(), 0);
-            gl.uniform_1_i32(self.quads.is_cut.as_ref(), 0);
+            gl.use_program(Some(self.programs.any.program));
+            gl.uniform_4_f32_slice(self.programs.any.view.as_ref(), &view);
+            gl.uniform_1_i32(self.programs.any.masks.as_ref(), 0);
+            gl.uniform_1_i32(self.programs.any.is_cut.as_ref(), 0);
             gl.blend_func(glow::ZERO, glow::ONE_MINUS_SRC_ALPHA);
             gl.draw_elements(glow::TRIANGLES, count * 6, glow::UNSIGNED_INT, first * 24);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);

@@ -6,6 +6,7 @@ mod layered;
 mod offscreen;
 mod painter;
 mod pictures;
+mod programs;
 mod ramps;
 mod scene;
 mod shapes;

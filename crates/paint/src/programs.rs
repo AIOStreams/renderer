@@ -1,0 +1,154 @@
+//! The programs quads are drawn with: one for any of them, and one for each sort that covers a lot of the
+//! screen, which does no more than that sort needs.
+use crate::gl::program;
+use crate::scene::{Batch, FILL, MASK, PICTURE, SHADOW, UNCLIPPED, Vertex};
+use glow::HasContext;
+use std::collections::HashMap;
+
+const VERTEX: &str = include_str!("shaders/quad.vert");
+const SHARED: &str = include_str!("shaders/shared.frag");
+const QUADS: &str = include_str!("shaders/quad.frag");
+const GLASS: &str = include_str!("shaders/glass.frag");
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Sort {
+    kind: u8,
+    /// A single colour, without a ramp to look it up in.
+    is_plain: bool,
+    has_edge: bool,
+    is_round: bool,
+    is_clipped: bool,
+    masks: u8,
+    is_cut: bool,
+    /// Where a shadow falls, as in `Vertex::blur`.
+    side: i8,
+    is_blurred: bool,
+}
+
+impl Sort {
+    /// Nothing for what only the program for any quad draws.
+    pub fn of(corners: &[Vertex], masks: u8, is_cut: bool) -> Option<Self> {
+        let (v, last) = (&corners[0], &corners[3]);
+        if v.kind == PICTURE && v.blur != [0.0; 2] {
+            return None;
+        }
+        let is_round = v.radii != [0.0; 4];
+        let [x, y, half_width, half_height] = v.shape;
+        let is_past = v.pos[0] < x - half_width
+            || v.pos[1] < y - half_height
+            || last.pos[0] > x + half_width
+            || last.pos[1] > y + half_height;
+        let is_shadow = v.kind == SHADOW;
+        let side = if is_shadow { v.blur[1] as i8 } else { 0 };
+        Some(Self {
+            kind: v.kind as u8,
+            is_plain: v.kind == FILL && v.uv[1] == 0.0 && last.uv[1] == 0.0,
+            has_edge: !is_shadow && v.kind != MASK && (is_round || v.kind != PICTURE && is_past),
+            is_round,
+            is_clipped: v.clip[2] < UNCLIPPED && (!is_shadow || side < 0),
+            masks,
+            is_cut,
+            side,
+            is_blurred: is_shadow && v.blur[0] > 0.3,
+        })
+    }
+
+    /// Whether all of it is as opaque as its colour and its picture.
+    pub fn is_whole(&self) -> bool {
+        let is_filled = self.is_plain || self.kind == PICTURE as u8;
+        is_filled && !self.has_edge && !self.is_clipped && self.masks == 0 && !self.is_cut
+    }
+
+    fn defines(&self) -> String {
+        format!(
+            "#define SORTED\n#define KIND {}\n#define PLAIN {}\n#define EDGED {}\n#define ROUND {}\n\
+             #define CLIPPED {}\n#define MASKS {}\n#define CUT {}\n#define SIDE {}\n#define BLURRED {}\n",
+            self.kind,
+            self.is_plain,
+            self.has_edge,
+            self.is_round,
+            self.is_clipped,
+            self.masks,
+            self.is_cut,
+            self.side,
+            self.is_blurred,
+        )
+    }
+}
+
+pub struct Program {
+    pub program: glow::Program,
+    pub view: Option<glow::UniformLocation>,
+    pub mask: Option<glow::UniformLocation>,
+    pub masks: Option<glow::UniformLocation>,
+    pub is_cut: Option<glow::UniformLocation>,
+    pub cut_from: Option<glow::UniformLocation>,
+    pub cut_last: Option<glow::UniformLocation>,
+}
+
+impl Program {
+    unsafe fn new(gl: &glow::Context, defines: &str, fragment: &str) -> Result<Self, String> {
+        unsafe {
+            let source = format!("#version 300 es\n{defines}{SHARED}{fragment}");
+            let program = program(gl, VERTEX, &source)?;
+            Ok(Self {
+                view: gl.get_uniform_location(program, "uView"),
+                mask: gl.get_uniform_location(program, "uMask"),
+                masks: gl.get_uniform_location(program, "uMasks"),
+                is_cut: gl.get_uniform_location(program, "uIsCut"),
+                cut_from: gl.get_uniform_location(program, "uCutFrom"),
+                cut_last: gl.get_uniform_location(program, "uCutLast"),
+                program,
+            })
+        }
+    }
+}
+
+pub struct Programs {
+    pub any: Program,
+    pub glass: Program,
+    sorted: HashMap<Sort, Option<Program>>,
+    /// Asked for and not made yet.
+    wanted: Option<Sort>,
+}
+
+impl Programs {
+    pub unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
+        Ok(unsafe {
+            Self {
+                any: Program::new(gl, "", QUADS)?,
+                glass: Program::new(gl, "", GLASS)?,
+                sorted: HashMap::new(),
+                wanted: None,
+            }
+        })
+    }
+
+    pub fn of(&mut self, batch: &Batch) -> &Program {
+        if batch.glass.is_some() {
+            return &self.glass;
+        }
+        let Some(sort) = batch.sort else {
+            return &self.any;
+        };
+        if !self.sorted.contains_key(&sort) {
+            self.wanted = Some(sort);
+        }
+        match self.sorted.get(&sort) {
+            Some(Some(program)) => program,
+            _ => &self.any,
+        }
+    }
+
+    /// Makes one that was asked for. Compiling several would hold up the frame.
+    pub unsafe fn make_wanted(&mut self, gl: &glow::Context) {
+        let Some(sort) = self.wanted.take() else {
+            return;
+        };
+        let made = unsafe { Program::new(gl, &sort.defines(), QUADS) };
+        if let Err(reason) = &made {
+            log::warn!("no program for {sort:?}: {reason}");
+        }
+        self.sorted.insert(sort, made.ok());
+    }
+}

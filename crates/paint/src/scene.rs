@@ -3,6 +3,7 @@ use crate::glass::{Glass, Recipe, greyness, uncovered};
 use crate::offscreen::Part;
 use crate::painter::Hole;
 use crate::pictures::{blurred_id, id_of};
+use crate::programs::Sort;
 use crate::ramps::Ramps;
 use crate::shapes::{Rounded, is_closed, is_upright, overhang, rounded, rounded_outline, scale_of};
 use anyrender::filters::FilterEffect;
@@ -20,15 +21,18 @@ use std::f32::consts::SQRT_2;
 use std::sync::Arc;
 
 // Matched by shaders/quad.frag.
-const FILL: f32 = 0.0;
-const MASK: f32 = 1.0;
-const PICTURE: f32 = 2.0;
-const SHADOW: f32 = 3.0;
+pub(crate) const FILL: f32 = 0.0;
+pub(crate) const MASK: f32 = 1.0;
+pub(crate) const PICTURE: f32 = 2.0;
+pub(crate) const SHADOW: f32 = 3.0;
 const RADIAL: f32 = 4.0;
 const GLASS: f32 = 5.0;
 
+/// A smaller hole costs more as four quads around it than it saves.
+const LEAST_HOLE: f64 = 64.0 * 64.0;
+
 /// The half size that stands for no clip at all.
-const UNCLIPPED: f32 = 1e6;
+pub(crate) const UNCLIPPED: f32 = 1e6;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -63,8 +67,10 @@ pub const MASKS: usize = 3;
 pub struct Batch {
     pub picture: Option<u64>,
     pub masks: [MaskGradient; MASKS],
-    /// One large picture without corners, which a lighter program draws.
-    pub plain: bool,
+    /// What its own program draws, where it covers enough for one.
+    pub sort: Option<Sort>,
+    /// Nothing beneath it shows, unless through its picture.
+    pub is_opaque: bool,
     pub glass: Option<u16>,
     /// Its place in `Scene::cuts`.
     pub cut: Option<u16>,
@@ -345,7 +351,19 @@ fn shade_of(filter: &Filter, scale: f32) -> Option<Shade> {
     })
 }
 
+/// The part of a rounded box between its corners, clear of its smoothed edges.
+fn middle((rect, [a, b, c, d]): &Rounded) -> Rect {
+    let (top, bottom) = (a.max(*b) as f64, c.max(*d) as f64);
+    Rect::new(
+        rect.x0 + 1.0,
+        rect.y0 + top + 1.0,
+        rect.x1 - 1.0,
+        rect.y1 - bottom - 1.0,
+    )
+}
+
 /// What a quad shows, beside where it goes.
+#[derive(Clone, Copy)]
 struct Look {
     uv: Rect,
     color: [u8; 4],
@@ -564,7 +582,23 @@ impl<'a> Scene<'a> {
             clip: Some(inner),
             ..Look::new(SHADOW, color, outer)
         };
-        self.quad(outer.0.inflate(0.5, 0.5), look);
+        self.quad_around(middle(&inner), outer.0.inflate(0.5, 0.5), look);
+    }
+
+    /// A quad that would show nothing in `hole`.
+    fn quad_around(&mut self, hole: Rect, area: Rect, look: Look) {
+        let hole = hole.intersect(area);
+        if hole.width() <= 0.0 || hole.height() <= 0.0 || hole.area() < LEAST_HOLE {
+            return self.quad(area, look);
+        }
+        for side in [
+            Rect::new(area.x0, area.y0, area.x1, hole.y0),
+            Rect::new(area.x0, hole.y1, area.x1, area.y1),
+            Rect::new(area.x0, hole.y0, hole.x0, hole.y1),
+            Rect::new(hole.x1, hole.y0, area.x1, hole.y1),
+        ] {
+            self.quad(side, look);
+        }
     }
 
     fn fill_box(
@@ -846,8 +880,12 @@ impl<'a> Scene<'a> {
         self.memory.groups.insert(id, group);
     }
 
-    /// The quads' draw calls in order, from the last one that hides all before it.
-    pub(crate) fn batches(&mut self, is_opaque: impl Fn(u64) -> bool) -> Vec<Batch> {
+    /// The quads' draw calls in order, from the last one that hides all before it. One of a single colour
+    /// is left for the screen to be cleared to.
+    pub(crate) fn batches(
+        &mut self,
+        is_opaque: impl Fn(u64) -> bool,
+    ) -> (Option<[u8; 4]>, Vec<Batch>) {
         let screen = self.clips[0].rect.area();
         let hides_everything = |i: usize| {
             let (v, quad) = (&self.vertices[i * 4], &self.quads[i]);
@@ -862,13 +900,39 @@ impl<'a> Scene<'a> {
                 && is_square(v)
                 && area_of(self.vertices, i) >= screen - 1.0
         };
-        let first = (0..self.quads.len())
-            .rev()
-            .find(|&i| hides_everything(i))
-            .unwrap_or(0);
+        let hiding = (0..self.quads.len()).rev().find(|&i| hides_everything(i));
+        let backdrop = hiding
+            .filter(|&i| self.quads[i].picture.is_none())
+            .map(|i| self.vertices[i * 4].color);
+        let first = hiding.unwrap_or(0) + backdrop.is_some() as usize;
+        self.drop_hidden(first, is_opaque);
         let shown = first..self.quads.len();
         self.covered = shown.map(|i| area_of(self.vertices, i)).sum();
-        join(&self.quads[first..], self.vertices, first, screen)
+        let batches = join(&self.quads[first..], self.vertices, first, screen);
+        (backdrop, batches)
+    }
+
+    /// Takes what a box is filled with from under an opaque picture of the same shape. It keeps its place
+    /// with no size, as a batch is a run of quads.
+    fn drop_hidden(&mut self, first: usize, is_opaque: impl Fn(u64) -> bool) {
+        for i in first..self.quads.len().saturating_sub(1) {
+            let (below, above) = (&self.quads[i], &self.quads[i + 1]);
+            let (fill, picture) = (&self.vertices[i * 4], &self.vertices[i * 4 + 4]);
+            let is_hidden = fill.kind == FILL
+                && below.picture.is_none()
+                && picture.kind == PICTURE
+                && picture.color[3] == 255
+                && above.picture.is_some_and(&is_opaque)
+                && below.masks == above.masks
+                && below.cut == above.cut
+                && is_same_shape(outline(fill), outline(picture));
+            if is_hidden {
+                let at = fill.pos;
+                for corner in &mut self.vertices[i * 4..i * 4 + 4] {
+                    corner.pos = at;
+                }
+            }
+        }
     }
 
     pub(crate) fn cut_batches(&mut self, mut cut: Cut) -> (Part, Vec<Batch>) {
@@ -884,36 +948,93 @@ fn area_of(vertices: &[Vertex], quad: usize) -> f64 {
     ((d.pos[0] - a.pos[0]) * (d.pos[1] - a.pos[1])) as f64
 }
 
+/// The box that rounds a quad: its own, or else its clip.
+fn outline(v: &Vertex) -> ([f32; 4], [f32; 4]) {
+    if v.radii != [0.0; 4] || v.clip[2] >= UNCLIPPED {
+        (v.shape, v.radii)
+    } else {
+        (v.clip, v.clip_radii)
+    }
+}
+
+fn is_same_shape(a: ([f32; 4], [f32; 4]), b: ([f32; 4], [f32; 4])) -> bool {
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0);
+    near(a.0, b.0) && near(a.1, b.1)
+}
+
 fn is_square(v: &Vertex) -> bool {
     v.radii == [0.0; 4] && v.clip[2] == UNCLIPPED
 }
 
+/// The share of the screen past which a run of quads is worth changing the program for.
+const LARGE: f64 = 0.007;
+
 fn join(quads: &[Quad], vertices: &[Vertex], first: usize, screen: f64) -> Vec<Batch> {
     let mut out: Vec<Batch> = Vec::with_capacity(64);
-    for (quad, i) in quads.iter().zip(first..) {
-        let v = &vertices[i * 4];
-        let plain = v.kind == PICTURE && is_square(v) && area_of(vertices, i) > screen * 0.15;
-        let is_alike = |b: &Batch| {
-            b.masks == quad.masks && b.glass == quad.glass && b.cut == quad.cut && !b.plain
+    let corners = |at: usize| &vertices[(first + at) * 4..][..4];
+    let sort = |at: usize| {
+        let masks = quads[at].masks.iter().filter(|m| m.row > 0).count();
+        Sort::of(corners(at), masks as u8, quads[at].cut.is_some())
+    };
+    let mut at = 0;
+    while at < quads.len() {
+        let mut run = Batch {
+            picture: quads[at].picture,
+            masks: quads[at].masks,
+            sort: sort(at),
+            is_opaque: true,
+            glass: quads[at].glass,
+            cut: quads[at].cut,
+            first: (first + at) as u32,
+            count: 0,
         };
-        if let Some(last) = out.last_mut().filter(|b| !plain && is_alike(b))
-            && (last.picture.is_none() || quad.picture.is_none() || last.picture == quad.picture)
-        {
-            last.picture = last.picture.or(quad.picture);
-            last.count += 1;
+        let mut area = 0.0;
+        while at < quads.len() && run.can_take(&quads[at]) && run.sort == sort(at) {
+            run.picture = run.picture.or(quads[at].picture);
+            run.is_opaque &= corners(at)[0].color[3] == 255;
+            run.count += 1;
+            area += area_of(vertices, first + at);
+            at += 1;
+        }
+        if area <= 0.0 {
             continue;
         }
-        out.push(Batch {
-            picture: quad.picture,
-            masks: quad.masks,
-            plain,
-            glass: quad.glass,
-            cut: quad.cut,
-            first: i as u32,
-            count: 1,
+        run.is_opaque &= run.sort.is_some_and(|sort| sort.is_whole());
+        if run.glass.is_none() && area > screen * LARGE {
+            out.push(run);
+            continue;
+        }
+        (run.sort, run.is_opaque) = (None, false);
+        let last = out.last_mut().filter(|last| {
+            last.sort.is_none() && last.is_like(&run) && last.first + last.count == run.first
         });
+        match last {
+            Some(last) => {
+                last.picture = last.picture.or(run.picture);
+                last.count += run.count;
+            }
+            None => out.push(run),
+        }
     }
     out
+}
+
+impl Batch {
+    fn is_like(&self, other: &Batch) -> bool {
+        let is_alike =
+            self.masks == other.masks && self.glass == other.glass && self.cut == other.cut;
+        is_alike && is_one(self.picture, other.picture)
+    }
+
+    fn can_take(&self, quad: &Quad) -> bool {
+        let is_alike = self.masks == quad.masks && self.glass == quad.glass && self.cut == quad.cut;
+        is_alike && is_one(self.picture, quad.picture)
+    }
+}
+
+/// Whether two quads can be drawn with one texture bound.
+fn is_one(a: Option<u64>, b: Option<u64>) -> bool {
+    a.is_none() || b.is_none() || a == b
 }
 /// A kept quad moved, then cut and dimmed as the clip has it, or none of it when it is out of sight.
 fn replayed(corners: &[Vertex; 4], [dx, dy]: [f32; 2], clip: &Clip) -> Option<[Vertex; 4]> {
@@ -1276,7 +1397,13 @@ impl PaintScene for Scene<'_> {
                 (rect, corners(&shadow, k)),
             )
         };
-        self.quad(area, look);
+        let hole = if inset {
+            // Where the shader's blur ends.
+            middle(&look.shape).inflate(-1.8 * sigma, -1.8 * sigma)
+        } else {
+            middle(&(caster, corners(box_shape, k)))
+        };
+        self.quad_around(hole, area, look);
     }
 
     fn draw_image(&mut self, image: ImageBrushRef, transform: Affine) {
