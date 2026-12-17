@@ -1,4 +1,5 @@
 //! A page as the CSS engine sees it. Nodes go by numbers the caller gives them.
+mod anchor;
 #[cfg(feature = "system-fonts")]
 mod fonts;
 mod measure;
@@ -16,7 +17,7 @@ use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use blitz_traits::time::Timestamp;
 use resources::Provider;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ pub const ROOT: u32 = 1;
 pub const HEAD: u32 = 2;
 pub const BODY: u32 = 3;
 
-/// A transition or an animation that began, ended by itself or was cancelled.
+/// What a layout did that the page has listeners for.
 pub struct Moved {
     pub node: u32,
     pub event: &'static str,
@@ -39,6 +40,9 @@ pub struct Document {
     numbers: HashMap<NodeId, u32>,
     /// Boxes whose size is watched, with the size last told.
     watched: HashMap<u32, [f32; 4]>,
+    scrolled: HashSet<u32>,
+    /// Scrolled by a layout, which the page is yet to be told.
+    held: Vec<u32>,
     size: (u32, u32),
     is_settled: bool,
     now: f64,
@@ -70,6 +74,8 @@ impl Document {
             nodes: own.into_iter().collect(),
             numbers: own.into_iter().map(|(number, id)| (id, number)).collect(),
             watched: HashMap::new(),
+            scrolled: HashSet::new(),
+            held: Vec::new(),
             size,
             is_settled: false,
             now: 0.0,
@@ -197,12 +203,14 @@ impl Document {
             nodes,
             numbers,
             watched,
+            scrolled,
             ..
         } = self;
         doc.mutate().remove_and_drop_node_with(id, &mut |gone| {
             if let Some(number) = numbers.remove(&gone) {
                 nodes.remove(&number);
                 watched.remove(&number);
+                scrolled.remove(&number);
             }
         });
         self.is_settled = false;
@@ -221,22 +229,35 @@ impl Document {
     /// Brings styles and layout up to date without moving time on.
     fn settle(&mut self) {
         if !self.is_settled {
+            let anchors = self.anchors();
             self.is_settled = true;
             self.doc.resolve_at_frame_time();
+            self.hold(anchors);
         }
     }
 
     /// Moves time on, in ms, and says whether something still moves.
     pub fn advance(&mut self, now: f64) -> bool {
         self.now = self.now.max(now);
+        let anchors = if self.is_settled {
+            Vec::new()
+        } else {
+            self.anchors()
+        };
         self.is_settled = true;
         let at = Timestamp::from_duration(Duration::from_secs_f64(self.now / 1e3));
         self.doc.resolve_frame(at);
+        self.hold(anchors);
         self.doc.is_animating()
     }
 
     pub fn take_moved(&mut self) -> Vec<Moved> {
-        let mut moved = Vec::new();
+        let scrolled = |node| Moved {
+            node,
+            event: "scroll",
+            name: String::new(),
+        };
+        let mut moved: Vec<Moved> = self.held.drain(..).map(scrolled).collect();
         while let Some(event) = self.doc.pop_pending_event() {
             let (kind, name, pseudo_element) = match &event.data {
                 DomEventData::TransitionStart(e) => {
@@ -256,6 +277,10 @@ impl Document {
                 }
                 DomEventData::AnimationEnd(e) => {
                     ("animationend", &e.animation_name, &e.pseudo_element)
+                }
+                DomEventData::Scroll(_) => {
+                    moved.extend(self.number(Some(event.target)).map(scrolled));
+                    continue;
                 }
                 _ => continue,
             };

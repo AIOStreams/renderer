@@ -63,6 +63,11 @@ export function metricOf(element: Element, metric: Metric): number {
 
 const scrolled = new Set<Element>();
 
+export function noteScrolled(element: Element): void {
+  scrolled.add(element);
+  wake();
+}
+
 /** Elements that scrolled since the last frame. */
 export function takeScrolled(): Element[] {
   const all = [...scrolled];
@@ -78,8 +83,7 @@ export function scrollTo(element: Element, x?: number, y?: number): void {
   host.scrollTo(node, x ?? left, y ?? top);
   host.metrics(node);
   if (host.numbers[0] === left && host.numbers[1] === top) return;
-  scrolled.add(element);
-  wake();
+  noteScrolled(element);
 }
 
 export interface IntoViewOptions {
@@ -87,11 +91,15 @@ export interface IntoViewOptions {
   inline?: string;
 }
 
-/** How far a box has to scroll for something in it to be where it should. */
-function shiftTo(where: string, start: number, end: number): number {
+type Span = [from: number, to: number];
+
+/** 'shown' is the middle, unless some of it shows already. */
+function shiftTo(where: string, part: Span, view: Span): number {
+  const [start, end] = [part[0] - view[0], part[1] - view[1]];
+  const isHidden = part[1] <= view[0] || part[0] >= view[1];
   if (where === 'start') return start;
   if (where === 'end') return end;
-  if (where === 'center') return (start + end) / 2;
+  if (where === 'center' || (where === 'shown' && isHidden)) return (start + end) / 2;
   const isInside = start >= 0 && end <= 0;
   const isAround = start <= 0 && end >= 0;
   if (isInside || isAround) return 0;
@@ -107,8 +115,8 @@ export function scrollIntoView(element: Element, options?: boolean | IntoViewOpt
     if (!isPage && /^(visible|clip)+$/.test(overflow)) continue;
     const view = isPage ? new DOMRect(0, 0, WIDTH, HEIGHT) : rectOf(box);
     const rect = rectOf(element);
-    const x = shiftTo(inline, rect.left - view.left, rect.right - view.right);
-    const y = shiftTo(block, rect.top - view.top, rect.bottom - view.bottom);
+    const x = shiftTo(inline, [rect.left, rect.right], [view.left, view.right]);
+    const y = shiftTo(block, [rect.top, rect.bottom], [view.top, view.bottom]);
     if (x || y) scrollTo(box, metricOf(box, Metric.ScrollLeft) + x, metricOf(box, Metric.ScrollTop) + y);
   }
 }

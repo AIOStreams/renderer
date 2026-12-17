@@ -3,7 +3,7 @@ import { showCanvases } from './canvas';
 import { adoptPage, document } from './document';
 import { AnimationEvent, Event, EventTarget, MessageEvent, PromiseRejectionEvent, TransitionEvent, report } from './events';
 import { checkFocus } from './focus';
-import { takeScrolled } from './geometry';
+import { noteScrolled, takeScrolled } from './geometry';
 import { define, expose } from './host';
 import { parseHtml } from './html';
 import { checkField } from './keyboard';
@@ -14,6 +14,7 @@ import { currentFrame, wake } from './tasks';
 import { dropStrays, nodeOf } from './tree';
 import { setUpWindow } from './window';
 import { HTMLScriptElement } from './elements';
+import type { Element } from './element';
 import type { Node } from './tree';
 
 const tellWindow = (event: Event) => EventTarget.prototype.dispatchEvent.call(globalThis, event);
@@ -60,11 +61,14 @@ expose({
     port.dispatchEvent(new MessageEvent('message', { data: text }));
   },
 
-  hostFramePaint() {
+  hostScrolled() {
     for (const element of takeScrolled()) {
       const isPage = element === document.documentElement;
       (isPage ? document : element).dispatchEvent(new Event('scroll', { bubbles: isPage }));
     }
+  },
+
+  hostFramePaint() {
     checkFocus();
     checkField();
     isAnimating = playAnimations(currentFrame());
@@ -73,9 +77,12 @@ expose({
   },
 
   hostMoved(node: number, type: string, name: string) {
+    const element = nodeOf(node) as Element | undefined;
+    if (!element) return;
+    if (type === 'scroll') return noteScrolled(element);
     const isAnimation = type.startsWith('animation');
     const Kind = isAnimation ? AnimationEvent : TransitionEvent;
-    nodeOf(node)?.dispatchEvent(new Kind(type, { bubbles: true, [isAnimation ? 'animationName' : 'propertyName']: name }));
+    element.dispatchEvent(new Kind(type, { bubbles: true, [isAnimation ? 'animationName' : 'propertyName']: name }));
   },
 
   hostFrameEnd(hasMore: number) {

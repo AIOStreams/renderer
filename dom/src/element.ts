@@ -229,8 +229,10 @@ export class Element extends ParentNode {
   set tabIndex(value) {
     this.setAttribute('tabindex', value);
   }
-  focus() {
-    if (isFocusable(this)) focus(this);
+  focus(options?: { preventScroll?: boolean }) {
+    if (!isFocusable(this)) return;
+    focus(this);
+    if (!options?.preventScroll && rectOf(this).width) scrollIntoView(this, { block: 'shown', inline: 'shown' });
   }
   blur() {
     blur(this);

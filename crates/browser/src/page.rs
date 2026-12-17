@@ -348,6 +348,8 @@ impl Running {
 
     fn frame(&self, view: &mut View) {
         let now = self.now();
+        // A listener may ask for a callback in this frame.
+        self.script.call(c"hostScrolled", &[]);
         let callbacks = self
             .script
             .call(c"hostFrameStart", &[Arg::Number(now)])

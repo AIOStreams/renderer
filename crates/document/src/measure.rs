@@ -1,5 +1,5 @@
 use crate::{Document, ROOT};
-use blitz_dom::BaseDocument;
+use blitz_dom::{BaseDocument, Node};
 use blitz_traits::node_id::NodeId;
 use kurbo::{Affine, Rect, Size};
 
@@ -67,6 +67,11 @@ impl Document {
         } = self.metrics(number);
         let x = x.clamp(0.0, (scroll_size.0 - client_size.0).max(0.0));
         let y = y.clamp(0.0, (scroll_size.1 - client_size.1).max(0.0));
+        if y > 0.0 {
+            self.scrolled.insert(number);
+        } else {
+            self.scrolled.remove(&number);
+        }
         if number == ROOT {
             let mut scroll = self.doc.viewport_scroll();
             (scroll.x, scroll.y) = (x, y);
@@ -135,17 +140,32 @@ impl Document {
     }
 }
 
+/// Nothing for a hidden box, which still has its last layout.
 fn rect_of(doc: &BaseDocument, id: NodeId) -> Option<Rect> {
     let tree = doc.tree();
-    let size = tree.get(id)?.final_layout().size;
-    if size.width <= 0.0 && size.height <= 0.0 {
+    let is_hidden = |node: &Node| node.display_style().is_none_or(|display| display.is_none());
+    let parent = |node: &&Node| node.parent.and_then(|id| tree.get(id));
+    if std::iter::successors(tree.get(id), parent).any(|node| node.is_element() && is_hidden(node))
+    {
+        return None;
+    }
+    let node = tree.get(id)?;
+    let size = node.final_layout().size;
+    let mut own = Size::new(size.width as f64, size.height as f64).to_rect();
+    let mut at = Some(id);
+    if doc.inline_fragment_rects(id).is_some() {
         // An inline element has only its lines' boxes.
-        let r = doc.get_client_bounding_rect(id)?;
-        return Some(Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
+        let lines = node.inline_root_ancestor()?.id;
+        let (inner, outer) = (
+            doc.get_client_bounding_rect(id)?,
+            doc.get_client_bounding_rect(lines)?,
+        );
+        let corner = (inner.x - outer.x, inner.y - outer.y);
+        own = Rect::from_origin_size(corner, (inner.width, inner.height));
+        at = Some(lines);
     }
     let scale = doc.viewport().scale_f64();
     let mut to_page = Affine::IDENTITY;
-    let mut at = Some(id);
     while let Some(node) = at.and_then(|id| tree.get(id)) {
         let place = node.placement();
         let [a, b, c, d, x, y] = node
@@ -163,6 +183,5 @@ fn rect_of(doc: &BaseDocument, id: NodeId) -> Option<Rect> {
         }
     }
     let scroll = tree.viewport_scroll();
-    let own = Size::new(size.width as f64, size.height as f64).to_rect();
     Some(to_page.transform_rect_bbox(own) - kurbo::Vec2::new(scroll.x, scroll.y))
 }
