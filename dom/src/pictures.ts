@@ -11,6 +11,7 @@ export interface Picture {
 
 const waiting = new Map<number, (picture: Picture | null) => void>();
 const loads = new Map<string, Promise<Picture | null>>();
+const loaded = new Map<string, Picture>();
 let lastId = 0;
 
 function load(key: string, url?: string, file?: Uint8Array, name?: string): Promise<Picture | null> {
@@ -21,10 +22,15 @@ function load(key: string, url?: string, file?: Uint8Array, name?: string): Prom
     host.loadPicture(lastId, url, file, name);
   });
   loads.set(key, loading);
-  // One that failed is worth another try.
-  void loading.then((picture) => picture || loads.delete(key));
+  void loading.then((picture) => {
+    if (picture) loaded.set(key, picture);
+    // One that failed is worth another try.
+    else loads.delete(key);
+  });
   return loading;
 }
+
+export const loadedPicture = (url: string) => loaded.get(dataOf(url)?.picture?.name ?? url);
 
 /** Nothing if its file has been cleared since. */
 export const keptPicture = ({ name }: Picture) => load(name, undefined, undefined, name);

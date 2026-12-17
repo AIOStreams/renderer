@@ -4,7 +4,7 @@ import { DOMException } from './exceptions';
 import { Metric, metricOf } from './geometry';
 import { resolveUrl } from './location';
 import { RATIO } from './host';
-import { loadPicture, preparePicture } from './pictures';
+import { loadedPicture, loadPicture, preparePicture, type Picture } from './pictures';
 import { pathInApp, runScript } from './scripts';
 import { queueTask, wake } from './tasks';
 import { DocumentFragment } from './tree';
@@ -270,16 +270,21 @@ export class HTMLImageElement extends HTMLElement {
     if (name !== 'src') return;
     if (!value) return this.#show('');
     const url = this.src;
+    const held = loadedPicture(url);
     this.complete = false;
+    if (held) this.#take(held);
     // Not before the code that set it is done.
     void loadPicture(url).then((picture) => queueTask(() => {
       if (this.src !== url) return;
-      this.complete = true;
-      this.naturalWidth = picture?.width ?? 0;
-      this.naturalHeight = picture?.height ?? 0;
-      if (picture) this.#show(picture.name);
+      if (!held) this.#take(picture);
       this.dispatchEvent(new Event(picture ? 'load' : 'error'));
     }));
+  }
+  #take(picture: Picture | null) {
+    this.complete = true;
+    this.naturalWidth = picture?.width ?? 0;
+    this.naturalHeight = picture?.height ?? 0;
+    if (picture) this.#show(picture.name);
   }
   #show(name: string) {
     this.picture = name;
