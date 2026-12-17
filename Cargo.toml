@@ -42,7 +42,7 @@ url = "2"
 anyrender = { path = "sources/anyrender/crates/anyrender" }
 
 [profile.release]
-lto = "thin"
-codegen-units = 4
+lto = "fat"
+codegen-units = 1
 panic = "abort"
 debug = 1
