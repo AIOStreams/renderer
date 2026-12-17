@@ -20,6 +20,7 @@ void main() {
     else if (vKind.z > -0.5) a *= 1.0 - inside(vClip, vClipRadii);
     c = vColor * a;
   }
-  if ((vKind.x < 2.5 || vKind.x > 3.5) && vClip.z < 1e6) cover *= inside(vClip, vClipRadii);
+  bool isHollow = vKind.x > 2.5 && vKind.x < 3.5 && vKind.z > -0.5;
+  if (!isHollow && vClip.z < 1e6) cover *= inside(vClip, vClipRadii);
   oColor = c * cover;
 }

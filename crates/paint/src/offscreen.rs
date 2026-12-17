@@ -142,6 +142,11 @@ impl Offscreen {
                 slot.target = Target::new(gl, width.max(w), height.max(h), count).ok();
             }
             let target = slot.target.as_ref()?;
+            // Some drivers draw nothing while a sampler is on the texture that is drawn to, read or not.
+            for unit in [glow::TEXTURE3, glow::TEXTURE4, glow::TEXTURE0] {
+                gl.active_texture(unit);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+            }
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.textures[0].1));
         }
         let shrink = part.shrink as f32;

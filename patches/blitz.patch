@@ -168,7 +168,7 @@ index 65d8386..ae6ea73 100644
          let children = std::mem::take(&mut node.children);
          let (before, after) = (node.before(), node.after());
 diff --git a/packages/blitz-dom/src/layout/inline/build.rs b/packages/blitz-dom/src/layout/inline/build.rs
-index 2685fa9..1b895b5 100644
+index 2685fa9..37f21eb 100644
 --- a/packages/blitz-dom/src/layout/inline/build.rs
 +++ b/packages/blitz-dom/src/layout/inline/build.rs
 @@ -3,8 +3,9 @@ use markup5ever::local_name;
@@ -231,8 +231,8 @@ index 2685fa9..1b895b5 100644
 +            || takes_room(&margin.margin_right)
 +            || padding.padding_left.0.to_length().is_none_or(|l| l.px() != 0.0)
 +            || padding.padding_right.0.to_length().is_none_or(|l| l.px() != 0.0)
-+            || border.border_left_width.0 > app_units::Au(0)
-+            || border.border_right_width.0 > app_units::Au(0)
++            || (border.border_left_width.0 > app_units::Au(0) && !border.border_left_style.none_or_hidden())
++            || (border.border_right_width.0 > app_units::Au(0) && !border.border_right_style.none_or_hidden())
 +    }
 +
      fn build_inline_children(
@@ -248,19 +248,58 @@ index 2685fa9..1b895b5 100644
                              builder.pop_span();
                          }
                      }
+@@ -222,10 +258,15 @@ pub(crate) fn build_inline_layout_into(
+                                     .map(|s| stylo_to_parley::vertical_align(s))
+                                     .unwrap_or_default(),
+                             };
+-                            (
+-                                InlineLayoutBoxKind::Inline,
+-                                builder.push_inline_box(id, inline_box),
+-                            )
++                            let is_block = display.outside() == DisplayOutside::Block;
++                            if is_block {
++                                builder.push_block_edge(true);
++                            }
++                            let text_index = builder.push_inline_box(id, inline_box);
++                            if is_block {
++                                builder.push_block_edge(false);
++                            }
++                            (InlineLayoutBoxKind::Inline, text_index)
+                         };
+                         boxes.push(InlineLayoutBox {
+                             node_id,
 diff --git a/packages/blitz-dom/src/layout/inline/layout.rs b/packages/blitz-dom/src/layout/inline/layout.rs
-index e083856..a267a41 100644
+index e083856..d205a5e 100644
 --- a/packages/blitz-dom/src/layout/inline/layout.rs
 +++ b/packages/blitz-dom/src/layout/inline/layout.rs
-@@ -22,6 +22,7 @@ use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
+@@ -22,7 +22,9 @@ use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
  
  use stylo_taffy::StyleFlags;
  
 +use crate::node::SpanEdge;
  use crate::layout::LayoutPassState;
++use crate::layout::replaced::is_inline_box_element;
  use crate::layout::resolve_calc_value;
  use crate::node::InlineLayoutBoxKind;
-@@ -563,6 +564,18 @@ impl LayoutPassState<'_> {
+ use crate::text::parley::stylo_to_parley;
+@@ -52,6 +54,16 @@ fn float_box_inputs(
+     inputs
+ }
+ 
++/// A block among inline content fills the line it has to itself.
++fn box_width(node: &crate::Node, width: taffy::Dimension) -> taffy::Dimension {
++    let is_block = node.display_style().is_some_and(|d| d.outside() == DisplayOutside::Block);
++    let is_replaced = node.element_data().is_none_or(|e| is_inline_box_element(&e.name.local));
++    if is_block && !is_replaced && width.is_auto() {
++        return taffy::Dimension::stretch();
++    }
++    width
++}
++
+ /// Layout inputs for an atomic inline box, with any sizing keyword on its `width` style
+ /// (`min-content`, `max-content`, `fit-content`, `fit-content(...)`, `stretch`) resolved
+ /// into the available space or known width the box is measured with.
+@@ -563,6 +575,18 @@ impl LayoutPassState<'_> {
              };
          for index in 0..inline_box_count {
              inline_layout.layout.edit_inline_box(index, |ibox| {
@@ -279,12 +318,13 @@ index e083856..a267a41 100644
                  let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
                  let margin = style
                      .margin()
-@@ -595,7 +608,11 @@ impl LayoutPassState<'_> {
+@@ -595,7 +619,12 @@ impl LayoutPassState<'_> {
                  let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
                  let exports_baseline = !(contain_layout
                      || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
 -                let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
-+                let mut box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
++                let width = box_width(&self.nodes[NodeId::from_u64(ibox.id)], style.size().width);
++                let mut box_inputs = inline_box_inputs(width, margin, child_inputs);
 +                // Flex containers find their baseline in a full layout alone, and it decides the line's height.
 +                if !horizontal_measure {
 +                    box_inputs.run_mode = RunMode::PerformLayout;
@@ -292,7 +332,7 @@ index e083856..a267a41 100644
                  drop(style);
  
                  let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
-@@ -1081,6 +1098,14 @@ impl LayoutPassState<'_> {
+@@ -1081,6 +1110,14 @@ impl LayoutPassState<'_> {
              }
          }
  
@@ -307,7 +347,7 @@ index e083856..a267a41 100644
          let height = height / scale;
          #[cfg(feature = "floats")]
          let height = if is_bfc_root {
-@@ -1143,7 +1168,9 @@ impl LayoutPassState<'_> {
+@@ -1143,7 +1180,9 @@ impl LayoutPassState<'_> {
              let lines = has_inline_boxes.then(|| inline_layout.layout.lines());
              for line in lines.into_iter().flatten() {
                  for item in line.items() {
@@ -318,6 +358,18 @@ index e083856..a267a41 100644
                          let node = &self.nodes[NodeId::from_u64(ibox.id)];
                          let style = self.child_layout_style(node);
                          let padding = style
+@@ -1176,8 +1215,9 @@ impl LayoutPassState<'_> {
+                                 .bottom
+                                 .maybe_resolve(container_content_size.height, resolve_calc_value),
+                         };
+-                        let box_inputs =
+-                            inline_box_inputs(style.size().width, margin, child_inputs);
++                        let width =
++                            box_width(&self.nodes[NodeId::from_u64(ibox.id)], style.size().width);
++                        let box_inputs = inline_box_inputs(width, margin, child_inputs);
+                         drop(style);
+ 
+                         // Re-measure the box to get its border-box size (this hits the layout
 diff --git a/packages/blitz-dom/src/layout/mod.rs b/packages/blitz-dom/src/layout/mod.rs
 index 6259a73..371d7b8 100644
 --- a/packages/blitz-dom/src/layout/mod.rs
@@ -479,6 +531,27 @@ index c12f561..c772324 100644
          if z_index != 0 {
              entries.push(HoistedPaintChild::new(child_id, z_index));
          } else {
+diff --git a/packages/blitz-dom/src/layout/round.rs b/packages/blitz-dom/src/layout/round.rs
+index 8dfe128..69f121c 100644
+--- a/packages/blitz-dom/src/layout/round.rs
++++ b/packages/blitz-dom/src/layout/round.rs
+@@ -135,10 +135,16 @@ impl LayoutPassState<'_> {
+         let unrounded = self.get_unrounded_layout(node_id);
+         let rounded = round_node_layout(unrounded, parent_pos, rounded_parent_device_pos, scale);
+         self.set_final_layout(node_id, &rounded.layout);
++        let data = self.node_from_id_mut(node_id).layout_data_mut();
++        let has_moved = data.rounded_at.replace(rounded.pos) != Some(rounded.pos);
+         set_content_box_subpixel_offset(
+             self.node_from_id_mut(node_id),
+             rounded.content_box_subpixel_offset,
+         );
++        // It was not laid out again either, so nothing in it was.
++        if !has_moved {
++            return;
++        }
+ 
+         for index in 0..self.child_count(node_id) {
+             let child = self.get_child_id(node_id, index);
 diff --git a/packages/blitz-dom/src/mutator.rs b/packages/blitz-dom/src/mutator.rs
 index d43f905..f3c72e6 100644
 --- a/packages/blitz-dom/src/mutator.rs
@@ -561,6 +634,27 @@ index 2c36681..05664a1 100644
          let image_err = match image::ImageReader::new(Cursor::new(&bytes))
              .with_guessed_format()
              .expect("IO errors impossible with Cursor")
+diff --git a/packages/blitz-dom/src/node/element.rs b/packages/blitz-dom/src/node/element.rs
+index 8ca9339..a876643 100644
+--- a/packages/blitz-dom/src/node/element.rs
++++ b/packages/blitz-dom/src/node/element.rs
+@@ -145,6 +145,8 @@ pub struct ElementData {
+ pub struct LayoutData {
+     pub cache: Cache,
+     pub unrounded_layout: Layout,
++    /// Where it was when it was rounded, unless it has been laid out since.
++    pub(crate) rounded_at: Option<taffy::Point<f32>>,
+     pub final_layout: Layout,
+     pub scroll_offset: crate::Point<f64>,
+     pub scrollable_overflow: KurboRect,
+@@ -159,6 +161,7 @@ impl LayoutData {
+         Self {
+             cache: Cache::new(),
+             unrounded_layout: Layout::new(),
++            rounded_at: None,
+             final_layout: Layout::new(),
+             scroll_offset: crate::Point::ZERO,
+             scrollable_overflow: KurboRect::ZERO,
 diff --git a/packages/blitz-dom/src/node/mod.rs b/packages/blitz-dom/src/node/mod.rs
 index e97afd6..c02e756 100644
 --- a/packages/blitz-dom/src/node/mod.rs
@@ -581,7 +675,7 @@ index e97afd6..c02e756 100644
 -pub use text::{GeneratedTextInputEvent, TextInputData};
 +pub use text::{GeneratedTextInputEvent, TextInputData, line_limit};
 diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
-index 9d6799a..35c7d91 100644
+index 9d6799a..6b0fec6 100644
 --- a/packages/blitz-dom/src/node/node.rs
 +++ b/packages/blitz-dom/src/node/node.rs
 @@ -124,6 +124,12 @@ pub struct Node {
@@ -597,7 +691,18 @@ index 9d6799a..35c7d91 100644
      // Flags
      pub flags: NodeFlags,
      /// Whether the node's box is out of flow (absolutely positioned and not `display: none`).
-@@ -463,6 +469,8 @@ impl Node {
+@@ -294,7 +300,9 @@ impl Node {
+ 
+     #[inline]
+     pub fn unrounded_layout_mut(&mut self) -> &mut Layout {
+-        &mut self.layout_data_mut().unrounded_layout
++        let data = self.layout_data_mut();
++        data.rounded_at = None;
++        &mut data.unrounded_layout
+     }
+ 
+     #[inline]
+@@ -463,6 +471,8 @@ impl Node {
              paint_children: RefCell::new(None),
              stacking_context: None,
              sc_contribution_cache: RefCell::new(ThinVec::new()),
@@ -606,7 +711,7 @@ index 9d6799a..35c7d91 100644
  
              flags: NodeFlags::empty(),
              out_of_flow: AtomicBool::new(false),
-@@ -1826,6 +1834,86 @@ impl Node {
+@@ -1826,6 +1836,86 @@ impl Node {
              .or_else(|| self.layout_parent.get())
      }
  
@@ -693,7 +798,7 @@ index 9d6799a..35c7d91 100644
      /// Computes the Document-relative coordinates of the `Node`
      pub fn absolute_position(&self, x: f32, y: f32) -> crate::util::Point<f32> {
          let x = x + self.final_layout().location.x - self.scroll_offset().x as f32;
-@@ -1937,7 +2025,8 @@ impl Node {
+@@ -1937,7 +2027,8 @@ impl Node {
              for item in line.items() {
                  match item {
                      PositionedLayoutItem::GlyphRun(glyph_run) => {
@@ -703,7 +808,7 @@ index 9d6799a..35c7d91 100644
                              continue;
                          }
                          let x0 = glyph_run.offset();
-@@ -1952,6 +2041,9 @@ impl Node {
+@@ -1952,6 +2043,9 @@ impl Node {
                          union(&mut line_rect, x0, y0, x1, y1);
                      }
                      PositionedLayoutItem::InlineBox(inline_box) => {
@@ -713,7 +818,7 @@ index 9d6799a..35c7d91 100644
                          if !is_in_target(NodeId::from_u64(inline_box.id)) {
                              continue;
                          }
-@@ -2139,6 +2231,17 @@ impl Node {
+@@ -2139,6 +2233,17 @@ impl Node {
  
      /// Whether the node is a scroll container: its `overflow` is not `visible` or `clip` on
      /// at least one axis.
@@ -814,7 +919,7 @@ index fb10e02..40e4355 100644
  }
  
 diff --git a/packages/blitz-dom/src/resolve.rs b/packages/blitz-dom/src/resolve.rs
-index 594745a..d7ba9ae 100644
+index 594745a..ddf9b73 100644
 --- a/packages/blitz-dom/src/resolve.rs
 +++ b/packages/blitz-dom/src/resolve.rs
 @@ -115,11 +115,24 @@ impl BaseDocument {
@@ -855,6 +960,22 @@ index 594745a..d7ba9ae 100644
          self.clamp_viewport_scroll();
          self.clamp_scroll_animation();
          self.queue_scrollend_events();
+@@ -292,6 +307,15 @@ impl BaseDocument {
+                 return;
+             }
+ 
++            // Nothing in it changed. As everywhere, the marks don't reach past anonymous boxes.
++            let node = &doc.nodes[node_id];
++            if node.damage().is_some_and(|damage| damage.is_empty())
++                && !node.has_damaged_descendants()
++                && !node.is_anonymous()
++            {
++                return;
++            }
++
+             let mut damage = doc.nodes[node_id].damage().unwrap_or(ALL_DAMAGE);
+             let _flags = doc.nodes[node_id].flags;
+ 
 diff --git a/packages/blitz-dom/src/resolved_style.rs b/packages/blitz-dom/src/resolved_style.rs
 index 4e62593..6d647f9 100644
 --- a/packages/blitz-dom/src/resolved_style.rs
@@ -902,7 +1023,7 @@ index 4e62593..6d647f9 100644
      /// `selector(:hover)`) or a bare declaration (e.g. `display: grid`), as
      /// used by the CSSOM `CSS.supports(conditionText)` API. Returns `false`
 diff --git a/packages/blitz-dom/src/stylo/animations.rs b/packages/blitz-dom/src/stylo/animations.rs
-index 9b6e75f..8679d53 100644
+index 9b6e75f..bf2eca7 100644
 --- a/packages/blitz-dom/src/stylo/animations.rs
 +++ b/packages/blitz-dom/src/stylo/animations.rs
 @@ -57,7 +57,7 @@ impl AnimationDriver {
@@ -923,7 +1044,21 @@ index 9b6e75f..8679d53 100644
                  set.animations.clear();
                  set.transitions.clear();
                  continue;
-@@ -87,7 +87,7 @@ impl AnimationDriver {
+@@ -80,14 +80,20 @@ impl AnimationDriver {
+             // Finished `animation-fill-mode: forwards` animations stay in the set
+             // but their values no longer change, so they don't need restyling.
+             if set.needs_animation_ticks() {
+-                nodes[node_id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
++                // Only the animated values change, so there are no selectors to match again. Those of
++                // a pseudo-element are out of reach of that.
++                nodes[node_id].set_restyle_hint(if key.pseudo_element.is_none() {
++                    RestyleHint::RESTYLE_CSS_ANIMATIONS | RestyleHint::RESTYLE_CSS_TRANSITIONS
++                } else {
++                    RestyleHint::RESTYLE_SELF
++                });
+             }
+ 
+             if !set.animations.is_empty() {
                  animation_counts.insert(key.clone(), set.animations.len());
              }
  
@@ -932,7 +1067,7 @@ index 9b6e75f..8679d53 100644
  
              for animation in set.animations.iter_mut() {
                  // Stylo doesn't use the start time of a paused animation. Keep it at what it
-@@ -142,7 +142,8 @@ impl AnimationDriver {
+@@ -142,7 +148,8 @@ impl AnimationDriver {
          } = self;
          let mut sets = document.animations.sets.write();
          for (key, set) in sets.iter_mut() {
@@ -942,7 +1077,7 @@ index 9b6e75f..8679d53 100644
              let old_animation_count = animation_counts.get(key).copied().unwrap_or(0);
  
              // Drop the animations and transitions of elements which the traversal has just
-@@ -211,7 +212,7 @@ impl AnimationDriver {
+@@ -211,7 +218,7 @@ impl AnimationDriver {
              if sets.keys().any(|key| key.node == node) {
                  continue;
              }
@@ -951,7 +1086,7 @@ index 9b6e75f..8679d53 100644
              if let Some(data) = document
                  .nodes
                  .get(node_id)
-@@ -251,7 +252,7 @@ impl AnimationDriver {
+@@ -251,7 +258,7 @@ impl AnimationDriver {
  /// Whether the element of an animation set is in the document and generates a box: it has
  /// styles (those in a `display: none` subtree don't), and they aren't `display: none`
  fn is_rendered(document: &BaseDocument, key: &AnimationSetKey) -> bool {
@@ -960,7 +1095,7 @@ index 9b6e75f..8679d53 100644
      document.nodes.get(node_id).is_some_and(|node| {
          node.flags.is_in_document()
              && node
-@@ -295,14 +296,19 @@ struct SetEvents<'a> {
+@@ -295,14 +302,19 @@ struct SetEvents<'a> {
  }
  
  impl<'a> SetEvents<'a> {
@@ -1372,7 +1507,7 @@ index f1c0a90..4036272 100644
      };
  
 diff --git a/packages/blitz-paint/src/render.rs b/packages/blitz-paint/src/render.rs
-index fa8956d..c04bf0d 100644
+index fa8956d..51a2012 100644
 --- a/packages/blitz-paint/src/render.rs
 +++ b/packages/blitz-paint/src/render.rs
 @@ -25,7 +25,9 @@ use blitz_dom::node::{
@@ -1439,7 +1574,30 @@ index fa8956d..c04bf0d 100644
                      },
                      node.id,
                      &mut self.draw_text_context.borrow_mut(),
-@@ -646,11 +650,21 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -624,8 +628,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+             None,
+         );
+ 
+-        // Use the viewport in scene coordinates so outlines, shadows and overflowing
+-        // descendants are not clipped to the element's border box.
++        // Not cut to the window: a kept drawing is shown again where the page has scrolled to.
+         let blend = convert_blend_mode(effects.mix_blend_mode);
+         let isolate = styles.get_box().isolation == Isolation::Isolate;
+         let blend_layer_pushed = self.layer_manager.maybe_push_layer(
+@@ -634,23 +637,41 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+             blend,
+             if isolate { 1.0 - f32::EPSILON } else { 1.0 },
+             Affine::IDENTITY,
+-            &Rect::new(
+-                self.initial_x,
+-                self.initial_y,
+-                self.initial_x + self.width as f64,
+-                self.initial_y + self.height as f64,
+-            ),
++            &EVERYWHERE,
+             None,
+             None,
+         );
  
          let paints_own_box = !node.is_inline_with_only_block_children();
  
@@ -1448,25 +1606,38 @@ index fa8956d..c04bf0d 100644
 -            cx.draw_outset_box_shadow(scene);
 -        }
 -
++        // `clip-path` cuts the shadow and the outline too, which the box's own layer leaves out.
 +        self.layer_manager.maybe_with_layer(
 +            scene,
-+            has_opacity,
++            has_clip_path,
 +            BlendMode::default(),
-+            opacity,
++            1.0,
 +            cx.transform,
-+            &EVERYWHERE,
++            &clip_path_for_layer,
 +            None,
 +            None,
 +            |scene| {
-+                if paints_own_box {
-+                    cx.draw_outset_box_shadow(scene);
-+                }
++                self.layer_manager.maybe_with_layer(
++                    scene,
++                    has_opacity,
++                    BlendMode::default(),
++                    opacity,
++                    cx.transform,
++                    &EVERYWHERE,
++                    None,
++                    None,
++                    |scene| {
++                        if paints_own_box {
++                            cx.draw_outset_box_shadow(scene);
++                        }
++                    },
++                );
 +            },
 +        );
          // clip-path clip ayer
          self.layer_manager.maybe_with_layer(
              scene,
-@@ -670,10 +684,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -670,10 +691,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                  let unscrolled_transform = cx.transform;
  
                  let border_box = cx.frame.border_box_path().bounding_box();
@@ -1494,7 +1665,7 @@ index fa8956d..c04bf0d 100644
                  // Adjust effect layer clip by filter expansion area
                  //
                  // Returns a rectangle centered at the origin representing how much the filter
-@@ -687,23 +715,27 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -687,23 +722,27 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                      .map(|f| f.expansion_rect())
                      .unwrap_or(Rect::ZERO);
  
@@ -1530,21 +1701,33 @@ index fa8956d..c04bf0d 100644
                      |scene| {
                          if paints_own_box {
                              cx.draw_background(scene);
-@@ -771,12 +803,98 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -771,12 +810,110 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              },
          );
  
-+        // Above the box and all that is in it.
++
 +        self.layer_manager.maybe_with_layer(
 +            scene,
-+            has_opacity,
++            has_clip_path,
 +            BlendMode::default(),
-+            opacity,
++            1.0,
 +            cx.transform,
-+            &EVERYWHERE,
++            &clip_path_for_layer,
 +            None,
 +            None,
-+            |scene| cx.draw_outline(scene),
++            |scene| {
++                self.layer_manager.maybe_with_layer(
++                    scene,
++                    has_opacity,
++                    BlendMode::default(),
++                    opacity,
++                    cx.transform,
++                    &EVERYWHERE,
++                    None,
++                    None,
++                    |scene| cx.draw_outline(scene),
++                );
++            },
 +        );
 +
          self.layer_manager
@@ -1629,7 +1812,7 @@ index fa8956d..c04bf0d 100644
      fn render_node(
          &self,
          scene: &mut impl PaintScene,
-@@ -788,7 +906,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -788,7 +925,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
  
          match &node.data {
              NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
@@ -1640,7 +1823,7 @@ index fa8956d..c04bf0d 100644
              }
              NodeData::Text(TextNodeData { .. }) => {
                  // Text nodes should never be rendered directly
-@@ -847,6 +967,30 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -847,6 +986,30 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
      }
  }
  
@@ -1671,7 +1854,7 @@ index fa8956d..c04bf0d 100644
  fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
      match image_rendering {
          ImageRendering::Auto => peniko::ImageQuality::Medium,
-@@ -863,7 +1007,7 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height:
+@@ -863,7 +1026,7 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height:
  }
  
  /// Ensure that the `resized_image` field has a correctly sized image
@@ -1680,7 +1863,7 @@ index fa8956d..c04bf0d 100644
      peniko::ImageBrush {
          image: ImageData {
              data: image.data.clone(),
-@@ -904,7 +1048,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
+@@ -904,7 +1067,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
      peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
  }
  
@@ -1689,7 +1872,7 @@ index fa8956d..c04bf0d 100644
      /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
      /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
      /// which scroll only programmatically). Thumbs appear on scroll and fade
-@@ -1051,15 +1195,18 @@ impl ElementCx<'_, '_> {
+@@ -1051,15 +1214,18 @@ impl ElementCx<'_, '_> {
              let transform =
                  self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
  
@@ -1717,7 +1900,7 @@ index fa8956d..c04bf0d 100644
  
              // Render text selection highlight (if any) using cached selection ranges
              if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
-@@ -1072,24 +1219,141 @@ impl ElementCx<'_, '_> {
+@@ -1072,22 +1238,139 @@ impl ElementCx<'_, '_> {
                  );
              }
  
@@ -1750,9 +1933,9 @@ index fa8956d..c04bf0d 100644
 +            for (node, layout) in &boxes {
 +                self.inline_cx(node, layout, transform).draw_outline(scene);
 +            }
-         }
-     }
- 
++        }
++    }
++
 +    /// What paints an inline element's box on one line.
 +    fn inline_cx(&self, node: &'dom Node, layout: &Layout, transform: Affine) -> ElementCx<'dom, 'a> {
 +        let at = (layout.location.x as f64 * self.scale, layout.location.y as f64 * self.scale);
@@ -1770,7 +1953,7 @@ index fa8956d..c04bf0d 100644
 +            to: f32,
 +            ascent: f32,
 +            descent: f32,
-+        }
+         }
 +        let tree = self.context.dom.tree();
 +        // What the lines are in. An anonymous block's contents have the element around it for a parent.
 +        let is_anonymous = self.node.is_anonymous();
@@ -1855,12 +2038,10 @@ index fa8956d..c04bf0d 100644
 +            }
 +        }
 +        out
-+    }
-+
+     }
+ 
      fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
-         // Render the text in text inputs
-         if let Some(input_data) = self.text_input {
-@@ -1148,6 +1412,7 @@ impl ElementCx<'_, '_> {
+@@ -1148,6 +1431,7 @@ impl ElementCx<'_, '_> {
              }
  
              // Render text
@@ -1868,7 +2049,7 @@ index fa8956d..c04bf0d 100644
              let mut draw_text_context = self.context.draw_text_context.borrow_mut();
              crate::text::stroke_text(
                  scene,
-@@ -1156,8 +1421,8 @@ impl ElementCx<'_, '_> {
+@@ -1156,8 +1440,8 @@ impl ElementCx<'_, '_> {
                  transform,
                  TextPaintOptions {
                      scale: self.scale,
@@ -1879,7 +2060,7 @@ index fa8956d..c04bf0d 100644
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1217,7 +1482,7 @@ impl ElementCx<'_, '_> {
+@@ -1217,7 +1501,7 @@ impl ElementCx<'_, '_> {
                  TextPaintOptions {
                      scale: self.scale,
                      brush_override: None,
@@ -1888,7 +2069,7 @@ index fa8956d..c04bf0d 100644
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1225,6 +1490,46 @@ impl ElementCx<'_, '_> {
+@@ -1225,6 +1509,46 @@ impl ElementCx<'_, '_> {
          }
      }
  
@@ -1935,7 +2116,7 @@ index fa8956d..c04bf0d 100644
      fn draw_children(
          &self,
          scene: &mut impl PaintScene,
-@@ -1234,18 +1539,8 @@ impl ElementCx<'_, '_> {
+@@ -1234,18 +1558,8 @@ impl ElementCx<'_, '_> {
          // Negative z_index hoisted nodes
  
          if let Some(hoisted) = &self.node.stacking_context {
@@ -1956,7 +2137,7 @@ index fa8956d..c04bf0d 100644
              }
          }
  
-@@ -1279,18 +1574,8 @@ impl ElementCx<'_, '_> {
+@@ -1279,18 +1593,8 @@ impl ElementCx<'_, '_> {
  
          // Positive z_index hoisted nodes
          if let Some(hoisted) = &self.node.stacking_context {
@@ -2058,6 +2239,61 @@ index aa1597d..0c6f017 100644
                  continue;
              }
  
+diff --git a/packages/blitz-paint/src/render/box_shadow.rs b/packages/blitz-paint/src/render/box_shadow.rs
+index 7a65dd0..fb0873e 100644
+--- a/packages/blitz-paint/src/render/box_shadow.rs
++++ b/packages/blitz-paint/src/render/box_shadow.rs
+@@ -85,6 +85,11 @@ impl ElementCx<'_, '_> {
+         // The standard deviation of a CSS shadow's blur is half of its blur radius
+         let std_dev = shadow.base.blur.px() as f64 * self.scale / 2.0;
+ 
++        let is_unseen = offset == Vec2::ZERO && spread <= 0.0 && std_dev == 0.0;
++        if is_unseen && kind != BoxShadowKind::Inset {
++            return;
++        }
++
+         scene.draw_box_shadow(
+             self.transform,
+             box_shape,
+diff --git a/packages/blitz-paint/src/render/clip_path.rs b/packages/blitz-paint/src/render/clip_path.rs
+index 75581aa..4ccb3c0 100644
+--- a/packages/blitz-paint/src/render/clip_path.rs
++++ b/packages/blitz-paint/src/render/clip_path.rs
+@@ -1,7 +1,9 @@
+ use super::ElementCx;
+-use kurbo::{BezPath, Circle, Ellipse, Point, Rect, Shape, SvgArc, Vec2};
++use kurbo::{
++    BezPath, Circle, Ellipse, Point, Rect, RoundedRect, RoundedRectRadii, Shape, SvgArc, Vec2,
++};
+ use style::values::computed::basic_shape::{BasicShape, ClipPath};
+-use style::values::computed::{Angle, CSSPixelLength, LengthPercentage};
++use style::values::computed::{Angle, BorderCornerRadius, CSSPixelLength, LengthPercentage};
+ use style::values::generics::basic_shape::{
+     ArcSize, ArcSweep, AxisEndPoint, CommandEndPoint, ControlPoint, ControlReference,
+     GenericBasicShape, GenericPathOrShapeFunction, GenericShapeCommand, GenericShapeRadius,
+@@ -165,8 +167,20 @@ impl ElementCx<'_, '_> {
+                 let x1 = (ox + w - right).max(x0);
+                 let y1 = (oy + h - bottom).max(y0);
+ 
+-                // TODO: Support border-radius on inset()
+-                Some(kurbo::Rect::new(x0, y0, x1, y1).into_path(0.1))
++                let rect = kurbo::Rect::new(x0, y0, x1, y1);
++                // A corner is as tall as it is wide here.
++                let round = &inset_rect.round;
++                let radius = |corner: &BorderCornerRadius| resolve_lp(&corner.0.width.0, w);
++                let radii = RoundedRectRadii::new(
++                    radius(&round.top_left),
++                    radius(&round.top_right),
++                    radius(&round.bottom_right),
++                    radius(&round.bottom_left),
++                );
++                if radii == RoundedRectRadii::from(0.0) {
++                    return Some(rect.into_path(0.1));
++                }
++                Some(RoundedRect::from_rect(rect, radii).into_path(0.1))
+             }
+             GenericBasicShape::PathOrShape(path_or_shape) => match path_or_shape {
+                 GenericPathOrShapeFunction::Path(path) => svg_path_to_bezpath(
 diff --git a/packages/blitz-paint/src/text/parley.rs b/packages/blitz-paint/src/text/parley.rs
 index cee691e..c0643d9 100644
 --- a/packages/blitz-paint/src/text/parley.rs
@@ -2284,13 +2520,20 @@ index cee691e..c0643d9 100644
              x: glyph.x,
              y: glyph.y,
 diff --git a/packages/parley_web/src/builder.rs b/packages/parley_web/src/builder.rs
-index 52081ce..0501be7 100644
+index 52081ce..05f8977 100644
 --- a/packages/parley_web/src/builder.rs
 +++ b/packages/parley_web/src/builder.rs
-@@ -190,6 +190,12 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
+@@ -190,6 +190,19 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
          index
      }
  
++    /// Pushes where a block among inline content starts or ends, which has lines of its own.
++    pub fn push_block_edge(&mut self, is_start: bool) {
++        let style = self.current_style();
++        self.collapser
++            .push_block_edge(&mut self.runs, style, is_start);
++    }
++
 +    /// Pushes the space an inline element keeps beside its text.
 +    pub fn push_edge(&mut self, edge: InlineBox) {
 +        let style = self.current_style();
@@ -2301,7 +2544,7 @@ index 52081ce..0501be7 100644
      /// text, and returns that offset. It takes up no text and doesn't end a collapsible run.
      pub fn push_floated_box(&mut self, node: u64, floated_box: FloatedBox) -> usize {
 diff --git a/packages/parley_web/src/collapse.rs b/packages/parley_web/src/collapse.rs
-index 360cebf..bafcd90 100644
+index 360cebf..a22c8b5 100644
 --- a/packages/parley_web/src/collapse.rs
 +++ b/packages/parley_web/src/collapse.rs
 @@ -60,6 +60,8 @@ impl WhiteSpace {
@@ -2313,16 +2556,60 @@ index 360cebf..bafcd90 100644
  fn collapsed_space(space: CollapsedSpace) -> &'static str {
      match space {
          CollapsedSpace::Space => " ",
-@@ -108,6 +110,8 @@ pub(crate) struct Collapser {
+@@ -108,6 +110,10 @@ pub(crate) struct Collapser {
      /// The collapsed text committed so far (pending white space isn't).
      text: String,
      ends_with_break: bool,
 +    /// Whether there is anything but edges yet, after which white space counts.
 +    has_content: bool,
++    /// Whether a block ended the line, so what comes next starts another.
++    is_past_block: bool,
      pending: Option<PendingWhiteSpace>,
      /// The first of the current text node's changes not yet committed.
      next_change: usize,
-@@ -200,10 +204,30 @@ impl Collapser {
+@@ -182,6 +188,30 @@ impl Collapser {
+         self.map.end_node(1, self.text.len());
+     }
+ 
++    /// Breaks the line on either side of a block, where there is anything there.
++    pub(crate) fn push_block_edge(
++        &mut self,
++        runs: &mut StyleRunBuilder<'_, impl Brush>,
++        style: SpanStyle,
++        is_start: bool,
++    ) {
++        self.pending = None;
++        if is_start && self.has_content && !self.ends_with_break {
++            self.is_past_block = true;
++            self.end_block(runs, style);
++        }
++        self.is_past_block = !is_start;
++    }
++
++    fn end_block(&mut self, runs: &mut StyleRunBuilder<'_, impl Brush>, style: SpanStyle) {
++        if std::mem::take(&mut self.is_past_block) {
++            let start = self.text.len();
++            self.text.push('\n');
++            runs.push_style_run(style.style, start..self.text.len());
++            self.ends_with_break = true;
++        }
++    }
++
+     pub(crate) fn push_inline_box(
+         &mut self,
+         runs: &mut StyleRunBuilder<'_, impl Brush>,
+@@ -189,8 +219,9 @@ impl Collapser {
+         node: u64,
+         inline_box: InlineBox,
+     ) -> usize {
+-        self.map.begin_node(node);
+         self.flush(runs);
++        self.end_block(runs, style);
++        self.map.begin_node(node);
+         let index = self.text.len();
+         self.map.push(UnitKind::Variable, 0, index);
+         self.text.push(INLINE_BOX_CHAR);
+@@ -200,10 +231,30 @@ impl Collapser {
              ..inline_box
          });
          self.ends_with_break = false;
@@ -2353,20 +2640,21 @@ index 360cebf..bafcd90 100644
      pub(crate) fn push_out_of_flow_box(&mut self, node: u64) -> usize {
          self.map.begin_node(node);
          let index = self.text.len();
-@@ -345,7 +369,7 @@ impl Collapser {
+@@ -345,7 +396,7 @@ impl Collapser {
          let Some(pending) = self.pending.take() else {
              return;
          };
 -        if self.text.is_empty() || self.ends_with_break {
-+        if !self.has_content || self.ends_with_break {
++        if !self.has_content || self.ends_with_break || self.is_past_block {
              return;
          }
          let start = self.text.len();
-@@ -371,6 +395,7 @@ impl Collapser {
+@@ -371,6 +422,8 @@ impl Collapser {
          range: Range<usize>,
          exact: UnitKind,
      ) {
 +        self.has_content = true;
++        self.end_block(runs, style);
          let (base, start) = (self.text.len(), range.start);
          let layout = |at: usize| base + at - start;
          // Changes before `range` were in collapsed white space.

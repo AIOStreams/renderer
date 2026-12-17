@@ -87,6 +87,7 @@ pub struct Atlas {
     paths: HashMap<u64, Option<Entry>>,
     /// By where the sharp one is and how much they are blurred.
     blurred: HashMap<(u16, u16, u16, u16, u16), Option<Entry>>,
+    solid: Option<Entry>,
     scaler: ScaleContext,
     faces: HashMap<(u64, u32), Face>,
     shelf: Shelf,
@@ -102,6 +103,7 @@ impl Default for Atlas {
             glyphs: HashMap::new(),
             paths: HashMap::new(),
             blurred: HashMap::new(),
+            solid: None,
             scaler: ScaleContext::new(),
             faces: HashMap::new(),
             shelf: Shelf::default(),
@@ -121,6 +123,7 @@ impl Atlas {
         self.glyphs.clear();
         self.paths.clear();
         self.blurred.clear();
+        self.solid = None;
         self.pixels.fill(0);
         self.shelf = Shelf::default();
         self.dirty = Some((0, SIZE));
@@ -353,8 +356,15 @@ impl Atlas {
             mask.size(TILE, TILE).offset((-x as f32, -y as f32));
         }
         let (data, placement) = mask.render();
-        let is_clear = tile.is_some() && data.iter().all(|v| *v == 0);
-        let entry = (!is_clear).then(|| self.place(placement, &data)).flatten();
+        let all = |value: u8| tile.is_some() && data.iter().all(|v| *v == value);
+        let entry = if all(0) {
+            None
+        } else if all(255) {
+            self.solid = self.solid.or_else(|| self.place(placement, &data));
+            self.solid
+        } else {
+            self.place(placement, &data)
+        };
         self.paths.insert(key, entry);
         entry
     }

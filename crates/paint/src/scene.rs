@@ -16,6 +16,7 @@ use peniko::{
     BlendMode, Color, Compose, Fill, FontData, Gradient, GradientKind, ImageBrushRef, StyleRef,
 };
 use std::collections::HashMap;
+use std::f32::consts::SQRT_2;
 use std::sync::Arc;
 
 // Matched by shaders/quad.frag.
@@ -288,16 +289,29 @@ fn tightest(area: Rect, rounds: [Option<Rounded>; 3]) -> Rounds {
     kept
 }
 
+/// Whether its clip is the box that casts it.
+fn is_hollow(kind: f32, blur: [f32; 2]) -> bool {
+    kind == SHADOW && blur[1] > -0.5
+}
+
+fn is_within((rect, radii): &Rounded, outer: &Rounded) -> bool {
+    let rounding: f32 = radii.iter().map(|r| r * (SQRT_2 - 1.0)).sum();
+    outer.0.union(*rect) == outer.0 && overhang(*rect, outer) <= rounding as f64 + 0.1
+}
+
 /// Gives the rounded boxes that cut a quad the two places it has for them: its clip, and its own shape
-/// when that is a box without corners that fills all there is to see.
+/// when that is a box without corners that fills all there is to see. A ring has only its shape.
 fn fit(
     kind: f32,
+    blur: [f32; 2],
     shape: Rounded,
     area: Rect,
     [first, second]: Rounds,
 ) -> (Rounded, Option<Rounded>) {
     let is_shaped = kind != MASK && kind != SHADOW;
+    let is_ring = is_hollow(kind, blur) && blur == [0.0; 2];
     match first {
+        Some(round) if is_ring && is_within(&round, &shape) => (round, None),
         Some(round) if second.is_some() && is_shaped && shape.1 == [0.0; 4] => {
             let seen = area.intersect(round.0).inflate(-0.5, -0.5);
             if shape.0.union(seen) == shape.0 {
@@ -425,7 +439,7 @@ impl<'a> Scene<'a> {
         }
         let u = |x: f64| (look.uv.x0 + (x - area.x0) / area.width() * look.uv.width()) as f32;
         let v = |y: f64| (look.uv.y0 + (y - area.y0) / area.height() * look.uv.height()) as f32;
-        let (shape, round) = fit(look.kind, look.shape, cut, clip.rounds);
+        let (shape, round) = fit(look.kind, look.blur, look.shape, cut, clip.rounds);
         let (clip_box, clip_radii) = placed(look.clip.or(round));
         let vertex = Vertex {
             color: look.color,
@@ -778,6 +792,7 @@ impl<'a> Scene<'a> {
                 area = [a.pos.map(|v| v - reach), d.pos.map(|v| v + reach)];
                 cast.kind = SHADOW;
                 cast.blur = [shade.sigma, -1.0];
+                (cast.clip, cast.clip_radii) = placed(None);
             } else {
                 continue;
             }
@@ -916,13 +931,17 @@ fn replayed(corners: &[Vertex; 4], [dx, dy]: [f32; 2], clip: &Clip) -> Option<[V
     if a.clip[2] < UNCLIPPED {
         round.0 = moved(a.clip);
     }
-    if clip.rounds[0].is_some() && a.kind != SHADOW {
+    if clip.rounds[0].is_some() {
         let cut = Rect::new(cx0 as f64, cy0 as f64, cx1 as f64, cy1 as f64);
-        let own = (a.clip[2] < UNCLIPPED).then(|| (box_of(round.0), round.1));
+        let is_hollow = is_hollow(a.kind, a.blur);
+        let is_cut = !is_hollow && a.clip[2] < UNCLIPPED;
+        let own = is_cut.then(|| (box_of(round.0), round.1));
         let rounds = tightest(cut, [own, clip.rounds[0], clip.rounds[1]]);
-        let fitted = fit(a.kind, (box_of(shape.0), shape.1), cut, rounds);
+        let fitted = fit(a.kind, a.blur, (box_of(shape.0), shape.1), cut, rounds);
         shape = (centre(fitted.0.0), fitted.0.1);
-        round = placed(fitted.1);
+        if !is_hollow {
+            round = placed(fitted.1);
+        }
     }
     let mut out = *corners;
     for v in &mut out {
@@ -1250,7 +1269,7 @@ impl PaintScene for Scene<'_> {
         };
         let look = Look {
             blur: [sigma.max(0.0) as f32, side],
-            clip: Some((caster, corners(box_shape, k))),
+            clip: (side >= 0.0).then(|| (caster, corners(box_shape, k))),
             ..Look::new(
                 SHADOW,
                 pack(color, self.clip().alpha, self.clip().grey),

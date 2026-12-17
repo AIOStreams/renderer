@@ -54,20 +54,27 @@ function easingOf(name = 'linear'): Easing {
   return easing;
 }
 
-const NUMBER = /-?\d*\.?\d+(?:e-?\d+)?/g;
+const NUMBER = /(-?\d*\.?\d+(?:e-?\d+)?)([a-z%]*)/gi;
 
 /** A transform with every function at rest. */
 const atRest = (transform: string) => transform.replace(/(\w+)\(([^)]*)\)/g, (_, f: string, args: string) => `${f}(${args.replace(NUMBER, f.startsWith('scale') ? '1' : '0')})`);
 
+const inFull = (value: string) =>
+  value.replace(/^inset\(([^()]*?)(\s+round\s[^()]*)?\)/, (_, sides: string, round = '') => {
+    const [top, right = top, bottom = top, left = right] = sides.trim().split(/\s+/);
+    return `inset(${top} ${right} ${bottom} ${left}${round})`;
+  });
+
 /** Between two values written alike, number by number. */
 function mix(from: string, to: string, t: number): string {
   if (t >= 1) return to;
-  const a = from === 'none' ? atRest(to) : from;
-  const ends = (to === 'none' ? atRest(from) : to).match(NUMBER) ?? [];
+  const a = inFull(from === 'none' ? atRest(to) : from);
+  const ends = [...inFull(to === 'none' ? atRest(from) : to).matchAll(NUMBER)];
   let i = 0;
-  return a.replace(NUMBER, (start) => {
-    const end = ends[i++];
-    return end === undefined ? start : String(Number(start) + (Number(end) - Number(start)) * t);
+  return a.replace(NUMBER, (start: string, number: string, unit: string) => {
+    const [, end, endUnit] = ends[i++] ?? [];
+    // A zero may have been given no unit.
+    return end === undefined ? start : `${Number(number) + (Number(end) - Number(number)) * t}${unit || endUnit}`;
   });
 }
 
