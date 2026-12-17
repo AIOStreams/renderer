@@ -31,7 +31,8 @@ impl Document {
 
     pub fn is_displayed(&mut self, number: u32) -> bool {
         self.settle();
-        self.id(number).is_some_and(|id| is_displayed(&self.doc, id))
+        self.id(number)
+            .is_some_and(|id| is_displayed(&self.doc, id))
     }
 
     pub fn metrics(&mut self, number: u32) -> Metrics {
