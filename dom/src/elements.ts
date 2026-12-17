@@ -3,7 +3,8 @@ import { Event, EventTarget } from './events';
 import { DOMException } from './exceptions';
 import { Metric, metricOf } from './geometry';
 import { resolveUrl } from './location';
-import { loadPicture } from './pictures';
+import { RATIO } from './host';
+import { loadPicture, preparePicture } from './pictures';
 import { pathInApp, runScript } from './scripts';
 import { queueTask, wake } from './tasks';
 import { DocumentFragment } from './tree';
@@ -307,7 +308,10 @@ export class HTMLImageElement extends HTMLElement {
     return this.getBoundingClientRect().y;
   }
   async decode() {
-    if (!(await loadPicture(this.src))) throw new DOMException('The source image cannot be decoded.', 'EncodingError');
+    const picture = await loadPicture(this.src);
+    if (!picture) throw new DOMException('The source image cannot be decoded.', 'EncodingError');
+    const across = Math.max(this.offsetWidth, (this.offsetHeight * picture.width) / picture.height) * RATIO;
+    if (across) await preparePicture(picture, Math.min(picture.width, Math.round(across)));
   }
 }
 reflectUrl(HTMLImageElement, 'src');

@@ -3,7 +3,7 @@ use document::Picture;
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
 use paint::Pixels;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use std::time::SystemTime;
 
 /// What fetched pictures may take on disk, checked as the app starts.
 const DISK_BUDGET: u64 = 256 << 20;
+const UNUSED_BUDGET: usize = 32 << 20;
 const FOLDER: &str = "pictures";
 
 /// A picture the page can show, by the name the renderer has for it.
@@ -40,9 +41,29 @@ struct Store {
     keys: HashMap<String, u64>,
     entries: HashMap<u64, Entry>,
     next_key: u64,
+    /// What has been decoded and not drawn since, the oldest first: its key, blur and bytes.
+    unused: VecDeque<(u64, u32, usize)>,
 }
 
 impl Store {
+    fn keep(&mut self, key: u64, blur: u32, pixels: Pixels) {
+        let Some(entry) = self.entries.get_mut(&key) else {
+            return;
+        };
+        self.unused.retain(|one| (one.0, one.1) != (key, blur));
+        self.unused.push_back((key, blur, pixels.rgba.len()));
+        entry.decodes.insert(blur, Some(pixels));
+        let mut held: usize = self.unused.iter().map(|one| one.2).sum();
+        // What left the page before it was drawn would be held for good.
+        while held > UNUSED_BUDGET && self.unused.len() > 1 {
+            let (key, blur, bytes) = self.unused.pop_front().unwrap();
+            held -= bytes;
+            if let Some(entry) = self.entries.get_mut(&key) {
+                entry.decodes.remove(&blur);
+            }
+        }
+    }
+
     fn add(&mut self, name: &str, size: (u32, u32), source: Source) {
         if self.keys.contains_key(name) {
             return;
@@ -198,6 +219,32 @@ impl Pictures {
         });
     }
 
+    pub fn prepare(&self, name: &str, size: (u32, u32), done: impl FnOnce() + Send + 'static) {
+        let key = self.store.lock().unwrap().keys.get(name).copied();
+        match key {
+            Some(key) => self.decode_soon(key, name, size, 0.0, done),
+            None => done(),
+        }
+    }
+
+    fn decode_soon(
+        &self,
+        key: u64,
+        name: &str,
+        size: (u32, u32),
+        blur: f32,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        let path = self.cache.join(name);
+        let store = self.store.clone();
+        self.decodes.run(move || {
+            // Without pixels it would be asked for on every frame.
+            let pixels = decode(&path, size, blur).unwrap_or_else(|| Pixels::clear(size));
+            store.lock().unwrap().keep(key, blur.to_bits(), pixels);
+            done();
+        });
+    }
+
     pub fn picture(&self, name: &str) -> Option<Picture> {
         let store = self.store.lock().unwrap();
         let key = *store.keys.get(name)?;
@@ -231,18 +278,13 @@ impl paint::Pictures for Pictures {
         if let Some(decoded) = entry.decodes.get_mut(&bits) {
             let pixels = decoded.take()?;
             entry.decodes.remove(&bits);
+            store.unused.retain(|one| (one.0, one.1) != (key, bits));
             return Some(pixels);
         }
         entry.decodes.insert(bits, None);
-        let path = self.cache.join(&entry.name);
-        let store = self.store.clone();
-        self.decodes.run(move || {
-            // Without pixels it would be asked for on every frame.
-            let pixels = decode(&path, size, blur).unwrap_or_else(|| Pixels::clear(size));
-            if let Some(entry) = store.lock().unwrap().entries.get_mut(&key) {
-                entry.decodes.insert(bits, Some(pixels));
-            }
-        });
+        let name = entry.name.clone();
+        drop(store);
+        self.decode_soon(key, &name, size, blur, || ());
         None
     }
 }

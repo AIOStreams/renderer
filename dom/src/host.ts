@@ -34,6 +34,7 @@ interface Host {
   read(path: string): Uint8Array | undefined;
   fetch(id: number, method: string, url: string, headers: string, body: Uint8Array): void;
   loadPicture(id: number, url: string | undefined, file?: Uint8Array, name?: string): void;
+  preparePicture(id: number, name: string, width: number, height: number): void;
   openBitmap(id: number, name: string): void;
   readBitmap(id: number, x: number, y: number, width: number, height: number, toWidth: number, toHeight: number): Uint8Array | undefined;
   closeBitmap(id: number): void;

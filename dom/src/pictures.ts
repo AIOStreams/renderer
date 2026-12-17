@@ -39,6 +39,13 @@ export function loadPicture(url: string): Promise<Picture | null> {
   return load(url, file ? undefined : url, file);
 }
 
+/** Decodes it ahead of being drawn that wide, in pixels of the screen. */
+export const preparePicture = ({ name, width, height }: Picture, across: number) =>
+  new Promise((resolve) => {
+    waiting.set(++lastId, resolve);
+    host.preparePicture(lastId, name, across, Math.round((across * height) / width));
+  });
+
 expose({
   hostPicture(id: number, name: string | undefined, width: number, height: number) {
     waiting.get(id)?.(name ? { name, width, height } : null);

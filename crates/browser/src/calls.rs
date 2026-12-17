@@ -78,6 +78,7 @@ pub const ALL: &[(&str, Handler)] = &[
     ("read", read),
     ("fetch", fetch),
     ("loadPicture", load_picture),
+    ("preparePicture", prepare_picture),
     ("openBitmap", open_bitmap),
     ("readBitmap", read_bitmap),
     ("closeBitmap", |p, c| drop(p.bitmaps.remove(&c.node(0)))),
@@ -236,6 +237,23 @@ fn load_picture(page: &mut Page, call: &Call) {
         (None, Some(name)) => page.pictures.recall(name.into(), done),
         (None, None) => page.pictures.take_file(call.bytes(2).to_vec(), done),
     }
+}
+
+fn prepare_picture(page: &mut Page, call: &Call) {
+    let id = call.number(0);
+    let name = call.text(1).to_string();
+    let size = (call.number(2) as u32, call.number(3) as u32);
+    let handle = page.handle.clone();
+    let pictures = page.pictures.clone();
+    pictures.prepare(call.text(1), size, move || {
+        handle.answer(move |script| {
+            let [width, height] = [size.0, size.1].map(|v| Arg::Number(v as f64));
+            script.call(
+                c"hostPicture",
+                &[Arg::Number(id), Arg::Text(&name), width, height],
+            );
+        });
+    });
 }
 
 fn open_bitmap(page: &mut Page, call: &Call) {
