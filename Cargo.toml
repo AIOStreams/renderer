@@ -21,10 +21,12 @@ blitz-html = { path = "sources/blitz/packages/blitz-html" }
 blitz-paint = { path = "sources/blitz/packages/blitz-paint", default-features = false, features = ["svg"] }
 blitz-traits = { path = "sources/blitz/packages/blitz-traits" }
 data-url = "0.3"
+fast_image_resize = { version = "6", features = ["image"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 glow = "0.18"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 jni-sys = "0.4"
+jpeg-encoder = "0.7"
 kurbo = "0.13"
 log = "0.4"
 parley = { version = "0.14", default-features = false, features = ["std"] }

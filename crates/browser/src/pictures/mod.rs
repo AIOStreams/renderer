@@ -1,7 +1,11 @@
+mod copies;
+mod decode;
+
 use crate::net::{Client, Pool, Request};
+use copies::Copies;
+use decode::decode;
 use document::Picture;
-use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
+use image::{DynamicImage, ImageReader, RgbaImage};
 use paint::Pixels;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -89,6 +93,7 @@ pub struct Pictures {
     client: Client,
     fetches: Pool,
     decodes: Pool,
+    copies: Copies,
     canvases: Arc<Mutex<HashMap<u32, String>>>,
 }
 
@@ -106,6 +111,7 @@ impl Pictures {
             client,
             fetches: Pool::new("pictures", 4),
             decodes: Pool::new("decoder", 2),
+            copies: Copies::new(),
             canvases: Default::default(),
         };
         let folder = cache.join(FOLDER);
@@ -236,10 +242,10 @@ impl Pictures {
         done: impl FnOnce() + Send + 'static,
     ) {
         let path = self.cache.join(name);
-        let store = self.store.clone();
+        let (store, copies) = (self.store.clone(), self.copies.clone());
         self.decodes.run(move || {
             // Without pixels it would be asked for on every frame.
-            let pixels = decode(&path, size, blur).unwrap_or_else(|| Pixels::clear(size));
+            let pixels = decode(&path, size, blur, &copies).unwrap_or_else(|| Pixels::clear(size));
             store.lock().unwrap().keep(key, blur.to_bits(), pixels);
             done();
         });
@@ -294,68 +300,6 @@ fn size_of_file(file: &[u8]) -> Option<(u32, u32)> {
         .with_guessed_format()
         .ok()?;
     reader.into_dimensions().ok()
-}
-
-/// A picture at about the size it is drawn at. Copies of much larger ones are kept beside them.
-fn decode(path: &Path, (width, height): (u32, u32), blur: f32) -> Option<Pixels> {
-    // In steps, as one growing into focus asks for every size on the way.
-    let wanted = width.next_multiple_of(64).max(64);
-    let height = (height as u64 * wanted as u64 / width.max(1) as u64).max(1) as u32;
-    let copy = path.with_added_extension(wanted.to_string());
-    let open = |path: &Path| image::load_from_memory(&std::fs::read(path).ok()?).ok();
-    let mut picture = match open(&copy) {
-        Some(picture) => picture,
-        None => open(path)?,
-    };
-    let whole = picture.width();
-    let has_alpha = picture.color().has_alpha();
-    if whole as f32 > wanted as f32 * 1.2 {
-        picture = picture.thumbnail_exact(wanted, height);
-        if whole > wanted * 3 / 2 {
-            let _ = std::fs::write(&copy, encode(&picture, has_alpha));
-        }
-    }
-    if blur > 0.0 {
-        // A blurred picture has no detail to lose, and a small one blurs in no time.
-        let shrink = (blur / 2.0).max(1.0);
-        let small = |size: u32| ((size as f32 / shrink) as u32).max(1);
-        picture = picture.thumbnail_exact(small(wanted), small(height));
-        picture = picture.fast_blur(blur / shrink);
-    }
-    let mut rgba = picture.into_rgba8();
-    let opaque = !has_alpha || premultiply(&mut rgba);
-    Some(Pixels {
-        width: rgba.width(),
-        height: rgba.height(),
-        rgba: rgba.into_raw(),
-        opaque,
-    })
-}
-
-fn encode(picture: &DynamicImage, has_alpha: bool) -> Vec<u8> {
-    let mut file = Cursor::new(Vec::new());
-    let _ = if has_alpha {
-        picture.write_to(&mut file, ImageFormat::Png)
-    } else {
-        DynamicImage::from(picture.to_rgb8())
-            .write_with_encoder(JpegEncoder::new_with_quality(&mut file, 92))
-    };
-    file.into_inner()
-}
-
-/// Says whether nothing in it was see-through.
-fn premultiply(picture: &mut RgbaImage) -> bool {
-    let mut is_opaque = true;
-    for p in picture.pixels_mut() {
-        let a = p[3] as u32;
-        if a != 255 {
-            is_opaque = false;
-            for c in &mut p.0[..3] {
-                *c = ((*c as u32 * a + 127) / 255) as u8;
-            }
-        }
-    }
-    is_opaque
 }
 
 /// Deletes the oldest files past the budget.

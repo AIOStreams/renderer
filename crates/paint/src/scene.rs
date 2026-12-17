@@ -488,8 +488,8 @@ impl<'a> Scene<'a> {
                     drawn: (0, 0),
                     blur,
                 });
-                used.drawn.0 = used.drawn.0.max(whole.width().ceil() as u32);
-                used.drawn.1 = used.drawn.1.max(whole.height().ceil() as u32);
+                used.drawn.0 = used.drawn.0.max(whole.width().round() as u32);
+                used.drawn.1 = used.drawn.1.max(whole.height().round() as u32);
                 let white = (255.0 * clip.alpha * image.sampler.alpha + 0.5) as u8;
                 let look = Look {
                     uv: Rect::new(
