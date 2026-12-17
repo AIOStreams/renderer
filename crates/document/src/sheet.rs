@@ -8,9 +8,7 @@ pub fn prepare(css: &str, path: &str) -> String {
     let css = css
         .replace("-webkit-line-clamp", "line-clamp")
         .replace("-webkit-box;", "block;")
-        .replace("-webkit-box}", "block}")
-        .replace("content-visibility:hidden", "contain:strict")
-        .replace("content-visibility:visible", "contain:none");
+        .replace("-webkit-box}", "block}");
     let css = register_resets(&css);
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut out = String::with_capacity(css.len());

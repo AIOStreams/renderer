@@ -939,7 +939,7 @@ index 6259a73..119986a 100644
          {
              self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
 diff --git a/packages/blitz-dom/src/layout/paint_tree.rs b/packages/blitz-dom/src/layout/paint_tree.rs
-index c12f561..e7eaf8c 100644
+index c12f561..750154c 100644
 --- a/packages/blitz-dom/src/layout/paint_tree.rs
 +++ b/packages/blitz-dom/src/layout/paint_tree.rs
 @@ -32,36 +32,53 @@ use taffy::{Point, Rect};
@@ -1129,7 +1129,23 @@ index c12f561..e7eaf8c 100644
      }
  
      pub fn neg_z_hoisted_children(
-@@ -339,13 +375,14 @@ impl BaseDocument {
+@@ -274,7 +310,14 @@ impl BaseDocument {
+             entries
+         };
+ 
+-        let children = self.nodes[node_id].layout_children.borrow_mut().take();
++        let node = &self.nodes[node_id];
++        let children = match node.skips_contents() {
++            true => {
++                node.paint_children.borrow_mut().take();
++                None
++            }
++            false => node.layout_children.borrow_mut().take(),
++        };
+         if let Some(children) = children {
+             let is_flex_or_grid = matches!(
+                 display.inside(),
+@@ -339,13 +382,14 @@ impl BaseDocument {
                      // z-sorted list (CSS 2.1 Appendix E).
                      let child = &self.nodes[child_id];
                      let z_index = child.z_index();
@@ -1149,7 +1165,7 @@ index c12f561..e7eaf8c 100644
                          entries.push(HoistedPaintChild::new(child_id, 0))
                      } else {
                          self.scratch.keyed_children.push((paint_order, child_id));
-@@ -371,12 +408,17 @@ impl BaseDocument {
+@@ -371,12 +415,17 @@ impl BaseDocument {
                  while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
                      && anchor == index
                  {
@@ -1169,7 +1185,7 @@ index c12f561..e7eaf8c 100644
              }
  
              self.scratch.keyed_children[keyed_base..].sort_by_key(|&(paint_order, _)| paint_order);
-@@ -423,6 +465,33 @@ impl BaseDocument {
+@@ -423,6 +472,33 @@ impl BaseDocument {
          }
      }
  
@@ -1203,7 +1219,7 @@ index c12f561..e7eaf8c 100644
      /// Visit an out-of-flow box hoisted to its containing block past its
      /// layout parent and place it in the paint lists: z-indexed boxes go to
      /// the enclosing stacking context like any other z-indexed positioned
-@@ -430,23 +499,38 @@ impl BaseDocument {
+@@ -430,23 +506,38 @@ impl BaseDocument {
      /// positioned boxes (the caller's stable sort keeps tree order).
      fn attach_hoisted_past_parent(
          &mut self,
@@ -1244,7 +1260,7 @@ index c12f561..e7eaf8c 100644
              self.scratch.keyed_children.push((paint_order, child_id));
          }
      }
-@@ -518,22 +602,24 @@ fn float_to_order(pos: Float) -> i32 {
+@@ -518,22 +609,24 @@ fn float_to_order(pos: Float) -> i32 {
  
  /// Paint sort key: (paint level, order-modified position). Positioned
  /// (z-index: auto) descendants paint above in-flow content (CSS 2.1
@@ -1683,7 +1699,7 @@ index e97afd6..c02e756 100644
 -pub use text::{GeneratedTextInputEvent, TextInputData};
 +pub use text::{GeneratedTextInputEvent, TextInputData, line_limit};
 diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
-index 9d6799a..8b3671a 100644
+index 9d6799a..b2cf6d5 100644
 --- a/packages/blitz-dom/src/node/node.rs
 +++ b/packages/blitz-dom/src/node/node.rs
 @@ -24,6 +24,7 @@ use style::dom::OpaqueNode;
@@ -2004,23 +2020,21 @@ index 9d6799a..8b3671a 100644
                          if !is_in_target(NodeId::from_u64(inline_box.id)) {
                              continue;
                          }
-@@ -2139,6 +2260,16 @@ impl Node {
+@@ -2137,6 +2258,14 @@ impl Node {
+         )
+     }
  
++    /// Whether what is in it is left out of layout, painting and hit testing, with
++    /// `content-visibility: hidden`.
++    pub fn skips_contents(&self) -> bool {
++        use style::computed_values::content_visibility::T as ContentVisibility;
++        self.primary_styles()
++            .is_some_and(|styles| styles.get_box().content_visibility == ContentVisibility::Hidden)
++    }
++
      /// Whether the node is a scroll container: its `overflow` is not `visible` or `clip` on
      /// at least one axis.
-+    /// Whether what is in it is left out of layout and painting. `contain: strict` sizes a box as if it were
-+    /// empty, and a hidden one shows nothing of its contents either.
-+    pub fn skips_contents(&self) -> bool {
-+        use style::values::computed::Contain;
-+        self.primary_styles().is_some_and(|styles| {
-+            styles.get_box().contain.contains(Contain::STRICT)
-+                && styles.get_inherited_box().visibility
-+                    != style::computed_values::visibility::T::Visible
-+        })
-+    }
      pub fn is_scroll_container(&self) -> bool {
-         self.primary_styles().is_some_and(|styles| {
-             let box_style = styles.get_box();
 diff --git a/packages/blitz-dom/src/node/stylo_data.rs b/packages/blitz-dom/src/node/stylo_data.rs
 index 7323ebf..d150f80 100644
 --- a/packages/blitz-dom/src/node/stylo_data.rs

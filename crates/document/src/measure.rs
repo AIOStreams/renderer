@@ -32,7 +32,7 @@ impl Document {
     pub fn is_displayed(&mut self, number: u32) -> bool {
         self.settle();
         self.id(number)
-            .is_some_and(|id| is_displayed(&self.doc, id))
+            .is_some_and(|id| is_displayed(&self.doc, id) && !is_skipped(&self.doc, id))
     }
 
     pub fn metrics(&mut self, number: u32) -> Metrics {
@@ -146,12 +146,18 @@ impl Document {
     }
 }
 
-fn is_displayed(doc: &BaseDocument, id: NodeId) -> bool {
+fn outwards(doc: &BaseDocument, id: NodeId) -> impl Iterator<Item = &Node> {
     let tree = doc.tree();
+    std::iter::successors(tree.get(id), |node| node.parent.and_then(|id| tree.get(id)))
+}
+
+fn is_displayed(doc: &BaseDocument, id: NodeId) -> bool {
     let is_hidden = |node: &Node| node.display_style().is_none_or(|display| display.is_none());
-    let parent = |node: &&Node| node.parent.and_then(|id| tree.get(id));
-    let mut around = std::iter::successors(tree.get(id), parent);
-    !around.any(|node| node.is_element() && is_hidden(node))
+    !outwards(doc, id).any(|node| node.is_element() && is_hidden(node))
+}
+
+fn is_skipped(doc: &BaseDocument, id: NodeId) -> bool {
+    outwards(doc, id).skip(1).any(Node::skips_contents)
 }
 
 /// Nothing for a hidden box, which still has its last layout.
