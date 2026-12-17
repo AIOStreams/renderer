@@ -1,5 +1,5 @@
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..ce3dbb8 100644
+index 7cf4f49..5487883 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
 @@ -284,6 +284,10 @@ pub struct BaseDocument {
@@ -13,7 +13,15 @@ index 7cf4f49..ce3dbb8 100644
      /// The time the document was created, on the embedder's clock
      pub(crate) time_origin: Timestamp,
      /// The time of the current frame, set by [`resolve_frame`](Self::resolve_frame)
-@@ -394,6 +398,10 @@ pub struct BaseDocument {
+@@ -385,6 +389,7 @@ pub struct BaseDocument {
+     // TODO: collapse animating state into a bitflags
+     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
+     pub(crate) has_active_animations: bool,
++    pub(crate) motions: HashMap<NodeId, crate::Motion>,
+     /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
+     pub(crate) has_canvas: bool,
+     /// Whether there are subdocuments that are animating (so we should re-render every frame)
+@@ -394,6 +399,10 @@ pub struct BaseDocument {
      /// May contain multiple nodes for the same id: `get_element_by_id`
      /// returns the first in tree order.
      pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
@@ -24,7 +32,7 @@ index 7cf4f49..ce3dbb8 100644
      /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
      pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
      /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
-@@ -560,6 +568,7 @@ impl BaseDocument {
+@@ -560,6 +569,7 @@ impl BaseDocument {
              animations: DocumentAnimationSet::default(),
              snapshots,
              nodes_to_id,
@@ -32,7 +40,7 @@ index 7cf4f49..ce3dbb8 100644
              viewport_initialized: viewport.window_size != (0, 0),
              viewport,
              media_type,
-@@ -567,6 +576,8 @@ impl BaseDocument {
+@@ -567,6 +577,8 @@ impl BaseDocument {
              flags: DocumentFlags::empty(),
              style_threading: config.style_threading,
              incremental_layout: config.incremental.unwrap_or(true),
@@ -41,7 +49,15 @@ index 7cf4f49..ce3dbb8 100644
              time_origin: config.time_origin,
              frame_time: config.time_origin,
              subdocument_depth: config.subdocument_depth,
-@@ -1493,7 +1504,46 @@ impl BaseDocument {
+@@ -591,6 +603,7 @@ impl BaseDocument {
+             active_node_id: None,
+             mousedown_node_id: None,
+             has_active_animations: false,
++            motions: HashMap::new(),
+             subdoc_is_animating: false,
+             has_canvas: false,
+             sub_document_nodes: HashSet::new(),
+@@ -1493,7 +1506,46 @@ impl BaseDocument {
          // HTML raw text and XML CDATA must retain literal entity spellings.
          let css = self.nodes[target_id].text_content();
          let sheet = self.make_stylesheet(&css, Origin::Author);
@@ -89,7 +105,7 @@ index 7cf4f49..ce3dbb8 100644
      }
  
      pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-@@ -2836,6 +2886,7 @@ impl BaseDocument {
+@@ -2836,6 +2888,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -97,7 +113,7 @@ index 7cf4f49..ce3dbb8 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -3228,6 +3279,31 @@ impl BaseDocument {
+@@ -3228,6 +3281,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -129,7 +145,7 @@ index 7cf4f49..ce3dbb8 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3272,7 +3348,7 @@ impl BaseDocument {
+@@ -3272,7 +3350,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };
@@ -588,6 +604,146 @@ index 8dfe128..69f121c 100644
  
          for index in 0..self.child_count(node_id) {
              let child = self.get_child_id(node_id, index);
+diff --git a/packages/blitz-dom/src/lib.rs b/packages/blitz-dom/src/lib.rs
+index 8cd8376..6aacfe2 100644
+--- a/packages/blitz-dom/src/lib.rs
++++ b/packages/blitz-dom/src/lib.rs
+@@ -50,6 +50,7 @@ mod html;
+ mod iframe;
+ /// Integration of taffy and the DOM.
+ mod layout;
++mod motion;
+ mod mutator;
+ mod query_selector;
+ mod resolve;
+@@ -99,6 +100,7 @@ pub use markup5ever::{
+     ExpandedName, LocalName, Namespace, NamespaceStaticSet, Prefix, PrefixStaticSet, QualName,
+     local_name, namespace_prefix, namespace_url, ns,
+ };
++pub use motion::Motion;
+ pub use mutator::DocumentMutator;
+ pub use node::{Attribute, DocumentData, ElementData, Node, NodeData, TextNodeData};
+ pub use parley::FontContext;
+diff --git a/packages/blitz-dom/src/motion.rs b/packages/blitz-dom/src/motion.rs
+new file mode 100644
+index 0000000..72be452
+--- /dev/null
++++ b/packages/blitz-dom/src/motion.rs
+@@ -0,0 +1,114 @@
++//! Moves and fades that whatever shows the document makes by itself, once it has been painted.
++
++use crate::node::NodeFlags;
++use crate::{BaseDocument, NodeId};
++use kurbo::Affine;
++use std::collections::HashMap;
++use style::animation::DocumentAnimationSet;
++use style::context::QuirksMode;
++use style::properties::animated_properties::AnimationValue;
++use style::properties::{
++    Importance, PropertyDeclaration, PropertyDeclarationBlock, PropertyId,
++    SourcePropertyDeclaration,
++};
++use style::selector_parser::RestyleDamage;
++use style::stylesheets::CssRuleType;
++use style::values::computed::{Context, ToComputedValue};
++
++/// An element's transform, in device pixels, and its opacity, at even steps of time.
++#[derive(Clone, PartialEq, Debug)]
++pub struct Motion {
++    /// In milliseconds of the document's clock
++    pub start: f64,
++    pub step: f64,
++    pub frames: Vec<(Affine, f32)>,
++    pub repeats: bool,
++}
++
++impl Motion {
++    pub fn end(&self) -> Option<f64> {
++        let steps = self.frames.len().saturating_sub(1) as f64;
++        (!self.repeats).then_some(self.start + steps * self.step)
++    }
++
++    /// The transform to paint the element with: the last, or the largest if that leaves nothing of it.
++    pub fn rest(&self) -> Affine {
++        let size = |t: &Affine| t.determinant().abs();
++        let last = self.frames.last().map(|frame| frame.0);
++        let largest = self.frames.iter().map(|frame| frame.0);
++        last.filter(|t| size(t) > 0.01)
++            .or_else(|| largest.max_by(|a, b| size(a).total_cmp(&size(b))))
++            .unwrap_or_default()
++    }
++}
++
++impl BaseDocument {
++    pub fn animations(&self) -> &DocumentAnimationSet {
++        &self.animations
++    }
++
++    /// What `css` sets an element's transform, translate, rotate, scale or opacity to
++    pub fn motion_value(&self, property: &str, css: &str) -> Option<AnimationValue> {
++        let mut context = self.stylo_parser_context(CssRuleType::Style);
++        let property = PropertyId::parse(property, &context).ok()?;
++        let mut parsed = SourcePropertyDeclaration::default();
++        let mut parser = cssparser::Parser::new(css);
++        PropertyDeclaration::parse_into(&mut parsed, property, &mut context, &mut parser).ok()?;
++        let mut block = PropertyDeclarationBlock::new();
++        block.extend(parsed.drain(), Importance::Normal);
++        let device = self.stylist.device();
++        Context::for_media_query_evaluation(device, QuirksMode::NoQuirks, |context| {
++            Some(match block.declarations().first()? {
++                PropertyDeclaration::Transform(v) => {
++                    AnimationValue::Transform(v.to_computed_value(context))
++                }
++                PropertyDeclaration::Translate(v) => {
++                    AnimationValue::Translate(*v.to_computed_value(context))
++                }
++                PropertyDeclaration::Rotate(v) => {
++                    AnimationValue::Rotate(*v.to_computed_value(context))
++                }
++                PropertyDeclaration::Scale(v) => {
++                    AnimationValue::Scale(*v.to_computed_value(context))
++                }
++                PropertyDeclaration::Opacity(v) => {
++                    AnimationValue::Opacity(v.to_computed_value(context))
++                }
++                _ => return None,
++            })
++        })
++    }
++
++    pub fn motion(&self, node_id: NodeId) -> Option<&Motion> {
++        self.motions.get(&node_id)
++    }
++
++    pub fn motions(&self) -> &HashMap<NodeId, Motion> {
++        &self.motions
++    }
++
++    /// Until the document is next resolved, for animations that need no more painting
++    pub fn set_has_active_animations(&mut self, has_any: bool) {
++        self.has_active_animations = has_any;
++    }
++
++    /// Replaces all motions, and says whether the document has to be resolved again before it is painted.
++    pub fn set_motions(&mut self, motions: HashMap<NodeId, Motion>) -> bool {
++        let old = std::mem::replace(&mut self.motions, motions);
++        let gone = old.keys().filter(|id| !self.motions.contains_key(id));
++        let changed = self
++            .motions
++            .iter()
++            .filter(|(id, motion)| old.get(id) != Some(motion));
++        let ids: Vec<NodeId> = gone.chain(changed.map(|(id, _)| id)).copied().collect();
++        for &id in &ids {
++            let is_moving = self.motions.contains_key(&id);
++            let Some(node) = self.nodes.get_mut(id) else {
++                continue;
++            };
++            node.flags.set(NodeFlags::IS_MOVING, is_moving);
++            node.insert_damage(RestyleDamage::REBUILD_STACKING_CONTEXT | RestyleDamage::REPAINT);
++        }
++        !ids.is_empty()
++    }
++}
 diff --git a/packages/blitz-dom/src/mutator.rs b/packages/blitz-dom/src/mutator.rs
 index d43f905..96a933e 100644
 --- a/packages/blitz-dom/src/mutator.rs
@@ -725,10 +881,27 @@ index e97afd6..c02e756 100644
 -pub use text::{GeneratedTextInputEvent, TextInputData};
 +pub use text::{GeneratedTextInputEvent, TextInputData, line_limit};
 diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
-index 9d6799a..bd90c5e 100644
+index 9d6799a..90fde64 100644
 --- a/packages/blitz-dom/src/node/node.rs
 +++ b/packages/blitz-dom/src/node/node.rs
-@@ -124,6 +124,12 @@ pub struct Node {
+@@ -24,6 +24,7 @@ use style::dom::OpaqueNode;
+ use style::invalidation::element::restyle_hints::RestyleHint;
+ use style::properties::ComputedValues;
+ use style::properties::generated::longhands::position::computed_value::T as Position;
++use style::properties::generated::style_structs::Box as BoxStyleStruct;
+ use style::selector_parser::RestyleDamage;
+ use style::servo_arc::Arc as ServoArc;
+ use style::shared_lock::SharedRwLock;
+@@ -60,6 +61,8 @@ bitflags! {
+         const IS_IN_DOCUMENT = 0b00000100;
+         /// Whether the node is an inline box whose in-flow content is block-level only
+         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
++        /// Whether the node has a [`Motion`](crate::Motion)
++        const IS_MOVING = 0b00010000;
+     }
+ }
+ 
+@@ -124,6 +127,12 @@ pub struct Node {
      /// when the subtree is skipped as clean. Empty for stacking-context roots.
      pub sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
  
@@ -741,7 +914,7 @@ index 9d6799a..bd90c5e 100644
      // Flags
      pub flags: NodeFlags,
      /// Whether the node's box is out of flow (absolutely positioned and not `display: none`).
-@@ -294,7 +300,9 @@ impl Node {
+@@ -294,7 +303,9 @@ impl Node {
  
      #[inline]
      pub fn unrounded_layout_mut(&mut self) -> &mut Layout {
@@ -752,7 +925,7 @@ index 9d6799a..bd90c5e 100644
      }
  
      #[inline]
-@@ -463,6 +471,8 @@ impl Node {
+@@ -463,6 +474,8 @@ impl Node {
              paint_children: RefCell::new(None),
              stacking_context: None,
              sc_contribution_cache: RefCell::new(ThinVec::new()),
@@ -761,7 +934,56 @@ index 9d6799a..bd90c5e 100644
  
              flags: NodeFlags::empty(),
              out_of_flow: AtomicBool::new(false),
-@@ -1826,6 +1836,104 @@ impl Node {
+@@ -470,21 +483,25 @@ impl Node {
+         }
+     }
+ 
++    /// The transform that this node would have with other styles
++    pub fn transform_with(&self, box_styles: &BoxStyleStruct, scale: f32) -> Option<Affine> {
++        let reference_box = crate::stylo_to_kurbo::css_transform_reference_box(
++            self.final_layout(),
++            box_styles.transform_box,
++        );
++        // Resolve the transform in CSS pixels, then convert it to device-pixel space
++        // (S * T * S^-1): translation components are scaled, linear components are not.
++        crate::resolve_2d_transform(box_styles, reference_box).map(|t| {
++            let scale = scale as f64;
++            let [m11, m12, m21, m22, m41, m42] = t.as_coeffs();
++            Affine::new([m11, m12, m21, m22, m41 * scale, m42 * scale])
++        })
++    }
++
+     pub fn set_transform(&mut self, scale: f32) -> Option<Affine> {
+-        let transform = self.primary_styles().and_then(|s| {
+-            let box_styles = s.get_box();
+-            let reference_box = crate::stylo_to_kurbo::css_transform_reference_box(
+-                self.final_layout(),
+-                box_styles.transform_box,
+-            );
+-            // Resolve the transform in CSS pixels, then convert it to device-pixel space
+-            // (S * T * S^-1): translation components are scaled, linear components are not.
+-            crate::resolve_2d_transform(box_styles, reference_box).map(|t| {
+-                let scale = scale as f64;
+-                let [m11, m12, m21, m22, m41, m42] = t.as_coeffs();
+-                Affine::new([m11, m12, m21, m22, m41 * scale, m42 * scale])
+-            })
+-        });
++        let transform = self
++            .primary_styles()
++            .and_then(|s| self.transform_with(s.get_box(), scale));
+ 
+         let slot = self.transform_mut();
+         match (slot.as_deref_mut(), transform) {
+@@ -1412,7 +1429,7 @@ impl Node {
+         let position = style.clone_position();
+         let has_z_index = !style.clone_z_index().is_auto();
+ 
+-        if style.clone_opacity() != 1.0 {
++        if style.clone_opacity() != 1.0 || self.flags.contains(NodeFlags::IS_MOVING) {
+             return true;
+         }
+ 
+@@ -1826,6 +1843,104 @@ impl Node {
              .or_else(|| self.layout_parent.get())
      }
  
@@ -866,7 +1088,7 @@ index 9d6799a..bd90c5e 100644
      /// Computes the Document-relative coordinates of the `Node`
      pub fn absolute_position(&self, x: f32, y: f32) -> crate::util::Point<f32> {
          let x = x + self.final_layout().location.x - self.scroll_offset().x as f32;
-@@ -1937,7 +2045,8 @@ impl Node {
+@@ -1937,7 +2052,8 @@ impl Node {
              for item in line.items() {
                  match item {
                      PositionedLayoutItem::GlyphRun(glyph_run) => {
@@ -876,7 +1098,7 @@ index 9d6799a..bd90c5e 100644
                              continue;
                          }
                          let x0 = glyph_run.offset();
-@@ -1952,6 +2061,9 @@ impl Node {
+@@ -1952,6 +2068,9 @@ impl Node {
                          union(&mut line_rect, x0, y0, x1, y1);
                      }
                      PositionedLayoutItem::InlineBox(inline_box) => {
@@ -886,7 +1108,7 @@ index 9d6799a..bd90c5e 100644
                          if !is_in_target(NodeId::from_u64(inline_box.id)) {
                              continue;
                          }
-@@ -2139,6 +2251,17 @@ impl Node {
+@@ -2139,6 +2258,17 @@ impl Node {
  
      /// Whether the node is a scroll container: its `overflow` is not `visible` or `clip` on
      /// at least one axis.
@@ -1316,7 +1538,7 @@ index 528fb1b..7ccca26 100644
  
  #[derive(Debug, Clone, Copy, Default, PartialEq)]
 diff --git a/packages/blitz-dom/src/tree.rs b/packages/blitz-dom/src/tree.rs
-index d92a84a..0d8c67d 100644
+index d92a84a..37fc692 100644
 --- a/packages/blitz-dom/src/tree.rs
 +++ b/packages/blitz-dom/src/tree.rs
 @@ -33,6 +33,9 @@ fn to_id(key: NodeKey) -> NodeId {
@@ -1357,7 +1579,7 @@ index d92a84a..0d8c67d 100644
 +
 +    /// The node Stylo's handle stands for. A handle is as wide as a pointer, so where that is 32 bits it has
 +    /// only the slot, and means the node now in it.
-+    pub(crate) fn id_from_opaque(&self, node: style::dom::OpaqueNode) -> NodeId {
++    pub fn id_from_opaque(&self, node: style::dom::OpaqueNode) -> NodeId {
 +        #[cfg(target_pointer_width = "64")]
 +        return NodeId::from_u64(node.id() as u64);
 +        #[cfg(not(target_pointer_width = "64"))]
@@ -1617,21 +1839,28 @@ index f1c0a90..4036272 100644
      };
  
 diff --git a/packages/blitz-paint/src/render.rs b/packages/blitz-paint/src/render.rs
-index fa8956d..699ce64 100644
+index fa8956d..bc2d185 100644
 --- a/packages/blitz-paint/src/render.rs
 +++ b/packages/blitz-paint/src/render.rs
-@@ -25,7 +25,9 @@ use blitz_dom::node::{
+@@ -20,12 +20,15 @@ use crate::layers::LayerManager;
+ use crate::sizing::compute_object_fit;
+ use crate::text::{DrawTextContext, TextPaintOptions};
+ use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
+-use anyrender::{AntiAliasing, PaintScene, Scene};
++use anyrender::{AntiAliasing, PaintScene, Scene, Still};
+ use blitz_dom::node::{
      ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
      TextNodeData,
  };
 -use blitz_dom::{BaseDocument, ElementData, Node, NodeId, local_name};
 +use blitz_dom::{
-+    BaseDocument, ElementData, HoistedPaintChild, Node, NodeId, hoisted_child_position, local_name,
++    BaseDocument, ElementData, HoistedPaintChild, Motion, Node, NodeId, hoisted_child_position,
++    local_name,
 +};
  use blitz_traits::devtools::DevtoolSettings;
  use blitz_traits::events::Point as BlitzPoint;
  
-@@ -48,8 +50,12 @@ use style::computed_values::direction::T as Direction;
+@@ -48,8 +51,12 @@ use style::computed_values::direction::T as Direction;
  use style::computed_values::isolation::T as Isolation;
  use style::computed_values::position::T as Position;
  use style::values::generics::color::GenericColor;
@@ -1644,24 +1873,55 @@ index fa8956d..699ce64 100644
  /// An opacity just below 1.0, used to force the renderer to allocate an isolated
  /// buffer for mask and text-clip isolation layers. Renderers (e.g. vello_cpu) may optimize
  /// layers with `Mix::Normal`/`Compose::SrcOver` and an opacity of exactly 1.0 into
-@@ -134,6 +140,8 @@ pub struct BlitzDomPainter<'dom, 'a> {
+@@ -134,6 +141,10 @@ pub struct BlitzDomPainter<'dom, 'a> {
      #[cfg(feature = "scrollbars")]
      pub(crate) scrollbar_drag_target: Option<blitz_dom::node::ScrollbarRef>,
      pub(crate) layer_manager: LayerManager,
 +    /// Inside a group, which holds no others.
 +    grouped: std::cell::Cell<bool>,
++    /// The innermost moving node around what is painted, which is painted at rest.
++    moving: std::cell::Cell<Option<NodeId>>,
      /// Reusable scratch allocations shared by all text layouts painted for this document.
      pub(crate) draw_text_context: RefCell<DrawTextContext>,
      /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
-@@ -196,6 +204,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -196,6 +207,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              #[cfg(feature = "scrollbars")]
              scrollbar_drag_target: dom.scrollbar_drag_target(),
              layer_manager,
 +            grouped: std::cell::Cell::new(false),
++            moving: std::cell::Cell::new(None),
              draw_text_context: RefCell::new(DrawTextContext::default()),
              selection_ranges,
              custom_widget_scenes,
-@@ -336,12 +345,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -306,11 +319,23 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+         }
+     }
+ 
+-    fn node_transform(&self, node: &Node, parent: Affine) -> Affine {
++    fn node_place(&self, node: &Node, parent: Affine) -> Affine {
+         let location = node.final_layout().location;
+-        parent
+-            * Affine::translate(Vec2::new(location.x as f64, location.y as f64) * self.scale)
+-            * node.transform().as_deref().copied().unwrap_or_default()
++        parent * Affine::translate(Vec2::new(location.x as f64, location.y as f64) * self.scale)
++    }
++
++    fn node_transform(&self, node: &Node, parent: Affine) -> Affine {
++        let own = match self.motion_around(node) {
++            Some(motion) => motion.rest(),
++            None => node.transform().as_deref().copied().unwrap_or_default(),
++        };
++        self.node_place(node, parent) * own
++    }
++
++    /// The motion of a node that is being painted at rest
++    fn motion_around(&self, node: &Node) -> Option<&Motion> {
++        let is_at_rest = self.moving.get() == Some(node.id);
++        is_at_rest.then(|| self.dom.motion(node.id)).flatten()
+     }
+ 
+     fn scrolled_transform(&self, node: &Node, transform: Affine) -> Affine {
+@@ -336,12 +361,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              BlendMode::default(),
              1.0 - f32::EPSILON,
              Affine::IDENTITY,
@@ -1675,7 +1935,7 @@ index fa8956d..699ce64 100644
              None,
              None,
              |scene| anyrender_svg::render_svg_tree(scene, tree, transform),
-@@ -434,6 +438,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -434,6 +454,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                          scale: self.scale,
                          brush_override: Some(Color::BLACK),
                          hint: self.visual_zoom == 1.0,
@@ -1683,7 +1943,20 @@ index fa8956d..699ce64 100644
                      },
                      node.id,
                      &mut self.draw_text_context.borrow_mut(),
-@@ -624,8 +629,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -496,7 +517,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+         }
+ 
+         let effects = styles.get_effects();
+-        let opacity = effects.opacity;
++        let opacity = if self.motion_around(node).is_some() {
++            1.0
++        } else {
++            effects.opacity
++        };
+         if opacity == 0.0 {
+             return;
+         }
+@@ -624,8 +649,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              None,
          );
  
@@ -1693,7 +1966,7 @@ index fa8956d..699ce64 100644
          let blend = convert_blend_mode(effects.mix_blend_mode);
          let isolate = styles.get_box().isolation == Isolation::Isolate;
          let blend_layer_pushed = self.layer_manager.maybe_push_layer(
-@@ -634,23 +638,41 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -634,23 +658,41 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              blend,
              if isolate { 1.0 - f32::EPSILON } else { 1.0 },
              Affine::IDENTITY,
@@ -1746,7 +2019,7 @@ index fa8956d..699ce64 100644
          // clip-path clip ayer
          self.layer_manager.maybe_with_layer(
              scene,
-@@ -670,10 +692,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -670,10 +712,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                  let unscrolled_transform = cx.transform;
  
                  let border_box = cx.frame.border_box_path().bounding_box();
@@ -1774,7 +2047,7 @@ index fa8956d..699ce64 100644
                  // Adjust effect layer clip by filter expansion area
                  //
                  // Returns a rectangle centered at the origin representing how much the filter
-@@ -687,23 +723,27 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -687,23 +743,27 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                      .map(|f| f.expansion_rect())
                      .unwrap_or(Rect::ZERO);
  
@@ -1810,7 +2083,7 @@ index fa8956d..699ce64 100644
                      |scene| {
                          if paints_own_box {
                              cx.draw_background(scene);
-@@ -771,12 +811,119 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -771,12 +831,153 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              },
          );
  
@@ -1890,6 +2163,40 @@ index fa8956d..699ce64 100644
 +        weight
 +    }
 +
++    /// Paints a subtree for the scene to move by itself.
++    fn render_moving(
++        &self,
++        scene: &mut impl PaintScene,
++        node: &Node,
++        parent_style_transform: Affine,
++        clip_rect: Rect,
++    ) -> bool {
++        let is_at_rest = self.moving.get() == Some(node.id);
++        let Some(motion) = self.dom.motion(node.id).filter(|_| !is_at_rest) else {
++            return false;
++        };
++        let place = self.node_place(node, parent_style_transform);
++        let Some(stills) = stills(motion, place) else {
++            return false;
++        };
++        let reach = reach(&stills, clip_rect);
++        if !scene.begin_moving(anyrender::Motion {
++            start: motion.start,
++            step: motion.step,
++            stills,
++            repeats: motion.repeats,
++        }) {
++            return false;
++        }
++        let around = self.moving.replace(Some(node.id));
++        if !self.render_kept(scene, node, parent_style_transform, reach) {
++            self.render_element(scene, node.id, parent_style_transform, reach);
++        }
++        self.moving.set(around);
++        scene.end_moving();
++        true
++    }
++
 +    /// Paints a subtree small enough to keep, unless the scene has it as it is.
 +    fn render_kept(
 +        &self,
@@ -1930,21 +2237,52 @@ index fa8956d..699ce64 100644
      fn render_node(
          &self,
          scene: &mut impl PaintScene,
-@@ -788,7 +935,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -788,7 +989,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
  
          match &node.data {
              NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
 -                self.render_element(scene, node_id, parent_style_transform, clip_rect)
-+                if !self.render_kept(scene, node, parent_style_transform, clip_rect) {
++                if !self.render_moving(scene, node, parent_style_transform, clip_rect)
++                    && !self.render_kept(scene, node, parent_style_transform, clip_rect)
++                {
 +                    self.render_element(scene, node_id, parent_style_transform, clip_rect)
 +                }
              }
              NodeData::Text(TextNodeData { .. }) => {
                  // Text nodes should never be rendered directly
-@@ -847,6 +996,40 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -847,6 +1052,69 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
      }
  }
  
++/// What each frame of a motion does to a node that is painted at rest in `place`, if it only scales and moves.
++fn stills(motion: &Motion, place: Affine) -> Option<Vec<Still>> {
++    let rest = place * motion.rest();
++    if rest.determinant().abs() < 1e-6 {
++        return None;
++    }
++    let to_rest = rest.inverse();
++    let still = |&(transform, alpha): &(Affine, f32)| {
++        let [a, b, c, d, x, y] = (place * transform * to_rest).as_coeffs();
++        let is_upright = b.abs() < 1e-4 && c.abs() < 1e-4;
++        is_upright.then_some(Still {
++            scale: Vec2::new(a, d),
++            offset: Vec2::new(x, y),
++            alpha,
++        })
++    };
++    motion.frames.iter().map(still).collect()
++}
++
++/// Where a motion takes what it shows in `clip_rect` from
++fn reach(stills: &[Still], clip_rect: Rect) -> Rect {
++    let seen = stills.iter().filter(|s| s.scale.x * s.scale.y != 0.0);
++    let places = seen.map(|s| {
++        let to_clip = Affine::translate(s.offset) * Affine::scale_non_uniform(s.scale.x, s.scale.y);
++        to_clip.inverse().transform_rect_bbox(clip_rect)
++    });
++    places.reduce(|a, b| a.union(b)).unwrap_or(clip_rect)
++}
++
 +/// A mask that is drawn anew for each scene, unlike those made of gradients.
 +fn has_picture_mask(style: &ComputedValues) -> bool {
 +    use style::values::generics::image::GenericImage;
@@ -1982,7 +2320,7 @@ index fa8956d..699ce64 100644
  fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
      match image_rendering {
          ImageRendering::Auto => peniko::ImageQuality::Medium,
-@@ -863,7 +1046,10 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height:
+@@ -863,7 +1131,10 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height:
  }
  
  /// Ensure that the `resized_image` field has a correctly sized image
@@ -1994,7 +2332,7 @@ index fa8956d..699ce64 100644
      peniko::ImageBrush {
          image: ImageData {
              data: image.data.clone(),
-@@ -904,7 +1090,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
+@@ -904,7 +1175,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
      peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
  }
  
@@ -2003,7 +2341,7 @@ index fa8956d..699ce64 100644
      /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
      /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
      /// which scroll only programmatically). Thumbs appear on scroll and fade
-@@ -1051,15 +1237,18 @@ impl ElementCx<'_, '_> {
+@@ -1051,15 +1322,18 @@ impl ElementCx<'_, '_> {
              let transform =
                  self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
  
@@ -2031,7 +2369,7 @@ index fa8956d..699ce64 100644
  
              // Render text selection highlight (if any) using cached selection ranges
              if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
-@@ -1072,24 +1261,180 @@ impl ElementCx<'_, '_> {
+@@ -1072,22 +1346,178 @@ impl ElementCx<'_, '_> {
                  );
              }
  
@@ -2064,9 +2402,9 @@ index fa8956d..699ce64 100644
 +            for (node, layout) in &boxes {
 +                self.inline_cx(node, layout, transform).draw_outline(scene);
 +            }
-         }
-     }
- 
++        }
++    }
++
 +    /// What paints an inline element's box on one line.
 +    fn inline_cx(
 +        &self,
@@ -2206,14 +2544,12 @@ index fa8956d..699ce64 100644
 +                (layout.padding, layout.border) = (padding, border);
 +                out.push((node, layout));
 +            }
-+        }
+         }
 +        out
-+    }
-+
+     }
+ 
      fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
-         // Render the text in text inputs
-         if let Some(input_data) = self.text_input {
-@@ -1148,6 +1493,10 @@ impl ElementCx<'_, '_> {
+@@ -1148,6 +1578,10 @@ impl ElementCx<'_, '_> {
              }
  
              // Render text
@@ -2224,7 +2560,7 @@ index fa8956d..699ce64 100644
              let mut draw_text_context = self.context.draw_text_context.borrow_mut();
              crate::text::stroke_text(
                  scene,
-@@ -1156,8 +1505,9 @@ impl ElementCx<'_, '_> {
+@@ -1156,8 +1590,9 @@ impl ElementCx<'_, '_> {
                  transform,
                  TextPaintOptions {
                      scale: self.scale,
@@ -2235,7 +2571,7 @@ index fa8956d..699ce64 100644
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1218,6 +1568,7 @@ impl ElementCx<'_, '_> {
+@@ -1218,6 +1653,7 @@ impl ElementCx<'_, '_> {
                      scale: self.scale,
                      brush_override: None,
                      hint: self.visual_zoom == 1.0,
@@ -2243,7 +2579,7 @@ index fa8956d..699ce64 100644
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1225,6 +1576,56 @@ impl ElementCx<'_, '_> {
+@@ -1225,6 +1661,56 @@ impl ElementCx<'_, '_> {
          }
      }
  
@@ -2300,7 +2636,7 @@ index fa8956d..699ce64 100644
      fn draw_children(
          &self,
          scene: &mut impl PaintScene,
-@@ -1234,18 +1635,8 @@ impl ElementCx<'_, '_> {
+@@ -1234,18 +1720,8 @@ impl ElementCx<'_, '_> {
          // Negative z_index hoisted nodes
  
          if let Some(hoisted) = &self.node.stacking_context {
@@ -2321,7 +2657,7 @@ index fa8956d..699ce64 100644
              }
          }
  
-@@ -1279,18 +1670,8 @@ impl ElementCx<'_, '_> {
+@@ -1279,18 +1755,8 @@ impl ElementCx<'_, '_> {
  
          // Positive z_index hoisted nodes
          if let Some(hoisted) = &self.node.stacking_context {

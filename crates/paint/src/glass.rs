@@ -1,5 +1,4 @@
 //! What an element lets through of what is drawn before it, as `backdrop-filter` has it.
-use crate::offscreen::Part;
 use anyrender::Paint;
 use anyrender::filters::displacement::ColorChannel;
 use anyrender::filters::{Filter, FilterEffect, FilterId, FilterInput};
@@ -18,12 +17,12 @@ const PLAIN: Colors = [
 ];
 
 pub struct Glass {
-    pub behind: Part,
+    pub area: Rect,
+    /// The standard deviation of the blur of what is behind it.
+    pub blur: f32,
     /// How far the far ends of its maps' colours move a point.
     pub bend: f32,
     pub colors: Colors,
-    /// The first quad that isn't beneath it.
-    pub first: usize,
 }
 
 /// What a filter does, in the order that glass does it: blur, then bend, then change colours.
@@ -86,6 +85,11 @@ pub fn greyness(colors: &Colors) -> f32 {
     } else {
         0.0
     }
+}
+
+pub fn greyed([r, g, b]: [f32; 3], grey: f32) -> [f32; 3] {
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    [r, g, b].map(|v| v + (luma - v) * grey)
 }
 
 fn chain(after: &Colors, before: &Colors) -> Colors {

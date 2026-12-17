@@ -54,13 +54,15 @@ What it lacks:
 
 ## How it works
 
-One thread runs the page. It takes messages, runs due tasks for a few milliseconds at a time, and makes a frame when the page has asked for one or changed something: animation callbacks, then styles and layout, then drawing. Every piece of the page's code runs in a call of its own, between which the engine runs its promises. Requests, sockets, saved data and picture decoding have threads of their own and post their answers to the page's.
+One thread runs the page. It takes messages, runs due tasks for a few milliseconds at a time, and makes a frame when the page has asked for one or changed something: animation callbacks, then styles and layout, then a recording of what to draw. Every piece of the page's code runs in a call of its own, between which the engine runs its promises. Requests, sockets, saved data and picture decoding have threads of their own and post their answers to the page's.
+
+Another thread draws the last recording, and draws it again for every refresh of the screen while something in it moves. Where elements go and how they fade, by style sheets or `element.animate`, is worked out ahead and recorded with them, so a page that is busy doesn't hold them up. Whatever else is animated, such as a colour, has the page make every frame.
 
 The page's tree is kept twice. `dom/` has the nodes scripts see, and each node in the document has a copy, by number, that Blitz lays out. Changes go straight to the copy. Reading a size brings the layout up to date and answers through a shared array of numbers, as making an object for each answer would cost more than the answer.
 
 Pictures never enter JavaScript. The page has their names and sizes, and one is decoded when it is first drawn, at the size it is drawn at.
 
-Everything becomes quads in a few draw calls, with rounded corners, borders, shadows, clips and fading edges computed in one shader. Slow TVs have the least bandwidth for offscreen buffers, so only two things use them: what shows through an element with a `backdrop-filter`, and masks that are more than a gradient. Both are drawn before the screen is, and kept for as long as nothing in them changes.
+Everything becomes quads in a few draw calls, with rounded corners, borders, shadows, clips and fading edges computed in the shader. What covers much of the screen gets a program with only what it needs. Slow TVs have the least bandwidth for offscreen buffers, so only two things use them: what shows through an element with a `backdrop-filter`, and masks that are more than a gradient. Both are drawn before the screen is, and kept for as long as nothing in them changes.
 
 | Folder | What it holds |
 | --- | --- |

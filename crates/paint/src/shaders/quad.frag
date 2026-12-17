@@ -10,6 +10,7 @@
 #define SIDE int(floor(vKind.z + 0.5))
 #define CLIPPED (vClip.z < 1e6 && (KIND != 3 || SIDE < 0))
 #define BLURRED (vKind.y > 0.3)
+#define COVERED (KIND == 2 && vKind.z < 0.0)
 #endif
 
 // Its colours, gone some way to grey, or only its outline.
@@ -43,5 +44,6 @@ void main() {
   else if (!PLAIN) c *= ramp(vUv.x, vUv.y);
   if (EDGED) cover *= shape();
   if (CLIPPED) cover *= inside(vClip, vClipRadii);
+  if (COVERED) cover *= (1.0 + vKind.z) / (1.0 + cover * vKind.z);
   oColor = c * cover;
 }

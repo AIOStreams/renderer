@@ -102,8 +102,13 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_attach(
     _: jobject,
     handle: jlong,
     surface: jobject,
+    refresh_rate: jfloat,
 ) {
-    unsafe { page(handle).attach(Window(ANativeWindow_fromSurface(env, surface))) };
+    let native = unsafe { ANativeWindow_fromSurface(env, surface) };
+    unsafe { page(handle) }.attach(Window {
+        native,
+        refresh_rate,
+    });
 }
 
 #[unsafe(no_mangle)]

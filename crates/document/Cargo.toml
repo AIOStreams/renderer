@@ -18,3 +18,4 @@ blitz-traits.workspace = true
 data-url.workspace = true
 kurbo.workspace = true
 parley = { workspace = true, optional = true }
+stylo.workspace = true

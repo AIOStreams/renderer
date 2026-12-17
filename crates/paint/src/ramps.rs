@@ -5,13 +5,13 @@ use std::collections::HashMap;
 pub const WIDTH: usize = 256;
 pub const ROWS: usize = 256;
 
-type Row = [[u8; 4]; WIDTH];
+pub type Row = [[u8; 4]; WIDTH];
 
 /// Gradients baked to the rows of a texture. Row 0 is white, for solid fills.
 pub struct Ramps {
-    pub rows: Vec<Row>,
+    rows: Vec<Row>,
     known: HashMap<Vec<u32>, u16>,
-    pub uploaded: usize,
+    taken: usize,
     pub full: bool,
 }
 
@@ -20,13 +20,19 @@ impl Default for Ramps {
         Self {
             rows: vec![[[255; 4]; WIDTH]],
             known: HashMap::new(),
-            uploaded: 0,
+            taken: 0,
             full: false,
         }
     }
 }
 
 impl Ramps {
+    /// The rows added since it was last asked, and which the first of them is.
+    pub fn take_changes(&mut self) -> Option<(usize, Vec<Row>)> {
+        let from = std::mem::replace(&mut self.taken, self.rows.len());
+        (from < self.rows.len()).then(|| (from, self.rows[from..].to_vec()))
+    }
+
     pub fn row(&mut self, gradient: &Gradient) -> u16 {
         let mut key = Vec::with_capacity(gradient.stops.len() * 5);
         for stop in gradient.stops.iter() {

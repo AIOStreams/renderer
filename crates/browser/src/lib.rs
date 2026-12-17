@@ -1,6 +1,7 @@
 //! Runs a web app's page: its scripts, requests, storage and frames. What shows it implements [`Screen`]
 //! and [`App`], and drives it through the [`Handle`] that [`start`] gives.
 mod calls;
+mod display;
 #[cfg(feature = "inspect")]
 mod inspect;
 mod net;
@@ -8,6 +9,7 @@ mod page;
 mod pictures;
 mod saved;
 mod sockets;
+mod threads;
 mod trace;
 
 pub use paint::Hole;
@@ -17,11 +19,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
-/// A native window, by the pointer its platform has for it.
-pub struct Window(pub *mut c_void);
+pub struct Window {
+    pub native: *mut c_void,
+    /// In Hz.
+    pub refresh_rate: f32,
+}
 unsafe impl Send for Window {}
 
-/// An OpenGL ES 3 context that can move between windows. Used on the page's thread alone.
+/// An OpenGL ES 3 context that can move between windows. Used on one thread alone, the display's.
 pub trait Screen: Send {
     /// Makes the context current for a window. Its first call creates it.
     fn attach(&mut self, window: Window) -> Result<(), String>;
@@ -91,6 +96,8 @@ enum Message {
     Attach(Window),
     /// Answered once the window is no longer drawn on.
     Detach(Sender<()>),
+    /// The display is ready for another recording, and first showed the last at this time of its clock.
+    Shown(f64),
     Key(Key),
     Post(String),
     Cut(Option<Hole>),

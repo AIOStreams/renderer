@@ -105,6 +105,9 @@ impl Script {
     }
 }
 
+/// How many of a call's first arguments v8/script.cc has room for the text of.
+const TEXTS: c_int = 6;
+
 /// One call from a script.
 pub struct Call(*mut ffi::Call);
 
@@ -131,6 +134,7 @@ impl Call {
     }
 
     pub fn text(&self, at: c_int) -> &str {
+        assert!(at < TEXTS, "argument {at} can't be text");
         let mut size = 0;
         unsafe {
             let data = ffi::call_text(self.0, at, &mut size);

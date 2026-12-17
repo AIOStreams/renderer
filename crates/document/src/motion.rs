@@ -1,0 +1,272 @@
+//! Where elements move and fade to, worked out ahead so that the page needn't be painted for every step.
+use blitz_dom::{BaseDocument, Motion, Node};
+use blitz_traits::node_id::NodeId;
+use kurbo::Affine;
+use std::collections::HashMap;
+use style::animation::{Animation, AnimationState, ElementAnimationSet, KeyframesIterationState};
+use style::properties::animated_properties::AnimationValue;
+use style::properties::generated::longhands::animation_direction::single_value::computed_value::T as Direction;
+use style::properties::{LonghandId, PropertyDeclarationId};
+use style::values::specified::box_::{DisplayInside, DisplayOutside};
+
+/// In milliseconds.
+const STEP: f64 = 1000.0 / 60.0;
+/// Longer ones get longer steps.
+const MOST_STEPS: f64 = 120.0;
+
+/// The values an animation of a script's gives one property, at even steps of time.
+pub struct Track {
+    /// Of the animation, which may have several.
+    pub id: u32,
+    pub property: String,
+    css: Vec<String>,
+    values: Vec<AnimationValue>,
+    pub span: Span,
+}
+
+/// In milliseconds.
+#[derive(Clone, Copy)]
+pub struct Span {
+    pub start: f64,
+    pub end: f64,
+    pub repeats: bool,
+}
+
+impl Track {
+    /// Nothing unless all it does is move, scale or fade. `values` has each on a line.
+    pub fn new(
+        doc: &BaseDocument,
+        id: u32,
+        property: &str,
+        values: &str,
+        span: Span,
+    ) -> Option<Self> {
+        let css: Vec<String> = values.lines().map(String::from).collect();
+        let values = css.iter().map(|value| doc.motion_value(property, value));
+        Some(Self {
+            id,
+            property: property.into(),
+            values: values.collect::<Option<_>>()?,
+            css,
+            span,
+        })
+    }
+
+    fn index(&self, now: f64) -> usize {
+        let last = self.css.len() - 1;
+        let Span {
+            start,
+            end,
+            repeats,
+        } = self.span;
+        let mut at = ((now - start) / (end - start)).max(0.0);
+        if repeats {
+            at %= 1.0;
+        }
+        ((at * last as f64).round() as usize).min(last)
+    }
+
+    pub fn css_at(&self, now: f64) -> &str {
+        &self.css[self.index(now)]
+    }
+}
+
+fn is_move(property: PropertyDeclarationId<'_>) -> bool {
+    use LonghandId::{Opacity, Rotate, Scale, Transform, Translate};
+    let PropertyDeclarationId::Longhand(id) = property else {
+        return false;
+    };
+    matches!(id, Opacity | Rotate | Scale | Transform | Translate)
+}
+
+fn is_running(state: &AnimationState) -> bool {
+    matches!(state, AnimationState::Pending | AnimationState::Running)
+}
+
+fn span_of(animation: &Animation) -> Span {
+    let Animation {
+        started_at,
+        duration,
+        ..
+    } = *animation;
+    let is_there_and_back = matches!(
+        animation.direction,
+        Direction::Alternate | Direction::AlternateReverse
+    );
+    let (rounds, repeats) = match animation.iteration_state {
+        KeyframesIterationState::Finite(done, all) => (all - done, false),
+        KeyframesIterationState::Infinite(_) => (1.0 + is_there_and_back as u8 as f64, true),
+    };
+    let delay = match animation.state {
+        AnimationState::Pending => animation.delay.max(0.0),
+        _ => 0.0,
+    };
+    Span {
+        start: (started_at - delay) * 1e3,
+        end: (started_at + rounds * duration) * 1e3,
+        repeats,
+    }
+}
+
+struct Mover<'a> {
+    node: &'a Node,
+    /// What style sheets have it do.
+    set: ElementAnimationSet,
+    tracks: &'a [Track],
+}
+
+impl Mover<'_> {
+    fn values_at(&mut self, now: f64) -> Vec<AnimationValue> {
+        let seconds = now / 1e3;
+        for animation in &mut self.set.animations {
+            if animation.started_at <= seconds {
+                animation.state = AnimationState::Running;
+            }
+            while animation.iterate_if_necessary(seconds) {}
+        }
+        let animated = self.set.get_value_map_for_active_animations(seconds);
+        let transitions = self.set.transitions.iter();
+        let tracks = self.tracks.iter();
+        animated
+            .into_iter()
+            .flat_map(|map| map.into_iter().map(|(_, value)| value))
+            .chain(tracks.map(|track| track.values[track.index(now)].clone()))
+            .chain(transitions.map(|t| t.calculate_value(seconds)))
+            .collect()
+    }
+
+    fn motion(mut self, scale: f32) -> Option<Motion> {
+        let styles = self.node.primary_styles()?;
+        let display = styles.get_box().display;
+        // An inline box is painted with the text around it.
+        if display.outside() == DisplayOutside::Inline && display.inside() == DisplayInside::Flow {
+            return None;
+        }
+        let transitions = self.set.transitions.iter().map(|t| Span {
+            start: (t.start_time - t.delay.max(0.0)) * 1e3,
+            end: (t.start_time + t.property_animation.duration) * 1e3,
+            repeats: false,
+        });
+        let animations = self.set.animations.iter().map(span_of);
+        let spans = transitions
+            .chain(animations)
+            .chain(self.tracks.iter().map(|track| track.span));
+        let all = spans.reduce(|a, b| Span {
+            start: a.start.min(b.start),
+            end: a.end.max(b.end),
+            repeats: a.repeats || b.repeats,
+        })?;
+        let parts = self.set.transitions.len() + self.set.animations.len() + self.tracks.len();
+        let length = all.end - all.start;
+        if all.repeats && parts > 1 || length <= 0.0 {
+            return None;
+        }
+        let steps = (length / STEP).ceil().min(MOST_STEPS);
+        let mut look = styles.get_box().clone();
+        let mut opacity = styles.get_effects().opacity;
+        let frames = (0..=steps as usize).map(|i| {
+            // What an animation ends with is gone once it has ended.
+            let now = (all.start + i as f64 * length / steps).min(all.end - 0.01);
+            for value in self.values_at(now) {
+                match value {
+                    AnimationValue::Transform(v) => look.transform = v,
+                    AnimationValue::Translate(v) => look.translate = v,
+                    AnimationValue::Rotate(v) => look.rotate = v,
+                    AnimationValue::Scale(v) => look.scale = v,
+                    AnimationValue::Opacity(v) => opacity = v,
+                    _ => {}
+                }
+            }
+            let transform = self.node.transform_with(&look, scale);
+            (transform.unwrap_or_default(), opacity)
+        });
+        let motion = Motion {
+            start: all.start,
+            step: length / steps,
+            frames: frames.collect(),
+            repeats: all.repeats,
+        };
+        only_scales(&motion).then_some(motion)
+    }
+}
+
+fn only_scales(motion: &Motion) -> bool {
+    let rest = motion.rest();
+    let to_rest = if rest.determinant() == 0.0 {
+        Affine::IDENTITY
+    } else {
+        rest.inverse()
+    };
+    motion.frames.iter().all(|(transform, _)| {
+        let [_, b, c, ..] = (*transform * to_rest).as_coeffs();
+        b.abs() < 1e-4 && c.abs() < 1e-4
+    })
+}
+
+/// Has the animations that began after `since` begin at `at` instead, both in ms.
+pub fn begin(doc: &BaseDocument, since: f64, at: f64) {
+    let shift = |begun: f64| {
+        let is_new = begun * 1e3 > since;
+        if is_new { at / 1e3 - begun } else { 0.0 }
+    };
+    for set in doc.animations().sets.write().values_mut() {
+        for transition in &mut set.transitions {
+            transition.start_time += shift(transition.start_time - transition.delay);
+        }
+        for animation in &mut set.animations {
+            let (KeyframesIterationState::Finite(done, _)
+            | KeyframesIterationState::Infinite(done)) = animation.iteration_state;
+            // What has been round before starts anew each time.
+            if done == 0.0 {
+                animation.started_at += shift(animation.started_at - animation.delay);
+            }
+        }
+    }
+}
+
+/// The motions of all elements that have one, and whether anything is animated beside them.
+pub fn motions(
+    doc: &BaseDocument,
+    tracks: &HashMap<NodeId, Vec<Track>>,
+) -> (HashMap<NodeId, Motion>, bool) {
+    let mut has_others = false;
+    let mut sets: HashMap<NodeId, ElementAnimationSet> = tracks
+        .keys()
+        .map(|id| (*id, ElementAnimationSet::default()))
+        .collect();
+    for (key, all) in doc.animations().sets.read().iter() {
+        let mut set = ElementAnimationSet::default();
+        for transition in all.transitions.iter().filter(|t| is_running(&t.state)) {
+            if key.pseudo_element.is_none() && is_move(transition.property_animation.property_id())
+            {
+                set.transitions.push(transition.clone());
+            } else {
+                has_others = true;
+            }
+        }
+        let running = all.animations.iter().filter(|a| is_running(&a.state));
+        set.animations.extend(running.cloned());
+        let starts = set.animations.iter().map(|a| a.started_at);
+        for map in starts.filter_map(|at| set.get_value_map_for_active_animations(at)) {
+            has_others |= !map.keys().all(|property| is_move(property.as_borrowed()));
+        }
+        if key.pseudo_element.is_some() {
+            has_others |= !set.animations.is_empty();
+        } else if !set.is_empty() {
+            sets.insert(doc.tree().id_from_opaque(key.node), set);
+        }
+    }
+    let scale = doc.viewport().scale();
+    let mut motions = HashMap::new();
+    for (id, set) in sets {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        let tracks = tracks.get(&id).map_or(&[][..], |tracks| tracks);
+        match (Mover { node, set, tracks }).motion(scale) {
+            Some(motion) => drop(motions.insert(id, motion)),
+            None => has_others = true,
+        }
+    }
+    (motions, has_others)
+}

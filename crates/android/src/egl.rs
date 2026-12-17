@@ -120,15 +120,15 @@ impl Egl {
 }
 
 impl Screen for Egl {
-    fn attach(&mut self, Window(window): Window) -> Result<(), String> {
+    fn attach(&mut self, Window { native, .. }: Window) -> Result<(), String> {
         self.detach();
-        self.window = window;
+        self.window = native;
         if self.context.is_null() {
             self.create()?;
         }
         unsafe {
             self.surface =
-                eglCreateWindowSurface(self.display, self.config, window, [NONE].as_ptr());
+                eglCreateWindowSurface(self.display, self.config, native, [NONE].as_ptr());
             if self.surface.is_null()
                 || eglMakeCurrent(self.display, self.surface, self.surface, self.context) == 0
             {

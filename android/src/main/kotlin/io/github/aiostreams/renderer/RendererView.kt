@@ -93,9 +93,11 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             data = dataFolder(context).path,
             isSeeThrough = true,
         )
-        if (holder.surface.isValid) renderer.attach(handle, holder.surface)
+        if (holder.surface.isValid) attach()
         requestFocus()
     }
+
+    private fun attach() = ifOpen { renderer.attach(it, holder.surface, display?.refreshRate ?: DEFAULT_REFRESH_RATE) }
 
     /** Sends a message to the page's port. */
     fun send(message: String) = ifOpen { renderer.post(it, message) }
@@ -145,8 +147,7 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
     override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
-        ifOpen { renderer.attach(it, holder.surface) }
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = attach()
 
     override fun surfaceDestroyed(holder: SurfaceHolder) = ifOpen { renderer.detach(it) }
 
@@ -179,6 +180,7 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         private const val HEIGHT = 1080
         private const val SCALE = 1.5f
         private const val OPENGL_ES_3 = 0x30000
+        private const val DEFAULT_REFRESH_RATE = 60f
 
         private fun dataFolder(context: Context) = File(context.filesDir, "renderer")
 

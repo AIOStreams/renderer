@@ -1,8 +1,17 @@
 diff --git a/crates/anyrender/src/lib.rs b/crates/anyrender/src/lib.rs
-index 0f2b5c5..628c611 100644
+index 0f2b5c5..461dbf7 100644
 --- a/crates/anyrender/src/lib.rs
 +++ b/crates/anyrender/src/lib.rs
-@@ -302,6 +302,17 @@ pub trait PaintScene: RenderContext {
+@@ -55,6 +55,8 @@ mod shapes;
+ pub use shapes::*;
+ mod box_shadow;
+ pub use box_shadow::*;
++mod motion;
++pub use motion::{Motion, Still};
+ mod null_backend;
+ pub use null_backend::*;
+ pub mod recording;
+@@ -302,6 +304,25 @@ pub trait PaintScene: RenderContext {
  
      // --- Provided methods
  
@@ -16,7 +25,82 @@ index 0f2b5c5..628c611 100644
 +
 +    fn end_group(&mut self) {}
 +
++    /// Starts content that the scene moves and fades by itself, closed with [`end_moving`](Self::end_moving).
++    /// It is drawn where [`Still::AT_REST`] leaves it. Returns false if it has to be drawn as it is now.
++    fn begin_moving(&mut self, motion: Motion) -> bool {
++        let _ = motion;
++        false
++    }
++
++    fn end_moving(&mut self) {}
 +
      /// Append a recorded Scene Fragment to the current scene
      fn append_scene(&mut self, scene: Scene, scene_transform: Affine) {
          scene.replay(self, scene_transform);
+diff --git a/crates/anyrender/src/motion.rs b/crates/anyrender/src/motion.rs
+new file mode 100644
+index 0000000..ee76c61
+--- /dev/null
++++ b/crates/anyrender/src/motion.rs
+@@ -0,0 +1,60 @@
++//! Content that a scene moves and fades without being drawn again.
++
++use kurbo::Vec2;
++
++/// Scales content about the scene's origin, then moves it, and dims it.
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub struct Still {
++    pub scale: Vec2,
++    pub offset: Vec2,
++    pub alpha: f32,
++}
++
++impl Still {
++    pub const AT_REST: Self = Self {
++        scale: Vec2::new(1.0, 1.0),
++        offset: Vec2::ZERO,
++        alpha: 1.0,
++    };
++
++    fn toward(&self, next: &Self, t: f64) -> Self {
++        Self {
++            scale: self.scale.lerp(next.scale, t),
++            offset: self.offset.lerp(next.offset, t),
++            alpha: self.alpha + (next.alpha - self.alpha) * t as f32,
++        }
++    }
++}
++
++/// Stills at even steps of time, the last of which stays unless it `repeats`.
++#[derive(Clone, PartialEq, Debug)]
++pub struct Motion {
++    /// Both in milliseconds, on a clock that the scene is told of.
++    pub start: f64,
++    pub step: f64,
++    pub stills: Vec<Still>,
++    pub repeats: bool,
++}
++
++impl Motion {
++    fn length(&self) -> f64 {
++        self.stills.len().saturating_sub(1) as f64 * self.step
++    }
++
++    pub fn is_over(&self, now: f64) -> bool {
++        !self.repeats && now >= self.start + self.length()
++    }
++
++    pub fn at(&self, now: f64) -> Still {
++        let mut time = (now - self.start).max(0.0);
++        if self.repeats && self.length() > 0.0 {
++            time %= self.length();
++        }
++        let at = time / self.step;
++        let first = at as usize;
++        match (self.stills.get(first), self.stills.get(first + 1)) {
++            (Some(one), Some(next)) => one.toward(next, at - first as f64),
++            _ => self.stills.last().copied().unwrap_or(Still::AT_REST),
++        }
++    }
++}
+\ No newline at end of file

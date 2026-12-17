@@ -1,9 +1,10 @@
 //! The programs quads are drawn with: one for any of them, and one for each sort that covers a lot of the
 //! screen, which does no more than that sort needs.
+use crate::drawing::{FILL, MASK, PICTURE, SHADOW, UNCLIPPED, Vertex};
+use crate::frame::Batch;
 use crate::gl::program;
-use crate::scene::{Batch, FILL, MASK, PICTURE, SHADOW, UNCLIPPED, Vertex};
 use glow::HasContext;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const VERTEX: &str = include_str!("shaders/quad.vert");
 const SHARED: &str = include_str!("shaders/shared.frag");
@@ -23,13 +24,15 @@ pub struct Sort {
     /// Where a shadow falls, as in `Vertex::blur`.
     side: i8,
     is_blurred: bool,
+    /// By pictures that are masked as one with it.
+    is_covered: bool,
 }
 
 impl Sort {
     /// Nothing for what only the program for any quad draws.
     pub fn of(corners: &[Vertex], masks: u8, is_cut: bool) -> Option<Self> {
         let (v, last) = (&corners[0], &corners[3]);
-        if v.kind == PICTURE && v.blur != [0.0; 2] {
+        if v.kind == PICTURE && (v.blur[0] != 0.0 || v.blur[1] > 0.0) {
             return None;
         }
         let is_round = v.radii != [0.0; 4];
@@ -50,6 +53,7 @@ impl Sort {
             is_cut,
             side,
             is_blurred: is_shadow && v.blur[0] > 0.3,
+            is_covered: v.kind == PICTURE && v.blur[1] < 0.0,
         })
     }
 
@@ -62,7 +66,8 @@ impl Sort {
     fn defines(&self) -> String {
         format!(
             "#define SORTED\n#define KIND {}\n#define PLAIN {}\n#define EDGED {}\n#define ROUND {}\n\
-             #define CLIPPED {}\n#define MASKS {}\n#define CUT {}\n#define SIDE {}\n#define BLURRED {}\n",
+             #define CLIPPED {}\n#define MASKS {}\n#define CUT {}\n#define SIDE {}\n#define BLURRED {}\n\
+             #define COVERED {}\n",
             self.kind,
             self.is_plain,
             self.has_edge,
@@ -72,6 +77,7 @@ impl Sort {
             self.is_cut,
             self.side,
             self.is_blurred,
+            self.is_covered,
         )
     }
 }
@@ -109,7 +115,7 @@ pub struct Programs {
     pub glass: Program,
     sorted: HashMap<Sort, Option<Program>>,
     /// Asked for and not made yet.
-    wanted: Option<Sort>,
+    wanted: HashSet<Sort>,
 }
 
 impl Programs {
@@ -119,20 +125,20 @@ impl Programs {
                 any: Program::new(gl, "", QUADS)?,
                 glass: Program::new(gl, "", GLASS)?,
                 sorted: HashMap::new(),
-                wanted: None,
+                wanted: HashSet::new(),
             }
         })
     }
 
     pub fn of(&mut self, batch: &Batch) -> &Program {
-        if batch.glass.is_some() {
+        if batch.pane.is_some() {
             return &self.glass;
         }
         let Some(sort) = batch.sort else {
             return &self.any;
         };
         if !self.sorted.contains_key(&sort) {
-            self.wanted = Some(sort);
+            self.wanted.insert(sort);
         }
         match self.sorted.get(&sort) {
             Some(Some(program)) => program,
@@ -140,15 +146,17 @@ impl Programs {
         }
     }
 
-    /// Makes one that was asked for. Compiling several would hold up the frame.
-    pub unsafe fn make_wanted(&mut self, gl: &glow::Context) {
-        let Some(sort) = self.wanted.take() else {
-            return;
+    /// Makes one that was asked for, which takes longer than a frame may. Says whether there was any.
+    pub unsafe fn make_wanted(&mut self, gl: &glow::Context) -> bool {
+        let Some(sort) = self.wanted.iter().next().copied() else {
+            return false;
         };
+        self.wanted.remove(&sort);
         let made = unsafe { Program::new(gl, &sort.defines(), QUADS) };
         if let Err(reason) = &made {
             log::warn!("no program for {sort:?}: {reason}");
         }
         self.sorted.insert(sort, made.ok());
+        true
     }
 }

@@ -3,11 +3,13 @@ mod anchor;
 #[cfg(feature = "system-fonts")]
 mod fonts;
 mod measure;
+mod motion;
 mod resources;
 mod select;
 mod sheet;
 
 pub use measure::{Metrics, Resized};
+pub use motion::Span;
 pub use resources::{Picture, Resources};
 
 use blitz_dom::{DocumentConfig, LocalName, QualName, local_name, ns};
@@ -16,10 +18,14 @@ use blitz_traits::events::DomEventData;
 use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use blitz_traits::time::Timestamp;
+use motion::Track;
 use resources::Provider;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Times closer than this many ms are the same.
+const SAME: f64 = 1e-3;
 
 /// The numbers every document starts with.
 pub const ROOT: u32 = 1;
@@ -34,6 +40,13 @@ pub struct Moved {
     pub name: String,
 }
 
+/// When the page has to be painted again.
+pub struct Next {
+    pub is_now: bool,
+    /// When something that moves by itself gets to its end, in ms.
+    pub at: Option<f64>,
+}
+
 pub struct Document {
     doc: HtmlDocument,
     nodes: HashMap<u32, NodeId>,
@@ -43,9 +56,22 @@ pub struct Document {
     scrolled: HashSet<u32>,
     /// Scrolled by a layout, which the page is yet to be told.
     held: Vec<u32>,
+    tracks: HashMap<NodeId, Vec<Track>>,
     size: (u32, u32),
+    /// Whether styles and layout have what scripts changed.
     is_settled: bool,
+    /// Whether they are as of `now`.
+    is_current: bool,
+    began: Instant,
+    /// In ms since it began.
     now: f64,
+    /// How much further the screen is than the clock, as frames wait their turn to be shown.
+    ahead: f64,
+    /// Whether time may move on before the next read.
+    is_late: bool,
+    /// When it was last painted, and the last that anything it showed then began.
+    painted: f64,
+    last_begun: f64,
 }
 
 fn attribute(name: &str) -> QualName {
@@ -54,7 +80,12 @@ fn attribute(name: &str) -> QualName {
 
 impl Document {
     /// An empty page, its size in device pixels.
-    pub fn new(size: (u32, u32), scale: f32, resources: Arc<dyn Resources>) -> Self {
+    pub fn new(
+        size: (u32, u32),
+        scale: f32,
+        resources: Arc<dyn Resources>,
+        began: Instant,
+    ) -> Self {
         let config = DocumentConfig {
             base_url: Some("file:///".into()),
             net_provider: Some(Arc::new(Provider(resources))),
@@ -76,9 +107,16 @@ impl Document {
             watched: HashMap::new(),
             scrolled: HashSet::new(),
             held: Vec::new(),
+            tracks: HashMap::new(),
             size,
             is_settled: false,
+            is_current: false,
+            began,
             now: 0.0,
+            ahead: 0.0,
+            is_late: false,
+            painted: 0.0,
+            last_begun: 0.0,
             doc,
         }
     }
@@ -204,9 +242,11 @@ impl Document {
             numbers,
             watched,
             scrolled,
+            tracks,
             ..
         } = self;
         doc.mutate().remove_and_drop_node_with(id, &mut |gone| {
+            tracks.remove(&gone);
             if let Some(number) = numbers.remove(&gone) {
                 nodes.remove(&number);
                 watched.remove(&number);
@@ -226,31 +266,129 @@ impl Document {
         self.is_settled = false;
     }
 
-    /// Brings styles and layout up to date without moving time on.
-    fn settle(&mut self) {
-        if !self.is_settled {
-            let anchors = self.anchors();
-            self.is_settled = true;
-            self.doc.resolve_at_frame_time();
-            self.hold(anchors);
+    /// Animates a property for a script, and says whether it does so by itself. If not, the script has to
+    /// set every value. An animation with several properties does this for each.
+    pub fn animate(
+        &mut self,
+        number: u32,
+        animation: u32,
+        property: &str,
+        values: &str,
+        span: Span,
+    ) -> bool {
+        let track = Track::new(&self.doc, animation, property, values, span);
+        let (Some(id), Some(track)) = (self.id(number), track) else {
+            return false;
+        };
+        self.tracks.entry(id).or_default().push(track);
+        self.play(id);
+        true
+    }
+
+    /// Leaves the properties as they are.
+    pub fn stop_animating(&mut self, number: u32, animation: u32) {
+        let Some(id) = self.id(number) else { return };
+        if let Some(tracks) = self.tracks.get_mut(&id) {
+            tracks.retain(|track| track.id != animation);
+            if tracks.is_empty() {
+                self.tracks.remove(&id);
+            }
+            self.is_settled = false;
         }
     }
 
-    /// Moves time on, in ms, and says whether something still moves.
-    pub fn advance(&mut self, now: f64) -> bool {
+    fn play(&mut self, id: NodeId) {
+        let mut doc = self.doc.mutate();
+        for track in self.tracks.get(&id).into_iter().flatten() {
+            doc.set_style_property(id, &track.property, track.css_at(self.now));
+        }
+        self.is_current = false;
+    }
+
+    /// Lets what scripts read next have moved on, as it has on the screen, but by the same time until this
+    /// is called again.
+    pub fn let_time_pass(&mut self) {
+        self.is_late = !self.doc.motions().is_empty();
+    }
+
+    fn elapsed(&self) -> f64 {
+        self.began.elapsed().as_secs_f64() * 1e3
+    }
+
+    /// The time that everything is read at, in ms.
+    pub fn time(&mut self) -> f64 {
+        if std::mem::take(&mut self.is_late) {
+            let is_moving = !self.doc.motions().is_empty();
+            let ahead = if is_moving { self.ahead } else { 0.0 };
+            self.move_on(self.elapsed() + ahead);
+        }
+        self.now
+    }
+
+    fn move_on(&mut self, now: f64) {
         self.now = self.now.max(now);
+        let at = Duration::from_secs_f64(self.now / 1e3);
+        self.doc.set_frame_time(Timestamp::from_duration(at));
+        let ids: Vec<NodeId> = self.tracks.keys().copied().collect();
+        for id in ids {
+            self.play(id);
+        }
+        self.is_current = false;
+    }
+
+    /// Brings styles and layout up to date.
+    fn settle(&mut self) {
+        self.time();
+        if self.is_settled && self.is_current {
+            return;
+        }
         let anchors = if self.is_settled {
             Vec::new()
         } else {
             self.anchors()
         };
-        self.is_settled = true;
-        let at = Timestamp::from_duration(Duration::from_secs_f64(self.now / 1e3));
-        self.doc.resolve_frame(at);
+        (self.is_settled, self.is_current) = (true, true);
+        self.doc.resolve_at_frame_time();
         self.hold(anchors);
-        self.doc.is_animating()
     }
 
+    /// Says when what was last painted was first shown, which is when what began with it did. Answers with
+    /// how much later that is, if a script has to know.
+    pub fn show(&mut self, at: f64) -> Option<f64> {
+        let late = at - self.painted;
+        self.ahead = at - self.elapsed();
+        self.last_begun = at;
+        motion::begin(&self.doc, self.painted - SAME, at);
+        let tracks = self.tracks.values_mut().flatten();
+        let mut begun = tracks.filter(|t| t.span.start >= self.painted).peekable();
+        let has_any = begun.peek().is_some();
+        for track in begun {
+            track.span.start += late;
+            track.span.end += late;
+        }
+        has_any.then_some(late)
+    }
+    /// Moves time on for a frame, and stops it there until scripts are run for something else.
+    pub fn begin_frame(&mut self) -> f64 {
+        self.is_late = true;
+        self.time()
+    }
+
+    pub fn prepare(&mut self) -> Next {
+        self.settle();
+        motion::begin(&self.doc, self.last_begun + SAME, self.now);
+        (self.painted, self.last_begun) = (self.now, self.now);
+        let (motions, has_others) = motion::motions(&self.doc, &self.tracks);
+        if self.doc.set_motions(motions) {
+            self.doc.resolve_at_frame_time();
+        }
+        self.doc.set_has_active_animations(has_others);
+        let ends = self.doc.motions().values().filter_map(|m| m.end());
+        Next {
+            is_now: self.doc.is_animating(),
+            at: ends.reduce(f64::min),
+        }
+    }
     pub fn take_moved(&mut self) -> Vec<Moved> {
         let scrolled = |node| Moved {
             node,

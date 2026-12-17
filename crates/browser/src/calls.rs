@@ -4,6 +4,7 @@ use crate::net::Request;
 use crate::page::{Page, with};
 use crate::pictures::Loaded;
 use crate::saved::Job;
+use document::Span;
 use script::{Arg, Call, RawCall};
 use std::ffi::c_int;
 use std::io::Read;
@@ -46,6 +47,21 @@ pub const ALL: &[(&str, Handler)] = &[
     ("computedStyle", |p, c| {
         c.give_text(&p.document.computed_style(c.node(0), c.text(1)))
     }),
+    ("animate", |p, c| {
+        let span = Span {
+            start: c.number(4),
+            end: c.number(5),
+            repeats: c.flag(6),
+        };
+        c.give_bool(
+            p.document
+                .animate(c.node(0), c.node(1), c.text(2), c.text(3), span),
+        )
+    }),
+    ("stopAnimating", |p, c| {
+        p.document.stop_animating(c.node(0), c.node(1))
+    }),
+    ("time", |p, c| c.give(p.document.time())),
     ("supports", |p, c| {
         c.give_bool(p.document.supports(c.text(0)))
     }),

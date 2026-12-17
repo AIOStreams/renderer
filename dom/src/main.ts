@@ -10,7 +10,7 @@ import { checkField } from './keyboard';
 import { setAddress } from './location';
 import { tellObservers } from './observers';
 import { afterScripts, runScript } from './scripts';
-import { currentFrame, wake } from './tasks';
+import { currentFrame, wake, wakeAt } from './tasks';
 import { dropStrays, nodeOf } from './tree';
 import { setUpWindow } from './window';
 import { HTMLScriptElement } from './elements';
@@ -32,7 +32,8 @@ function scriptsIn(node: Node): HTMLScriptElement[] {
   return node.childNodes.flatMap((child) => (child instanceof HTMLScriptElement ? [child] : scriptsIn(child)));
 }
 
-let isAnimating = false;
+/** When animations need the page painted again. */
+let nextFrame = Infinity;
 
 expose({
   hostStart(address: string, portName: string, startScript: string, userAgent: string, language: string) {
@@ -71,7 +72,7 @@ expose({
   hostFramePaint() {
     checkFocus();
     checkField();
-    isAnimating = playAnimations(currentFrame());
+    nextFrame = playAnimations(currentFrame());
     showCanvases();
     dropStrays();
   },
@@ -85,9 +86,10 @@ expose({
     element.dispatchEvent(new Kind(type, { bubbles: true, [isAnimation ? 'animationName' : 'propertyName']: name }));
   },
 
-  hostFrameEnd(hasMore: number) {
+  /** `next` is when styles need another frame, or less than nothing. */
+  hostFrameEnd(next: number) {
     tellObservers();
-    if (hasMore || isAnimating) wake();
+    wakeAt(next < 0 ? nextFrame : Math.min(next, nextFrame));
   },
 
   hostRejected(promise: Promise<unknown>, reason: unknown) {

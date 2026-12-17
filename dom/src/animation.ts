@@ -3,6 +3,7 @@ import { document, Document } from './document';
 import { Element } from './element';
 import { Event, EventTarget } from './events';
 import { DOMException } from './exceptions';
+import { expose } from './host';
 import { nameOf, propertyOf } from './style';
 import { currentFrame, run, wake } from './tasks';
 
@@ -89,6 +90,15 @@ type Keyframes = Keyframe[] | (Record<string, unknown> & { offset?: number | num
 const NOT_PROPERTIES = new Set(['offset', 'easing', 'composite']);
 const listOf = <T>(value: T | T[] | undefined): T[] => (value === undefined ? [] : Array.isArray(value) ? value : [value]);
 
+function valueAt(stops: Stop[], progress: number): string {
+  let i = 0;
+  while (i < stops.length - 2 && stops[i + 1].at <= progress) i++;
+  const from = stops[i];
+  const to = stops[i + 1] ?? from;
+  const t = Math.min(1, Math.max(0, (progress - from.at) / (to.at - from.at || 1)));
+  return mix(from.value, to.value, from.ease(t));
+}
+
 /** Each property's values over the animation. */
 function tracksOf(keyframes: Keyframes): Map<string, Stop[]> {
   const tracks = new Map<string, Stop[]>();
@@ -172,6 +182,10 @@ interface Timing {  id?: string;
 
 const running = new Set<Animation>();
 
+const STEP_MS = 1000 / 60;
+const MOST_STEPS = 120;
+let lastId = 0;
+
 export class Animation extends EventTarget {
   readonly id: string;
   playState: 'running' | 'paused' | 'finished' | 'idle' = 'running';
@@ -187,8 +201,11 @@ export class Animation extends EventTarget {
   readonly #length: number;
   readonly #fill: string;
   readonly #ease: Easing;
+  readonly #number = ++lastId;
   /** Set by its first frame, as a browser's animations wait for one. */
   #started: number | null = null;
+  /** Whether the host moves it without the page, and tried to. */
+  #isHanded: boolean | undefined;
   #held: number | null = null;
   #settle!: { resolve(animation: Animation): void; reject(reason: unknown): void };
 
@@ -226,10 +243,12 @@ export class Animation extends EventTarget {
   get currentTime(): number {
     if (this.#held !== null) return this.#held;
     if (this.playState === 'finished') return this.#delay + this.#length;
-    return this.#started === null ? 0 : currentFrame() - this.#started;
+    if (this.#started === null) return 0;
+    return (this.#isHanded ? host.time() : currentFrame()) - this.#started;
   }
   set currentTime(time: number | null) {
     if (time === null) return;
+    this.#takeBack();
     if (this.#held !== null) this.#held = Number(time);
     else this.#started = currentFrame() - time;
   }
@@ -237,30 +256,67 @@ export class Animation extends EventTarget {
     return this.#started;
   }
   set startTime(time) {
+    this.#takeBack();
     if (time !== null) this.#started = Number(time);
   }
 
-  advance(now: number) {
-    this.#started ??= now;
-    this.#show(now - this.#started);
-    if (now - this.#started >= this.#delay + this.#length) this.finish();
+  /** Says when the page has to be painted for it next. */
+  advance(now: number): number {
+    const started = (this.#started ??= now);
+    const end = started + this.#delay + this.#length;
+    if (now >= end) {
+      this.#show(now - started);
+      this.finish();
+      return Infinity;
+    }
+    const isWaiting = now < started + this.#delay && !this.#fillsBackwards;
+    if (isWaiting) return started + this.#delay;
+    this.#isHanded ??= this.#hand(started);
+    if (this.#isHanded) return end;
+    this.#show(now - started);
+    return now;
+  }
+  beginLate(late: number) {
+    if (this.#started === currentFrame()) this.#started += late;
+  }
+  get #fillsBackwards() {
+    return ['backwards', 'both'].includes(this.#fill);
+  }
+  /** Has the host play it, which it only does for moves and fades. */
+  #hand(started: number): boolean {
+    const { number } = this.element;
+    const repeats = this.#length === Infinity;
+    if (!number || (!repeats && this.#length !== this.#duration)) return false;
+    const lead = this.#fillsBackwards ? this.#delay : 0;
+    const start = started + this.#delay - lead;
+    const length = lead + this.#duration;
+    const steps = Math.min(MOST_STEPS, Math.ceil(length / STEP_MS));
+    for (const [property, stops] of this.#tracks) {
+      const values = Array.from({ length: steps + 1 }, (_, i) => {
+        const time = Math.max(0, (i * length) / steps - lead);
+        return valueAt(stops, this.#ease(Math.min(1, time / this.#duration)));
+      });
+      if (!host.animate(number, this.#number, property, values.join('\n'), start, start + length, repeats)) {
+        host.stopAnimating(number, this.#number);
+        return false;
+      }
+    }
+    return true;
+  }
+  #takeBack() {
+    if (this.#isHanded && this.element.number) host.stopAnimating(this.element.number, this.#number);
+    this.#isHanded = undefined;
   }
   #show(elapsed: number) {
     const time = elapsed - this.#delay;
-    if ((time < 0 && !['backwards', 'both'].includes(this.#fill)) || !this.element.number) return;
+    if ((time < 0 && !this.#fillsBackwards) || !this.element.number) return;
     const progress = this.#progressAt(Math.max(0, time)) ?? this.#ease(1);
-    for (const [property, stops] of this.#tracks) {
-      let i = 0;
-      while (i < stops.length - 2 && stops[i + 1].at <= progress) i++;
-      const from = stops[i];
-      const to = stops[i + 1] ?? from;
-      const t = Math.min(1, Math.max(0, (progress - from.at) / (to.at - from.at || 1)));
-      host.setStyle(this.element.number, property, mix(from.value, to.value, from.ease(t)));
-    }
+    for (const [property, stops] of this.#tracks) host.setStyle(this.element.number, property, valueAt(stops, progress));
   }
   /** Gives the element its own values back. */
   #clear() {
     running.delete(this);
+    this.#takeBack();
     const { number, style } = this.element;
     if (number) for (const property of this.#tracks.keys()) host.setStyle(number, property, style.values.get(property));
     wake();
@@ -275,8 +331,11 @@ export class Animation extends EventTarget {
   finish() {
     if (this.playState === 'finished') return;
     this.playState = 'finished';
-    if (['forwards', 'both'].includes(this.#fill)) running.delete(this);
-    else this.#clear();
+    if (['forwards', 'both'].includes(this.#fill)) {
+      running.delete(this);
+      this.#takeBack();
+      this.#show(this.#delay + this.#length);
+    } else this.#clear();
     this.#settle.resolve(this);
     this.dispatchEvent(new Event('finish'));
   }
@@ -290,6 +349,8 @@ export class Animation extends EventTarget {
   pause() {
     this.#held = this.currentTime;
     this.playState = 'paused';
+    this.#takeBack();
+    this.#show(this.#held);
   }
   reverse() {}
   persist() {}
@@ -297,12 +358,21 @@ export class Animation extends EventTarget {
   updatePlaybackRate() {}
 }
 
-/** Moves every animation on, and says whether any is left. */
-export function playAnimations(now: number): boolean {
+/** Moves every animation on, and says when the page has to be painted for them next. */
+export function playAnimations(now: number): number {
   document.timeline.currentTime = now;
-  for (const animation of [...running]) if (animation.playState === 'running') run(() => animation.advance(now), [], 'in an animation');
-  return running.size > 0;
+  let next = Infinity;
+  for (const animation of [...running])
+    if (animation.playState === 'running') run(() => (next = Math.min(next, animation.advance(now))), [], 'in an animation');
+  return next;
 }
+
+expose({
+  /** What began with the last frame was first shown that many ms after it. */
+  hostBeganLate(late: number) {
+    for (const animation of running) animation.beginLate(late);
+  },
+});
 
 Object.assign(Element.prototype, {
   animate(this: Element, keyframes: Keyframes, options?: number | Timing) {

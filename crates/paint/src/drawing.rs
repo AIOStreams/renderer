@@ -1,0 +1,179 @@
+//! What the page's thread hands over to be drawn: quads, and between them the drawings that are kept or move.
+use crate::glass::Glass;
+use crate::shapes::Rounded;
+use anyrender::Motion;
+use kurbo::{Rect, Vec2};
+use std::sync::Arc;
+
+// Matched by shaders/quad.frag.
+pub const FILL: f32 = 0.0;
+pub const MASK: f32 = 1.0;
+pub const PICTURE: f32 = 2.0;
+pub const SHADOW: f32 = 3.0;
+pub const RADIAL: f32 = 4.0;
+pub const GLASS: f32 = 5.0;
+
+/// The half size that stands for no clip at all.
+pub const UNCLIPPED: f32 = 1e6;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Vertex {
+    pub pos: [f32; 2],
+    pub uv: [f32; 2],
+    pub color: [u8; 4],
+    pub kind: f32,
+    /// A shadow's standard deviation, and 1 for one cast inside, 0 outside, -1 for both. A radial gradient's
+    /// row in the ramps. How grey a picture is, and 1 for only its outline, or less than 0 for how much of it
+    /// is covered by others that are masked as one with it.
+    pub blur: [f32; 2],
+    /// Boxes are their centre and half their size.
+    pub shape: [f32; 4],
+    pub radii: [f32; 4],
+    /// The rounded box it is clipped to, or that casts the shadow.
+    pub clip: [f32; 4],
+    pub clip_radii: [f32; 4],
+}
+
+/// `x * a + y * b + c` picks the texel in the ramp's row. Row 0 is no mask.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct MaskGradient {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub row: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Masks([MaskGradient; Self::MOST]);
+
+impl Masks {
+    pub const MOST: usize = 3;
+
+    /// Those past the most are left out.
+    pub fn add(&mut self, mask: MaskGradient) {
+        if let Some(slot) = self.0.iter_mut().find(|m| m.row == 0) {
+            *slot = mask;
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &MaskGradient> {
+        self.0.iter().filter(|m| m.row > 0)
+    }
+
+    pub fn len(&self) -> usize {
+        self.iter().count()
+    }
+
+    pub fn map(&self, f: impl Fn(&MaskGradient) -> MaskGradient) -> Self {
+        Self(self.0.map(|m| if m.row > 0 { f(&m) } else { m }))
+    }
+
+    /// For the shader, with each row beside its gradient.
+    pub fn values(&self) -> [[f32; 4]; Self::MOST] {
+        self.0.map(|m| [m.a, m.b, m.c, m.row as f32])
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Quad {
+    pub picture: Option<u64>,
+    pub masks: Masks,
+    /// Its place among the glasses. The picture is then how it bends what is behind it.
+    pub glass: Option<u16>,
+    /// Its place among the cuts.
+    pub cut: Option<u16>,
+}
+
+#[derive(Clone)]
+pub struct PictureUse {
+    pub data: peniko::Blob<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// The whole picture's size on screen where it is drawn largest.
+    pub drawn: (u32, u32),
+    pub blur: f32,
+}
+
+pub type Rounds = [Option<Rounded>; 2];
+
+#[derive(Clone, Copy)]
+pub struct Clip {
+    pub rect: Rect,
+    /// The rounded boxes around it, the one that cuts the most off it first.
+    pub rounds: Rounds,
+    pub alpha: f32,
+    pub grey: f32,
+}
+
+impl Clip {
+    pub fn new(rect: Rect) -> Self {
+        Self {
+            rect,
+            rounds: [None; 2],
+            alpha: 1.0,
+            grey: 0.0,
+        }
+    }
+}
+
+/// A mask that is more than gradients across all of what it masks, so that it is drawn to a texture.
+pub struct Cut {
+    /// In whole pixels.
+    pub area: Rect,
+    pub quads: Vec<Quad>,
+    pub vertices: Vec<Vertex>,
+}
+
+#[derive(Default)]
+pub struct Drawing {
+    pub quads: Vec<Quad>,
+    /// Four for each quad.
+    pub vertices: Vec<Vertex>,
+    pub inner: Vec<Inner>,
+    pub glasses: Vec<Glass>,
+    pub cuts: Vec<Cut>,
+    pub pictures: Vec<(u64, PictureUse)>,
+}
+
+/// A drawing in another, which cuts and masks it where it is shown.
+pub struct Inner {
+    pub drawing: Arc<Drawing>,
+    /// How many of the outer one's quads are beneath it.
+    pub above: usize,
+    pub place: Place,
+    pub clip: Clip,
+    pub masks: Masks,
+    pub cut: Option<u16>,
+}
+
+pub enum Place {
+    /// How far from where it was drawn, in whole pixels so that its text stays as sharp.
+    Moved(Vec2),
+    Moving(Motion),
+}
+
+impl Drawing {
+    pub fn is_empty(&self) -> bool {
+        self.quads.is_empty() && self.inner.is_empty()
+    }
+
+    pub fn use_picture(&mut self, id: u64, make: impl FnOnce() -> PictureUse) -> &mut PictureUse {
+        let at = self.pictures.iter().position(|p| p.0 == id);
+        let at = at.unwrap_or_else(|| {
+            self.pictures.push((id, make()));
+            self.pictures.len() - 1
+        });
+        &mut self.pictures[at].1
+    }
+
+    /// Gives `f` every picture in it and in the drawings inside it.
+    pub fn each_picture(&self, f: &mut impl FnMut(u64, &PictureUse)) {
+        for (id, picture) in &self.pictures {
+            f(*id, picture);
+        }
+        for inner in &self.inner {
+            inner.drawing.each_picture(f);
+        }
+    }
+}

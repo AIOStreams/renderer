@@ -92,6 +92,15 @@ function setTimer(callback: unknown, ms: unknown, args: unknown[], every: number
 export const setTimeout = (callback: unknown, ms?: unknown, ...args: unknown[]) => setTimer(callback, ms, args, null);
 export const clearTimeout = (id: number) => void timers.delete(id);
 
+let alarm = 0;
+
+/** Has a frame made at a time, in place of the last one it was asked for. */
+export function wakeAt(time: number): void {
+  clearTimeout(alarm);
+  if (time <= frameTime) wake();
+  else if (time < Infinity) alarm = setTimeout(wake, time - host.time());
+}
+
 const IDLE_MS = 40;
 
 define('setTimeout', setTimeout);

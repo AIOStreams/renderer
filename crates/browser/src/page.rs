@@ -1,12 +1,13 @@
+use crate::display::Display;
 use crate::net::{Client, Pool};
 use crate::pictures::Pictures;
 use crate::saved::{self, Job};
 use crate::sockets::{News, Sockets};
 use crate::trace::section;
-use crate::{App, Files, Handle, Key, Message, Screen, Setup, Window, calls};
-use document::{Document, Picture, Resources};
+use crate::{App, Files, Handle, Key, Message, Setup, Window, calls};
+use document::{Document, Next, Picture, Resources};
 use image::RgbaImage;
-use paint::{FrameStats, Hole, Painter};
+use paint::{FrameStats, Hole, Recorder};
 use script::{Arg, Script};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -76,56 +77,44 @@ impl Resources for PageResources {
     }
 }
 
-/// What draws the page, while it has a window.
 struct View {
-    screen: Box<dyn Screen>,
-    painter: Option<Painter>,
+    display: Display,
+    recorder: Recorder,
     size: (u32, u32),
     hole: Option<Hole>,
-    is_see_through: bool,
     is_attached: bool,
+    /// Whether the display has taken the last recording.
+    is_free: bool,
 }
 
 impl View {
     fn attach(&mut self, window: Window) -> Result<(), String> {
-        self.screen.attach(window)?;
-        if self.painter.is_none() {
-            self.painter = Some(Painter::new(self.screen.gl(), self.is_see_through)?);
-        }
+        self.display.attach(window)?;
         self.is_attached = true;
         Ok(())
     }
 
     fn detach(&mut self) {
         self.is_attached = false;
-        self.screen.detach();
+        self.display.detach();
     }
 
-    /// Says whether there is more to draw.
-    fn draw(&mut self, now: f64) -> bool {
-        let Some(painter) = &mut self.painter else {
-            return false;
-        };
-        let more = with(|page| {
-            let moves = section(c"layout", || page.document.advance(now));
-            let Page {
-                document,
-                pictures,
-                stats,
-                ..
-            } = page;
-            *stats = section(c"draw", || {
-                painter.draw(self.size, self.hole.as_ref(), pictures, |scene| {
-                    document.paint(scene)
-                })
+    fn draw(&mut self, now: f64) -> Next {
+        let (next, recording, began) = with(|page| {
+            let next = section(c"layout", || page.document.prepare());
+            let recording = section(c"record", || {
+                let hole = self.hole.clone();
+                self.recorder
+                    .record(self.size, now, hole, |scene| page.document.paint(scene))
             });
-            moves || stats.waiting > 0
+            page.stats = self.display.stats();
+            (next, recording, page.began)
         });
-        section(c"swap", || self.screen.swap());
-        more
+        self.is_free = false;
+        self.display.show(recording, began);
+        next
     }
 }
-
 /// Runs the page, and again each time it reloads, until it is stopped.
 pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
     for folder in [&setup.cache, &setup.data] {
@@ -139,12 +128,17 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         pictures: pictures.clone(),
     });
     let mut view = View {
-        screen: setup.screen,
-        painter: None,
+        display: Display::new(
+            setup.screen,
+            pictures.clone(),
+            setup.is_see_through,
+            handle.clone(),
+        ),
+        recorder: Recorder::default(),
         size: setup.size,
         hole: None,
-        is_see_through: setup.is_see_through,
         is_attached: false,
+        is_free: true,
     };
     for number in 1.. {
         let Some(script) = Script::new(&setup.flags) else {
@@ -160,7 +154,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         let began = Instant::now();
         PAGE.set(Some(Page {
             script,
-            document: Document::new(setup.size, setup.scale, resources.clone()),
+            document: Document::new(setup.size, setup.scale, resources.clone(), began),
             files: setup.files.clone(),
             app: app.clone(),
             client: client.clone(),
@@ -203,6 +197,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         let end = page.run_until_over(&mut view, &from);
         script.call(c"hostStop", &[]);
         PAGE.set(None);
+        view.recorder.start_over();
         script.free();
         if end == End::Stop {
             break;
@@ -224,10 +219,6 @@ struct Running {
 }
 
 impl Running {
-    fn now(&self) -> f64 {
-        self.began.elapsed().as_secs_f64() * 1e3
-    }
-
     fn run_script(&self, path: &str, code: &[u8]) -> bool {
         let compiled = format!("{}.{}.compiled", path.replace('/', "-"), code.len());
         self.script
@@ -262,7 +253,8 @@ impl Running {
             }
             self.run_waiting_scripts();
             wait = section(c"tasks", || self.run_tasks());
-            if view.is_attached && self.script.numbers()[WANTS_FRAME] == 1.0 {
+            let can_draw = view.is_attached && view.is_free;
+            if can_draw && self.script.numbers()[WANTS_FRAME] == 1.0 {
                 self.frame(view);
                 wait = Some(0.0);
                 self.script.idle();
@@ -278,6 +270,7 @@ impl Running {
 
     /// False once the page is to stop.
     fn take(&self, view: &mut View, message: Message) -> bool {
+        with(|page| page.document.let_time_pass());
         match message {
             Message::Attach(window) => {
                 if let Err(reason) = view.attach(window) {
@@ -289,6 +282,12 @@ impl Running {
             Message::Detach(done) => {
                 view.detach();
                 let _ = done.send(());
+            }
+            Message::Shown(at) => {
+                view.is_free = true;
+                if let Some(late) = with(|page| page.document.show(at)) {
+                    self.script.call(c"hostBeganLate", &[Arg::Number(late)]);
+                }
             }
             Message::Key(key) => section(c"key", || self.key(key)),
             Message::Post(text) => drop(self.script.call(c"hostMessage", &[Arg::Text(&text)])),
@@ -334,6 +333,7 @@ impl Running {
     fn run_tasks(&self) -> Option<f64> {
         let until = Instant::now() + TURN;
         loop {
+            with(|page| page.document.let_time_pass());
             let next =
                 section(c"task", || self.script.call(c"hostTask", &[])).filter(|ms| *ms >= 0.0);
             let has_scripts = with(|page| !page.scripts.is_empty());
@@ -347,7 +347,7 @@ impl Running {
     }
 
     fn frame(&self, view: &mut View) {
-        let now = self.now();
+        let now = with(|page| page.document.begin_frame());
         // A listener may ask for a callback in this frame.
         self.script.call(c"hostScrolled", &[]);
         let callbacks = self
@@ -358,7 +358,7 @@ impl Running {
             self.script.call(c"hostFrameCallback", &[]);
         }
         self.script.call(c"hostFramePaint", &[]);
-        let more = view.draw(now);
+        let next = view.draw(now);
         let (moved, resized) =
             with(|page| (page.document.take_moved(), page.document.take_resized()));
         for e in moved {
@@ -380,8 +380,9 @@ impl Running {
             self.script
                 .call(c"hostResized", &[Arg::Number(r.node as f64), a, b, c, d]);
         }
+        let next = if next.is_now { Some(now) } else { next.at };
         self.script
-            .call(c"hostFrameEnd", &[Arg::Number(more as u8 as f64)]);
+            .call(c"hostFrameEnd", &[Arg::Number(next.unwrap_or(-1.0))]);
     }
 }
 

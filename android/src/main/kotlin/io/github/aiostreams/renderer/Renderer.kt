@@ -34,7 +34,7 @@ internal abstract class Renderer {
         isSeeThrough: Boolean,
     ): Long
 
-    external fun attach(handle: Long, surface: Surface)
+    external fun attach(handle: Long, surface: Surface, refreshRate: Float)
     external fun detach(handle: Long)
     external fun key(handle: Long, name: String, code: Int, isDown: Boolean, repeats: Int)
     external fun post(handle: Long, message: String)

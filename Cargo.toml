@@ -31,6 +31,7 @@ parley = { version = "0.14", default-features = false, features = ["std"] }
 peniko = "0.6"
 rusqlite = { version = "0.37", features = ["bundled"] }
 skrifa = "0.50"
+stylo = "0.26"
 swash = "0.2"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }

@@ -82,7 +82,7 @@ struct Shelf {
 
 /// Glyphs and paths rasterised once into a texture of one channel.
 pub struct Atlas {
-    pub pixels: Vec<u8>,
+    pixels: Vec<u8>,
     glyphs: HashMap<GlyphKey, Option<Drawn>>,
     paths: HashMap<u64, Option<Entry>>,
     /// By where the sharp one is and how much they are blurred.
@@ -91,8 +91,8 @@ pub struct Atlas {
     scaler: ScaleContext,
     faces: HashMap<(u64, u32), Face>,
     shelf: Shelf,
-    /// The rows changed since the last upload.
-    pub dirty: Option<(usize, usize)>,
+    /// The rows changed since the last recording.
+    dirty: Option<(usize, usize)>,
     pub full: bool,
 }
 
@@ -128,6 +128,12 @@ impl Atlas {
         self.shelf = Shelf::default();
         self.dirty = Some((0, SIZE));
         self.full = false;
+    }
+
+    /// The rows that changed since it was last asked, and which the first of them is.
+    pub fn take_changes(&mut self) -> Option<(usize, Vec<u8>)> {
+        let (from, to) = self.dirty.take()?;
+        Some((from, self.pixels[from * SIZE..to * SIZE].to_vec()))
     }
 
     fn place(&mut self, placement: zeno::Placement, data: &[u8]) -> Option<Entry> {
