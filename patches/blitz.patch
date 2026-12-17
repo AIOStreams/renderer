@@ -1536,30 +1536,125 @@ index 80bc140..5396ad0 100644
  
      fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
 diff --git a/packages/blitz-dom/src/stylo/mod.rs b/packages/blitz-dom/src/stylo/mod.rs
-index 0557b59..841ad51 100644
+index 0557b59..6702288 100644
 --- a/packages/blitz-dom/src/stylo/mod.rs
 +++ b/packages/blitz-dom/src/stylo/mod.rs
-@@ -6,6 +6,7 @@ mod device;
+@@ -4,8 +4,10 @@
+ mod animations;
+ mod device;
  mod dom;
++mod nth_of;
  mod prefs;
  mod presentational_hints;
 +mod relative_selectors;
  #[cfg(feature = "svg")]
  mod svg_attrs;
  mod traversal;
+diff --git a/packages/blitz-dom/src/stylo/nth_of.rs b/packages/blitz-dom/src/stylo/nth_of.rs
+new file mode 100644
+index 0000000..821d2f5
+--- /dev/null
++++ b/packages/blitz-dom/src/stylo/nth_of.rs
+@@ -0,0 +1,85 @@
++//! Restyling the elements beside one that `:nth-child(.. of ..)` may count differently once it has changed.
++
++use blitz_traits::node_id::NodeId;
++use selectors::matching::ElementSelectorFlags;
++use style::dom::TElement;
++use style::invalidation::element::element_wrapper::{ElementSnapshot, ElementWrapper, Snapshots};
++use style::invalidation::element::restyle_hints::RestyleHint;
++use style::selector_parser::SnapshotMap;
++use style::stylist::{CascadeData, Stylist};
++
++use super::dom::BlitzNode;
++use crate::NodeTree;
++
++/// For the attributes and states which changed since the last style traversal. Returns the parents of the
++/// elements restyled.
++pub(super) fn restyle_for_nth_of(
++    stylist: &Stylist,
++    snapshots: &SnapshotMap,
++    nodes: &mut NodeTree,
++) -> Vec<NodeId> {
++    let cached = Snapshots::new(snapshots);
++    let mut parents: Vec<NodeId> = Vec::new();
++    for opaque in snapshots.keys() {
++        let Some(node) = nodes.get(nodes.id_from_opaque(*opaque)) else {
++            continue;
++        };
++        let Some(parent) = node.parent.and_then(|id| nodes.get(id)) else {
++            continue;
++        };
++        let flags = parent.selector_flags().get();
++        if !flags.contains(ElementSelectorFlags::HAS_SLOW_SELECTOR_NTH_OF)
++            || parents.contains(&parent.id)
++        {
++            continue;
++        }
++        let element = BlitzNode(node);
++        let wrapper = ElementWrapper::new(element, &cached);
++        let mut origins = stylist.iter_origins();
++        if origins.any(|(data, _)| is_counted_by(data, element, &wrapper)) {
++            parents.push(parent.id);
++        }
++    }
++    for &parent in &parents {
++        nodes[parent].set_restyle_hint(RestyleHint::RESTYLE_DESCENDANTS);
++        nodes[parent].set_dirty_descendants();
++    }
++    parents
++}
++
++/// Whether what an element is counted by has changed
++fn is_counted_by(
++    data: &CascadeData,
++    element: BlitzNode<'_>,
++    wrapper: &ElementWrapper<'_, '_, BlitzNode<'_>>,
++) -> bool {
++    if data.has_nth_of_state_dependency(wrapper.state_changes()) {
++        return true;
++    }
++    let Some(snapshot) = wrapper.snapshot() else {
++        return false;
++    };
++    let Some(before) = &snapshot.attrs else {
++        return false;
++    };
++    let (mut was, mut is) = (Vec::new(), Vec::new());
++    snapshot.each_class(|class| was.push(class.clone()));
++    element.each_class(|class| is.push(class.clone()));
++    let mut changed = was
++        .iter()
++        .filter(|class| !is.contains(class))
++        .chain(is.iter().filter(|class| !was.contains(class)));
++    if changed.any(|class| data.might_have_nth_of_class_dependency(class)) {
++        return true;
++    }
++    let ids = [snapshot.id_attr(), element.id()];
++    let mut either = ids.into_iter().flatten();
++    if ids[0] != ids[1] && either.any(|id| data.might_have_nth_of_id_dependency(id)) {
++        return true;
++    }
++    snapshot.changed_attrs.iter().any(|name| {
++        let was = before.iter().find(|(attr, _)| attr.local_name == *name);
++        let was = was.map(|(_, value)| &**value);
++        data.might_have_nth_of_attribute_dependency(name) && was != element.0.attr(name.0.clone())
++    })
++}
 diff --git a/packages/blitz-dom/src/stylo/prefs.rs b/packages/blitz-dom/src/stylo/prefs.rs
-index 0f56ac3..d012b34 100644
+index 0f56ac3..cec2c11 100644
 --- a/packages/blitz-dom/src/stylo/prefs.rs
 +++ b/packages/blitz-dom/src/stylo/prefs.rs
-@@ -14,6 +14,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -14,6 +14,8 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.tree-counting-functions.enabled", true);
          style_config::set_pref!("layout.css.progress-function.enabled", true);
          style_config::set_pref!("layout.css.font-variations.enabled", true);
 +        style_config::set_pref!("layout.css.has-selector.enabled", true);
++        style_config::set_pref!("layout.css.nth-child-of.enabled", true);
          style_config::set_pref!("layout.css.text-indent-keywords.enabled", true);
          style_config::set_pref!("layout.css.word-break.break-word.enabled", true);
          #[cfg(feature = "writing-mode")]
-@@ -30,6 +31,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -30,6 +32,7 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.corner-shape.enabled", true);
          style_config::set_pref!("layout.css.counters.enabled", true);
          style_config::set_pref!("layout.css.font-size-adjust.enabled", true);
@@ -1567,7 +1662,7 @@ index 0f56ac3..d012b34 100644
          style_config::set_pref!("layout.css.forced-color-adjust.enabled", true);
          style_config::set_pref!("layout.css.masking.enabled", true);
          style_config::set_pref!("layout.css.math-properties.enabled", true);
-@@ -38,6 +40,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -38,6 +41,7 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.scroll-behavior.enabled", true);
          style_config::set_pref!("layout.css.scrollbar-styling.enabled", true);
          style_config::set_pref!("layout.css.text-decoration-inset.enabled", true);
@@ -1787,10 +1882,18 @@ index 0000000..d713bc2
 +    element.mark_ancestors_dirty();
 +}
 diff --git a/packages/blitz-dom/src/stylo/traversal.rs b/packages/blitz-dom/src/stylo/traversal.rs
-index 25b00b9..3fa67f7 100644
+index 25b00b9..a8201b3 100644
 --- a/packages/blitz-dom/src/stylo/traversal.rs
 +++ b/packages/blitz-dom/src/stylo/traversal.rs
-@@ -38,6 +38,7 @@ impl crate::document::BaseDocument {
+@@ -26,6 +26,7 @@ use style::{
+ 
+ use super::animations::AnimationDriver;
+ use super::dom::BlitzNode;
++use super::nth_of::restyle_for_nth_of;
+ 
+ /// Serialises `Parallel` style traversals across documents. Stylo's per-worker
+ /// caches (`StyleSharingCache`, `StyleBloom`) live in native thread-locals that
+@@ -38,6 +39,7 @@ impl crate::document::BaseDocument {
      pub fn resolve_stylist(&mut self, now: f64) {
          style::thread_state::enter(ThreadState::LAYOUT);
  
@@ -1798,7 +1901,7 @@ index 25b00b9..3fa67f7 100644
          let guard = &self.guard;
          let guards = StylesheetGuards {
              author: &guard.read(),
-@@ -49,6 +50,12 @@ impl crate::document::BaseDocument {
+@@ -49,6 +51,18 @@ impl crate::document::BaseDocument {
          self.stylist
              .flush(&guards)
              .process_style(root, Some(&self.snapshots));
@@ -1808,10 +1911,16 @@ index 25b00b9..3fa67f7 100644
 +                self.invalidate_relative_selectors_for_change(node_id);
 +            }
 +        }
++
++        for parent in restyle_for_nth_of(&self.stylist, &self.snapshots, &mut self.nodes) {
++            for child_id in &self.nodes[parent].children {
++                self.invalidate_relative_selectors_for_change(*child_id);
++            }
++        }
  
          let mut animation_driver = AnimationDriver::new(now, self.frame_time);
          animation_driver.advance(&self.animations, &mut self.nodes);
-@@ -98,7 +105,7 @@ impl crate::document::BaseDocument {
+@@ -98,7 +112,7 @@ impl crate::document::BaseDocument {
              .extend(nodes_needing_style_image_flush);
  
          for opaque in self.snapshots.keys() {
