@@ -73,7 +73,7 @@ Everything becomes quads in a few draw calls, with rounded corners, borders, sha
 | `crates/script` | The interface to the JavaScript engine |
 | `crates/android`, `android/` | The Android library, in Rust and Kotlin |
 | `v8/` | V8's version, its build and `script.h` for it |
-| `patches/` | Changes to Blitz and AnyRender that aren't in them yet |
+| `patches/` | Changes to Blitz, AnyRender and Stylo that aren't in them yet |
 
 ## Building
 
@@ -82,7 +82,7 @@ It takes [Rust](https://rustup.rs) with the Android targets, Node 22 or later, t
 ```sh
 rustup target add aarch64-linux-android thumbv7neon-linux-androideabi x86_64-linux-android
 npm install --prefix dom
-node scripts/sources.mjs      # fetches Blitz and AnyRender and applies the patches
+node scripts/sources.mjs      # fetches Blitz, AnyRender and Stylo and applies the patches
 node scripts/android.mjs      # the native libraries, for all processors or those it is given
 cd android && ./gradlew assembleRelease
 ```

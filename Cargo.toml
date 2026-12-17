@@ -43,6 +43,17 @@ url = "2"
 
 [patch.crates-io]
 anyrender = { path = "sources/anyrender/crates/anyrender" }
+selectors = { path = "sources/stylo/selectors" }
+servo_arc = { path = "sources/stylo/servo_arc" }
+stylo = { path = "sources/stylo/style" }
+stylo_atoms = { path = "sources/stylo/stylo_atoms" }
+stylo_derive = { path = "sources/stylo/style_derive" }
+stylo_dom = { path = "sources/stylo/stylo_dom" }
+stylo_malloc_size_of = { path = "sources/stylo/malloc_size_of" }
+stylo_static_prefs = { path = "sources/stylo/stylo_static_prefs" }
+stylo_traits = { path = "sources/stylo/style_traits" }
+to_shmem = { path = "sources/stylo/to_shmem" }
+to_shmem_derive = { path = "sources/stylo/to_shmem_derive" }
 
 [profile.release]
 lto = "fat"

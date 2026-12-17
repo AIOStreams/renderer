@@ -1,0 +1,38 @@
+diff --git a/style/stylesheets/rule_parser.rs b/style/stylesheets/rule_parser.rs
+index a47bdee..fb06931 100644
+--- a/style/stylesheets/rule_parser.rs
++++ b/style/stylesheets/rule_parser.rs
+@@ -283,7 +283,7 @@ impl AtRuleType {
+             "counter-style" if cfg!(feature = "gecko") => Self::CounterStyle,
+             "media" => Self::Media,
+             "custom-media" if crate::pref!("layout.css.custom-media.enabled") => Self::CustomMedia,
+-            "container" if cfg!(feature = "gecko") => Self::Container,
++            "container" if crate::pref!("layout.css.style-queries.enabled", gecko = true) => Self::Container,
+             "supports" => Self::Supports,
+             "keyframes" => Self::Keyframes(None),
+             "-webkit-keyframes" => Self::Keyframes(Some(VendorPrefix::WebKit)),
+diff --git a/style/values/computed/length_percentage.rs b/style/values/computed/length_percentage.rs
+index 7af1010..ef2a85f 100644
+--- a/style/values/computed/length_percentage.rs
++++ b/style/values/computed/length_percentage.rs
+@@ -264,6 +264,20 @@ impl LengthPercentage {
+         }
+     }
+ 
++    /// Maps every `anchor()` and `anchor-size()` in it, or returns `None` if that fails for one.
++    #[cfg(feature = "servo")]
++    pub fn replace_anchors(
++        &self,
++        replace: impl FnMut(&CalcNode) -> Result<Option<CalcNode>, ()>,
++    ) -> Option<Self> {
++        let Unpacked::Calc(calc) = self.unpack() else {
++            return Some(self.clone());
++        };
++        let mut node = calc.node.clone();
++        node.map_node(replace).ok()?;
++        Some(Self::new_calc(node, calc.clamping_mode))
++    }
++
+     /// Private version of new_calc() that constructs a calc() variant without
+     /// checking.
+     fn new_calc_unchecked(calc: Box<CalcLengthPercentage>) -> Self {

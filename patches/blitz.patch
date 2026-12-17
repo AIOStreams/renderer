@@ -1,8 +1,15 @@
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..4989cd9 100644
+index 7cf4f49..369cc2e 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
-@@ -284,6 +284,10 @@ pub struct BaseDocument {
+@@ -1,5 +1,6 @@
+ use crate::NodeTree;
+ use crate::events::{DragMode, EventQueue, ImeComposition, WheelGesture, handle_dom_event};
++use crate::layout::anchors::Anchors;
+ use crate::layout::construct::ConstructionTask;
+ use crate::layout::damage::ALL_DAMAGE;
+ use crate::mutator::ViewportMut;
+@@ -284,6 +285,10 @@ pub struct BaseDocument {
      /// every node is treated as damaged on every `resolve`, so the same damage
      /// pipeline reconstructs and relays out the whole tree.
      pub(crate) incremental_layout: bool,
@@ -13,7 +20,7 @@ index 7cf4f49..4989cd9 100644
      /// The time the document was created, on the embedder's clock
      pub(crate) time_origin: Timestamp,
      /// The time of the current frame, set by [`resolve_frame`](Self::resolve_frame)
-@@ -385,6 +389,9 @@ pub struct BaseDocument {
+@@ -385,6 +390,9 @@ pub struct BaseDocument {
      // TODO: collapse animating state into a bitflags
      /// Whether there are active CSS animations/transitions (so we should re-render every frame)
      pub(crate) has_active_animations: bool,
@@ -23,7 +30,7 @@ index 7cf4f49..4989cd9 100644
      /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
      pub(crate) has_canvas: bool,
      /// Whether there are subdocuments that are animating (so we should re-render every frame)
-@@ -394,6 +401,10 @@ pub struct BaseDocument {
+@@ -394,6 +402,10 @@ pub struct BaseDocument {
      /// May contain multiple nodes for the same id: `get_element_by_id`
      /// returns the first in tree order.
      pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
@@ -34,7 +41,15 @@ index 7cf4f49..4989cd9 100644
      /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
      pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
      /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
-@@ -560,6 +571,7 @@ impl BaseDocument {
+@@ -432,6 +444,7 @@ pub struct BaseDocument {
+     /// dedicated storage on the node because their style changed (populated by
+     /// the style traversal and by pseudo-element box construction).
+     pub(crate) pending_style_image_nodes: Vec<NodeId>,
++    pub(crate) anchors: Anchors,
+ 
+     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
+     // keyed by request id
+@@ -560,6 +573,7 @@ impl BaseDocument {
              animations: DocumentAnimationSet::default(),
              snapshots,
              nodes_to_id,
@@ -42,7 +57,7 @@ index 7cf4f49..4989cd9 100644
              viewport_initialized: viewport.window_size != (0, 0),
              viewport,
              media_type,
-@@ -567,6 +579,8 @@ impl BaseDocument {
+@@ -567,6 +581,8 @@ impl BaseDocument {
              flags: DocumentFlags::empty(),
              style_threading: config.style_threading,
              incremental_layout: config.incremental.unwrap_or(true),
@@ -51,7 +66,7 @@ index 7cf4f49..4989cd9 100644
              time_origin: config.time_origin,
              frame_time: config.time_origin,
              subdocument_depth: config.subdocument_depth,
-@@ -591,6 +605,8 @@ impl BaseDocument {
+@@ -591,6 +607,8 @@ impl BaseDocument {
              active_node_id: None,
              mousedown_node_id: None,
              has_active_animations: false,
@@ -60,7 +75,15 @@ index 7cf4f49..4989cd9 100644
              subdoc_is_animating: false,
              has_canvas: false,
              sub_document_nodes: HashSet::new(),
-@@ -1493,7 +1509,46 @@ impl BaseDocument {
+@@ -606,6 +624,7 @@ impl BaseDocument {
+             image_cache: HashMap::new(),
+             pending_images: HashMap::new(),
+             pending_style_image_nodes: Vec::new(),
++            anchors: Anchors::default(),
+             pending_critical_resources: HashSet::new(),
+             controls_to_form: HashMap::new(),
+             net_provider,
+@@ -1493,7 +1512,46 @@ impl BaseDocument {
          // HTML raw text and XML CDATA must retain literal entity spellings.
          let css = self.nodes[target_id].text_content();
          let sheet = self.make_stylesheet(&css, Origin::Author);
@@ -108,7 +131,7 @@ index 7cf4f49..4989cd9 100644
      }
  
      pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-@@ -1849,6 +1904,7 @@ impl BaseDocument {
+@@ -1849,6 +1907,7 @@ impl BaseDocument {
          // makes Stylo's invalidation unwrap its (absent) primary style and panic.
          let has_been_styled = node.primary_styles().is_some();
          if !has_been_styled {
@@ -116,7 +139,7 @@ index 7cf4f49..4989cd9 100644
              return;
          }
  
-@@ -2836,6 +2892,7 @@ impl BaseDocument {
+@@ -2836,6 +2895,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -124,7 +147,7 @@ index 7cf4f49..4989cd9 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -3228,6 +3285,31 @@ impl BaseDocument {
+@@ -3228,6 +3288,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -156,7 +179,7 @@ index 7cf4f49..4989cd9 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3272,7 +3354,7 @@ impl BaseDocument {
+@@ -3272,7 +3357,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };
@@ -165,11 +188,460 @@ index 7cf4f49..4989cd9 100644
          })
      }
  
+diff --git a/packages/blitz-dom/src/layout/anchors.rs b/packages/blitz-dom/src/layout/anchors.rs
+new file mode 100644
+index 0000000..21b05fc
+--- /dev/null
++++ b/packages/blitz-dom/src/layout/anchors.rs
+@@ -0,0 +1,415 @@
++//! `anchor()` and `anchor-size()`: insets and sizes taken from where another box is.
++//!
++//! That is known only after a layout, so boxes are laid out with what their anchors gave last, and again if
++//! those have moved.
++
++use std::collections::HashSet;
++
++use blitz_traits::node_id::NodeId;
++use style::logical_geometry::PhysicalSide;
++use style::properties::ComputedValues;
++use style::properties::generated::longhands::position::computed_value::T as Position;
++use style::properties::generated::style_structs::Position as PositionStyles;
++use style::selector_parser::RestyleDamage;
++use style::values::DashedIdent;
++use style::values::computed::length_percentage::{CalcNode, ComputedLeaf};
++use style::values::computed::position::{AnchorSide, Inset};
++use style::values::computed::{Length, LengthPercentage, Size};
++use style::values::generics::NonNegative;
++use style::values::generics::length::AnchorSizeKeyword;
++use style::values::generics::position::AnchorSideKeyword;
++use style::values::specified::position::PositionAnchorKeyword;
++
++use crate::{BaseDocument, Node};
++
++const MOST_LAYOUTS: usize = 4;
++
++#[derive(Default)]
++pub(crate) struct Anchors {
++    pub(crate) restyled: Vec<NodeId>,
++    named: HashSet<NodeId>,
++    placed: HashSet<NodeId>,
++}
++
++impl Anchors {
++    pub(crate) fn concern(node: &Node, style: &ComputedValues) -> bool {
++        has_name(style)
++            || asks_for_anchors(style.get_position())
++            || node
++                .element_data()
++                .is_some_and(|element| element.placed_style.is_some())
++    }
++}
++
++fn has_name(style: &ComputedValues) -> bool {
++    !style.get_box().anchor_name.value.0.is_empty()
++}
++
++fn asks_for_anchors(styles: &PositionStyles) -> bool {
++    let insets = [&styles.top, &styles.right, &styles.bottom, &styles.left];
++    let sizes = [
++        &styles.width,
++        &styles.height,
++        &styles.min_width,
++        &styles.min_height,
++    ];
++    insets.iter().any(|inset| {
++        matches!(
++            inset,
++            Inset::AnchorFunction(_)
++                | Inset::AnchorSizeFunction(_)
++                | Inset::AnchorContainingCalcFunction(_)
++        )
++    }) || sizes.iter().any(|size| {
++        matches!(
++            size,
++            Size::AnchorSizeFunction(_) | Size::AnchorContainingCalcFunction(_)
++        )
++    })
++}
++
++impl BaseDocument {
++    pub(crate) fn resolve_layout_with_anchors(&mut self, mut is_due: bool) {
++        if self.note_restyled_anchors() || is_due {
++            is_due |= self.place_by_anchors();
++        }
++        for _ in 0..MOST_LAYOUTS {
++            if !is_due {
++                break;
++            }
++            self.resolve_layout();
++            is_due = self.place_by_anchors();
++        }
++    }
++
++    fn note_restyled_anchors(&mut self) -> bool {
++        let restyled = std::mem::take(&mut self.anchors.restyled);
++        for &id in &restyled {
++            self.anchors.named.remove(&id);
++            self.anchors.placed.remove(&id);
++            let Some(node) = self.nodes.get_mut(id) else {
++                continue;
++            };
++            let (is_named, is_placed) = node.primary_styles().map_or((false, false), |style| {
++                (has_name(&style), asks_for_anchors(style.get_position()))
++            });
++            if is_named {
++                self.anchors.named.insert(id);
++            }
++            if is_placed {
++                self.anchors.placed.insert(id);
++            } else if let Some(element) = node.element_data_mut() {
++                element.placed_style = None;
++            }
++        }
++        !restyled.is_empty()
++    }
++
++    fn place_by_anchors(&mut self) -> bool {
++        if self.anchors.placed.is_empty() {
++            return false;
++        }
++        let nodes = &self.nodes;
++        self.anchors.named.retain(|id| nodes.contains_key(*id));
++        self.anchors.placed.retain(|id| nodes.contains_key(*id));
++
++        let placed: Vec<_> = self
++            .anchors
++            .placed
++            .iter()
++            .map(|id| &self.nodes[*id])
++            .filter(|node| node.flags.is_in_document())
++            .filter_map(|node| Some((node.id, Placing::new(self, node).resolved_style()?)))
++            .collect();
++        let mut has_changed = false;
++        for (id, style) in placed {
++            let Some(element) = self.nodes[id].element_data_mut() else {
++                continue;
++            };
++            let before = element.placed_style.replace(Box::new(style));
++            let after = element.placed_style.as_ref();
++            if before.as_ref().map(|style| style.get_position())
++                == after.map(|style| style.get_position())
++            {
++                continue;
++            }
++            has_changed = true;
++            let mut current = Some(id);
++            while let Some(node) = current.and_then(|id| self.nodes.get_mut(id)) {
++                node.clear_layout_cache();
++                node.insert_damage(RestyleDamage::RECALCULATE_OVERFLOW);
++                current = node.layout_parent.get();
++            }
++        }
++        has_changed
++    }
++}
++
++struct Placing<'a> {
++    doc: &'a BaseDocument,
++    node: &'a Node,
++    container: Option<Container<'a>>,
++}
++
++struct Container<'a> {
++    node: &'a Node,
++    /// From its border box
++    padding_box: taffy::Rect<f32>,
++}
++
++impl<'a> Container<'a> {
++    fn of(doc: &'a BaseDocument, node: &Node) -> Option<Self> {
++        let node = doc.nodes.get(node.oof_containing_block.get()?)?;
++        let padding_box = if node.is_root_element() {
++            let window = doc.stylist.device().au_viewport_size();
++            taffy::Rect {
++                left: 0.0,
++                top: 0.0,
++                right: window.width.to_f32_px(),
++                bottom: window.height.to_f32_px(),
++            }
++        } else {
++            let layout = node.final_layout();
++            taffy::Rect {
++                left: layout.border.left,
++                top: layout.border.top,
++                right: layout.size.width - layout.border.right,
++                bottom: layout.size.height - layout.border.bottom,
++            }
++        };
++        Some(Self { node, padding_box })
++    }
++}
++
++impl<'a> Placing<'a> {
++    fn new(doc: &'a BaseDocument, node: &'a Node) -> Self {
++        let container = Container::of(doc, node);
++        Self {
++            doc,
++            node,
++            container,
++        }
++    }
++
++    fn resolved_style(&self) -> Option<ComputedValues> {
++        let mut style = ComputedValues::clone(&**self.node.primary_styles()?);
++        let styles = style.mutate_position();
++        styles.top = self.inset(&styles.top, PhysicalSide::Top);
++        styles.right = self.inset(&styles.right, PhysicalSide::Right);
++        styles.bottom = self.inset(&styles.bottom, PhysicalSide::Bottom);
++        styles.left = self.inset(&styles.left, PhysicalSide::Left);
++        styles.width = self.size(&styles.width, PhysicalSide::Left);
++        styles.min_width = self.size(&styles.min_width, PhysicalSide::Left);
++        styles.height = self.size(&styles.height, PhysicalSide::Top);
++        styles.min_height = self.size(&styles.min_height, PhysicalSide::Top);
++        Some(style)
++    }
++
++    fn inset(&self, value: &Inset, side: PhysicalSide) -> Inset {
++        let (length, fallback) = match value {
++            Inset::AnchorFunction(f) => (
++                self.distance_from_side(&f.target_element.value, &f.side, side),
++                &f.fallback,
++            ),
++            Inset::AnchorSizeFunction(f) => (
++                self.extent(&f.target_element.value, f.size, side),
++                &f.fallback,
++            ),
++            Inset::AnchorContainingCalcFunction(calc) => {
++                let replaced = calc.replace_anchors(|node| self.calc_node(node, side));
++                return replaced.map_or(Inset::Auto, Inset::LengthPercentage);
++            }
++            Inset::LengthPercentage(_) | Inset::Auto => return value.clone(),
++        };
++        match (length, fallback.as_ref()) {
++            (Some(length), _) => Inset::LengthPercentage(LengthPercentage::new_length(length)),
++            (None, Some(fallback)) => self.inset(fallback, side),
++            (None, None) => Inset::Auto,
++        }
++    }
++
++    fn size(&self, value: &Size, side: PhysicalSide) -> Size {
++        match value {
++            Size::AnchorSizeFunction(f) => {
++                let length = self.extent(&f.target_element.value, f.size, side);
++                match (length, f.fallback.as_ref()) {
++                    (Some(length), _) => {
++                        Size::LengthPercentage(NonNegative(LengthPercentage::new_length(length)))
++                    }
++                    (None, Some(fallback)) => self.size(fallback, side),
++                    (None, None) => Size::Auto,
++                }
++            }
++            Size::AnchorContainingCalcFunction(calc) => {
++                let replaced = calc.0.replace_anchors(|node| self.calc_node(node, side));
++                replaced.map_or(Size::Auto, |size| Size::LengthPercentage(NonNegative(size)))
++            }
++            _ => value.clone(),
++        }
++    }
++
++    fn calc_node(&self, node: &CalcNode, side: PhysicalSide) -> Result<Option<CalcNode>, ()> {
++        let (length, fallback) = match node {
++            CalcNode::Anchor(f) => (
++                self.distance_from_side(&f.target_element.value, &(&f.side).into(), side),
++                &f.fallback,
++            ),
++            CalcNode::AnchorSize(f) => (
++                self.extent(&f.target_element.value, f.size, side),
++                &f.fallback,
++            ),
++            _ => return Ok(None),
++        };
++        if let Some(length) = length {
++            return Ok(Some(CalcNode::Leaf(ComputedLeaf::Length(length))));
++        }
++        let mut fallback = fallback.as_ref().ok_or(())?.node.clone();
++        fallback.map_node(|node| self.calc_node(node, side))?;
++        Ok(Some(fallback))
++    }
++
++    fn distance_from_side(
++        &self,
++        name: &DashedIdent,
++        at: &AnchorSide,
++        side: PhysicalSide,
++    ) -> Option<Length> {
++        if !at.valid_for(side) {
++            return None;
++        }
++        let anchor = self.anchor(name)?;
++        let Container { node, padding_box } = self.container.as_ref()?;
++        let is_far_side = matches!(side, PhysicalSide::Right | PhysicalSide::Bottom);
++        let is_across = is_horizontal(side);
++        let is_reversed = is_across
++            && node
++                .primary_styles()
++                .is_some_and(|style| !style.writing_mode.is_bidi_ltr());
++        let along = match at {
++            AnchorSide::Percentage(share) if is_reversed => 1.0 - share.0,
++            AnchorSide::Percentage(share) => share.0,
++            AnchorSide::Keyword(keyword) => {
++                let is_at_end = match keyword {
++                    AnchorSideKeyword::Center => None,
++                    AnchorSideKeyword::Left | AnchorSideKeyword::Top => Some(false),
++                    AnchorSideKeyword::Right | AnchorSideKeyword::Bottom => Some(true),
++                    AnchorSideKeyword::Start | AnchorSideKeyword::SelfStart => Some(is_reversed),
++                    AnchorSideKeyword::End | AnchorSideKeyword::SelfEnd => Some(!is_reversed),
++                    AnchorSideKeyword::Inside => Some(is_far_side),
++                    AnchorSideKeyword::Outside => Some(!is_far_side),
++                };
++                is_at_end.map_or(0.5, |is_at_end| if is_at_end { 1.0 } else { 0.0 })
++            }
++        };
++        let (start, end) = if is_across {
++            (anchor.left, anchor.right)
++        } else {
++            (anchor.top, anchor.bottom)
++        };
++        let point = start + (end - start) * along;
++        Some(Length::new(match side {
++            PhysicalSide::Top => point - padding_box.top,
++            PhysicalSide::Left => point - padding_box.left,
++            PhysicalSide::Right => padding_box.right - point,
++            PhysicalSide::Bottom => padding_box.bottom - point,
++        }))
++    }
++
++    fn extent(
++        &self,
++        name: &DashedIdent,
++        size: AnchorSizeKeyword,
++        side: PhysicalSide,
++    ) -> Option<Length> {
++        let anchor = self.anchor(name)?;
++        let is_width = match size {
++            AnchorSizeKeyword::None => is_horizontal(side),
++            AnchorSizeKeyword::Width
++            | AnchorSizeKeyword::Inline
++            | AnchorSizeKeyword::SelfInline => true,
++            AnchorSizeKeyword::Height | AnchorSizeKeyword::Block | AnchorSizeKeyword::SelfBlock => {
++                false
++            }
++        };
++        Some(Length::new(if is_width {
++            anchor.right - anchor.left
++        } else {
++            anchor.bottom - anchor.top
++        }))
++    }
++
++    fn anchor(&self, name: &DashedIdent) -> Option<taffy::Rect<f32>> {
++        if self.node.position() != Position::Absolute && self.node.position() != Position::Fixed {
++            return None;
++        }
++        if name.is_empty() {
++            let styles = self.node.primary_styles()?;
++            return match &styles.get_position().position_anchor.value {
++                PositionAnchorKeyword::Ident(name) => self.anchor(name),
++                PositionAnchorKeyword::None => None,
++                // A pseudo-element is anchored to the element it belongs to.
++                PositionAnchorKeyword::Normal | PositionAnchorKeyword::Auto => {
++                    let owner = self.node.parent.filter(|_| self.node.is_anonymous());
++                    self.rect_in_container(owner?)
++                }
++            };
++        }
++        let mut named: Vec<_> = self
++            .doc
++            .anchors
++            .named
++            .iter()
++            .map(|id| &self.doc.nodes[*id])
++            .filter(|node| {
++                let style = node
++                    .primary_styles()
++                    .filter(|_| node.flags.is_in_document());
++                style.is_some_and(|style| style.get_box().anchor_name.value.0.contains(name))
++            })
++            .filter_map(|node| Some((node.id, self.rect_in_container(node.id)?)))
++            .collect();
++        // The last element wins among those that share a name.
++        named.sort_by(|(a, _), (b, _)| self.doc.compare_document_order(*a, *b));
++        named.pop().map(|(_, rect)| rect)
++    }
++
++    fn rect_in_container(&self, id: NodeId) -> Option<taffy::Rect<f32>> {
++        let container = self.container.as_ref()?.node;
++        let node = self.doc.nodes.get(id)?;
++        let mut at = taffy::Point::ZERO;
++        let mut current = node;
++        loop {
++            let style = current.primary_styles()?;
++            if current.id == self.node.id || style.get_box().display.is_none() {
++                return None;
++            }
++            let place = current.placement();
++            at.x += place.x;
++            at.y += place.y;
++            current = self.doc.nodes.get(current.containing_block()?)?;
++            if current.id == container.id {
++                break;
++            }
++            at.x -= current.scroll_offset().x as f32;
++            at.y -= current.scroll_offset().y as f32;
++        }
++        if container.is_root_element()
++            && self.node.is_viewport_anchored()
++            && !node.is_viewport_anchored()
++        {
++            at.x -= self.doc.viewport_scroll().x as f32;
++            at.y -= self.doc.viewport_scroll().y as f32;
++        }
++        let size = node.final_layout().size;
++        Some(taffy::Rect {
++            left: at.x,
++            top: at.y,
++            right: at.x + size.width,
++            bottom: at.y + size.height,
++        })
++    }
++}
++
++fn is_horizontal(side: PhysicalSide) -> bool {
++    matches!(side, PhysicalSide::Left | PhysicalSide::Right)
++}
 diff --git a/packages/blitz-dom/src/layout/construct.rs b/packages/blitz-dom/src/layout/construct.rs
-index 9f9225a..b170b4e 100644
+index 9f9225a..de2a85e 100644
 --- a/packages/blitz-dom/src/layout/construct.rs
 +++ b/packages/blitz-dom/src/layout/construct.rs
-@@ -930,12 +930,18 @@ fn create_text_editor(
+@@ -29,6 +29,7 @@ use crate::{
+     traversal::iter_children_and_pseudos,
+ };
+ 
++use super::anchors::Anchors;
+ use super::{
+     damage::ALL_DAMAGE, list::collect_list_item_children, replaced::is_inline_box_element,
+     table::build_table_context,
+@@ -746,6 +747,9 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
+             }
+ 
+             doc.nodes[new_node_id].record_out_of_flow(pe_style);
++            if Anchors::concern(&doc.nodes[new_node_id], pe_style) {
++                doc.anchors.restyled.push(new_node_id);
++            }
+             let mut element_data = StyloElementData::default();
+             element_data.styles.primary = Some(pe_style.clone());
+             element_data.set_restyled();
+@@ -801,6 +805,9 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
+             }
+ 
+             doc.nodes[pe_node_id].record_out_of_flow(&pe_style);
++            if Anchors::concern(&doc.nodes[pe_node_id], &pe_style) {
++                doc.anchors.restyled.push(pe_node_id);
++            }
+             let mut node_styles = doc.nodes[pe_node_id]
+                 .try_stylo_element_data_mut()
+                 .and_then(|s| s.get_mut());
+@@ -930,12 +937,18 @@ fn create_text_editor(
      } else {
          node.attr(local_name!("value")).unwrap_or("").to_string()
      };
@@ -433,10 +905,18 @@ index e083856..6bf1b94 100644
  
                          // Re-measure the box to get its border-box size (this hits the layout
 diff --git a/packages/blitz-dom/src/layout/mod.rs b/packages/blitz-dom/src/layout/mod.rs
-index 6259a73..371d7b8 100644
+index 6259a73..119986a 100644
 --- a/packages/blitz-dom/src/layout/mod.rs
 +++ b/packages/blitz-dom/src/layout/mod.rs
-@@ -224,6 +224,11 @@ impl LayoutPassState<'_> {
+@@ -28,6 +28,7 @@ use taffy::{
+     compute_grid_layout, compute_leaf_layout, compute_oof_layout, prelude::*,
+ };
+ 
++pub(crate) mod anchors;
+ pub(crate) mod construct;
+ pub(crate) mod damage;
+ pub(crate) mod inline;
+@@ -224,6 +225,11 @@ impl LayoutPassState<'_> {
          inputs: taffy::tree::LayoutInput,
          block_ctx: Option<&mut BlockContext<'_>>,
      ) -> taffy::tree::LayoutOutput {
@@ -930,10 +1410,30 @@ index 2c36681..582d4c8 100644
              .with_guessed_format()
              .expect("IO errors impossible with Cursor")
 diff --git a/packages/blitz-dom/src/node/element.rs b/packages/blitz-dom/src/node/element.rs
-index 8ca9339..a876643 100644
+index 8ca9339..cda0473 100644
 --- a/packages/blitz-dom/src/node/element.rs
 +++ b/packages/blitz-dom/src/node/element.rs
-@@ -145,6 +145,8 @@ pub struct ElementData {
+@@ -11,7 +11,9 @@ use std::sync::{Arc, OnceLock};
+ use crate::stylo::PresentationalHints;
+ use crate::stylo::author_parser_context;
+ use style::Atom;
+-use style::properties::{Importance, PropertyDeclaration, PropertyId, SourcePropertyDeclaration};
++use style::properties::{
++    ComputedValues, Importance, PropertyDeclaration, PropertyId, SourcePropertyDeclaration,
++};
+ use style::stylesheets::{DocumentStyleSheet, UrlExtraData};
+ use style::values::computed::Display as StyloDisplay;
+ use style::{
+@@ -133,6 +135,8 @@ pub struct ElementData {
+     pub display_constructed_as: StyloDisplay,
+     /// Layout output state (`None` until layout first writes to this node).
+     pub layout_data: Option<Box<LayoutData>>,
++    /// What it is laid out with instead of its own style, if that has anchors.
++    pub(crate) placed_style: Option<Box<ComputedValues>>,
+     pub transform: Option<Box<Affine>>,
+ }
+ 
+@@ -145,6 +149,8 @@ pub struct ElementData {
  pub struct LayoutData {
      pub cache: Cache,
      pub unrounded_layout: Layout,
@@ -942,7 +1442,7 @@ index 8ca9339..a876643 100644
      pub final_layout: Layout,
      pub scroll_offset: crate::Point<f64>,
      pub scrollable_overflow: KurboRect,
-@@ -159,6 +161,7 @@ impl LayoutData {
+@@ -159,6 +165,7 @@ impl LayoutData {
          Self {
              cache: Cache::new(),
              unrounded_layout: Layout::new(),
@@ -950,6 +1450,22 @@ index 8ca9339..a876643 100644
              final_layout: Layout::new(),
              scroll_offset: crate::Point::ZERO,
              scrollable_overflow: KurboRect::ZERO,
+@@ -346,6 +353,7 @@ impl Clone for ElementData {
+             detailed_layout_info: taffy::DetailedLayoutInfo::None,
+             display_constructed_as: StyloDisplay::Block,
+             layout_data: None,
++            placed_style: None,
+             transform: None,
+         }
+     }
+@@ -461,6 +469,7 @@ impl ElementData {
+             detailed_layout_info: taffy::DetailedLayoutInfo::None,
+             display_constructed_as: StyloDisplay::Block,
+             layout_data: None,
++            placed_style: None,
+             transform: None,
+         };
+         data.flush_is_focussable();
 diff --git a/packages/blitz-dom/src/node/mod.rs b/packages/blitz-dom/src/node/mod.rs
 index e97afd6..c02e756 100644
 --- a/packages/blitz-dom/src/node/mod.rs
@@ -970,7 +1486,7 @@ index e97afd6..c02e756 100644
 -pub use text::{GeneratedTextInputEvent, TextInputData};
 +pub use text::{GeneratedTextInputEvent, TextInputData, line_limit};
 diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
-index 9d6799a..90fde64 100644
+index 9d6799a..4648eda 100644
 --- a/packages/blitz-dom/src/node/node.rs
 +++ b/packages/blitz-dom/src/node/node.rs
 @@ -24,6 +24,7 @@ use style::dom::OpaqueNode;
@@ -1063,7 +1579,18 @@ index 9d6799a..90fde64 100644
  
          let slot = self.transform_mut();
          match (slot.as_deref_mut(), transform) {
-@@ -1412,7 +1429,7 @@ impl Node {
+@@ -1240,6 +1257,10 @@ impl Node {
+             .try_stylo_element_data()
+             .and_then(|stylo| stylo.computed_styles())
+             .expect("layout_style() called on a node without computed styles");
++        let placed = self
++            .element_data()
++            .and_then(|el| el.placed_style.as_deref());
++        let styles = styles.replaced_by(placed);
+ 
+         let mut flags = stylo_taffy::StyleFlags::empty();
+         if let Some(el) = self.data.downcast_element() {
+@@ -1412,7 +1433,7 @@ impl Node {
          let position = style.clone_position();
          let has_z_index = !style.clone_z_index().is_auto();
  
@@ -1072,7 +1599,7 @@ index 9d6799a..90fde64 100644
              return true;
          }
  
-@@ -1826,6 +1843,104 @@ impl Node {
+@@ -1826,6 +1847,104 @@ impl Node {
              .or_else(|| self.layout_parent.get())
      }
  
@@ -1177,7 +1704,7 @@ index 9d6799a..90fde64 100644
      /// Computes the Document-relative coordinates of the `Node`
      pub fn absolute_position(&self, x: f32, y: f32) -> crate::util::Point<f32> {
          let x = x + self.final_layout().location.x - self.scroll_offset().x as f32;
-@@ -1937,7 +2052,8 @@ impl Node {
+@@ -1937,7 +2056,8 @@ impl Node {
              for item in line.items() {
                  match item {
                      PositionedLayoutItem::GlyphRun(glyph_run) => {
@@ -1187,7 +1714,7 @@ index 9d6799a..90fde64 100644
                              continue;
                          }
                          let x0 = glyph_run.offset();
-@@ -1952,6 +2068,9 @@ impl Node {
+@@ -1952,6 +2072,9 @@ impl Node {
                          union(&mut line_rect, x0, y0, x1, y1);
                      }
                      PositionedLayoutItem::InlineBox(inline_box) => {
@@ -1197,7 +1724,7 @@ index 9d6799a..90fde64 100644
                          if !is_in_target(NodeId::from_u64(inline_box.id)) {
                              continue;
                          }
-@@ -2139,6 +2258,17 @@ impl Node {
+@@ -2139,6 +2262,17 @@ impl Node {
  
      /// Whether the node is a scroll container: its `overflow` is not `visible` or `clip` on
      /// at least one axis.
@@ -1215,6 +1742,58 @@ index 9d6799a..90fde64 100644
      pub fn is_scroll_container(&self) -> bool {
          self.primary_styles().is_some_and(|styles| {
              let box_style = styles.get_box();
+diff --git a/packages/blitz-dom/src/node/stylo_data.rs b/packages/blitz-dom/src/node/stylo_data.rs
+index 7323ebf..d150f80 100644
+--- a/packages/blitz-dom/src/node/stylo_data.rs
++++ b/packages/blitz-dom/src/node/stylo_data.rs
+@@ -2,6 +2,7 @@ use std::fmt;
+ use std::ops::Deref;
+ use std::{cell::UnsafeCell, ops::DerefMut};
+ use style::data::{ElementDataMut, ElementDataRef, ElementDataWrapper};
++use style::properties::ComputedValues;
+ use style::servo_arc::Arc;
+ 
+ use crate::layout::damage::ALL_DAMAGE;
+@@ -83,7 +84,10 @@ impl StyloData {
+ 
+     /// Borrow the primary computed style directly (rather than the `Arc` containing it).
+     pub fn computed_styles(&self) -> Option<ComputedStyleRef<'_>> {
+-        self.primary_styles().map(ComputedStyleRef)
++        self.primary_styles().map(|own| ComputedStyleRef {
++            own,
++            replacement: None,
++        })
+     }
+ 
+     /// Get a mutable reference to the data
+@@ -131,12 +135,24 @@ impl Deref for StyleDataRef<'_> {
+ /// Borrow of a node's stylo element data that `Deref`s directly to the primary
+ /// [`ComputedValues`](style::properties::ComputedValues), suitable for wrapping
+ /// in [`stylo_taffy::TaffyStyloStyle`].
+-pub struct ComputedStyleRef<'a>(StyleDataRef<'a>);
++pub struct ComputedStyleRef<'a> {
++    own: StyleDataRef<'a>,
++    replacement: Option<&'a ComputedValues>,
++}
++
++impl<'a> ComputedStyleRef<'a> {
++    pub(crate) fn replaced_by(self, replacement: Option<&'a ComputedValues>) -> Self {
++        Self {
++            replacement,
++            ..self
++        }
++    }
++}
+ 
+ impl Deref for ComputedStyleRef<'_> {
+-    type Target = style::properties::ComputedValues;
++    type Target = ComputedValues;
+ 
+     fn deref(&self) -> &Self::Target {
+-        self.0.0.styles.get_primary().unwrap()
++        self.replacement.unwrap_or_else(|| &self.own)
+     }
+ }
 diff --git a/packages/blitz-dom/src/node/text.rs b/packages/blitz-dom/src/node/text.rs
 index 4baa73b..55320a3 100644
 --- a/packages/blitz-dom/src/node/text.rs
@@ -1308,7 +1887,7 @@ index fb10e02..40e4355 100644
  }
  
 diff --git a/packages/blitz-dom/src/resolve.rs b/packages/blitz-dom/src/resolve.rs
-index 594745a..ddf9b73 100644
+index 594745a..6d875e5 100644
 --- a/packages/blitz-dom/src/resolve.rs
 +++ b/packages/blitz-dom/src/resolve.rs
 @@ -115,11 +115,24 @@ impl BaseDocument {
@@ -1338,18 +1917,16 @@ index 594745a..ddf9b73 100644
          #[cfg(debug_assertions)]
          self.assert_layout_parents_consistent();
          timer.record_time("construct");
-@@ -132,7 +145,9 @@ impl BaseDocument {
+@@ -132,7 +145,7 @@ impl BaseDocument {
          timer.record_time("pconstruct");
  
          // Next we resolve layout with the data resolved by stlist
 -        self.resolve_layout();
-+        if resized {
-+            self.resolve_layout();
-+        }
++        self.resolve_layout_with_anchors(resized);
          self.clamp_viewport_scroll();
          self.clamp_scroll_animation();
          self.queue_scrollend_events();
-@@ -292,6 +307,15 @@ impl BaseDocument {
+@@ -292,6 +305,15 @@ impl BaseDocument {
                  return;
              }
  
@@ -1654,19 +2231,21 @@ index 0000000..821d2f5
 +    })
 +}
 diff --git a/packages/blitz-dom/src/stylo/prefs.rs b/packages/blitz-dom/src/stylo/prefs.rs
-index 0f56ac3..cec2c11 100644
+index 0f56ac3..bafa253 100644
 --- a/packages/blitz-dom/src/stylo/prefs.rs
 +++ b/packages/blitz-dom/src/stylo/prefs.rs
-@@ -14,6 +14,8 @@ pub(crate) fn init_stylo_prefs() {
+@@ -14,6 +14,10 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.tree-counting-functions.enabled", true);
          style_config::set_pref!("layout.css.progress-function.enabled", true);
          style_config::set_pref!("layout.css.font-variations.enabled", true);
 +        style_config::set_pref!("layout.css.has-selector.enabled", true);
 +        style_config::set_pref!("layout.css.nth-child-of.enabled", true);
++        style_config::set_pref!("layout.css.style-queries.enabled", true);
++        style_config::set_pref!("layout.css.anchor-positioning.enabled", true);
          style_config::set_pref!("layout.css.text-indent-keywords.enabled", true);
          style_config::set_pref!("layout.css.word-break.break-word.enabled", true);
          #[cfg(feature = "writing-mode")]
-@@ -30,6 +32,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -30,6 +34,7 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.corner-shape.enabled", true);
          style_config::set_pref!("layout.css.counters.enabled", true);
          style_config::set_pref!("layout.css.font-size-adjust.enabled", true);
@@ -1674,7 +2253,7 @@ index 0f56ac3..cec2c11 100644
          style_config::set_pref!("layout.css.forced-color-adjust.enabled", true);
          style_config::set_pref!("layout.css.masking.enabled", true);
          style_config::set_pref!("layout.css.math-properties.enabled", true);
-@@ -38,6 +41,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -38,6 +43,7 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.scroll-behavior.enabled", true);
          style_config::set_pref!("layout.css.scrollbar-styling.enabled", true);
          style_config::set_pref!("layout.css.text-decoration-inset.enabled", true);
@@ -1894,10 +2473,18 @@ index 0000000..d713bc2
 +    element.mark_ancestors_dirty();
 +}
 diff --git a/packages/blitz-dom/src/stylo/traversal.rs b/packages/blitz-dom/src/stylo/traversal.rs
-index 25b00b9..a8201b3 100644
+index 25b00b9..ad80364 100644
 --- a/packages/blitz-dom/src/stylo/traversal.rs
 +++ b/packages/blitz-dom/src/stylo/traversal.rs
-@@ -26,6 +26,7 @@ use style::{
+@@ -4,6 +4,7 @@ use blitz_traits::node_id::NodeId;
+ use std::sync::Mutex;
+ 
+ use crate::StyleThreading;
++use crate::layout::anchors::Anchors;
+ use crate::node::Node;
+ use style::global_style_data::STYLE_THREAD_POOL;
+ use style::properties::ComputedValues;
+@@ -26,6 +27,7 @@ use style::{
  
  use super::animations::AnimationDriver;
  use super::dom::BlitzNode;
@@ -1905,7 +2492,7 @@ index 25b00b9..a8201b3 100644
  
  /// Serialises `Parallel` style traversals across documents. Stylo's per-worker
  /// caches (`StyleSharingCache`, `StyleBloom`) live in native thread-locals that
-@@ -38,6 +39,7 @@ impl crate::document::BaseDocument {
+@@ -38,6 +40,7 @@ impl crate::document::BaseDocument {
      pub fn resolve_stylist(&mut self, now: f64) {
          style::thread_state::enter(ThreadState::LAYOUT);
  
@@ -1913,7 +2500,7 @@ index 25b00b9..a8201b3 100644
          let guard = &self.guard;
          let guards = StylesheetGuards {
              author: &guard.read(),
-@@ -49,6 +51,18 @@ impl crate::document::BaseDocument {
+@@ -49,6 +52,18 @@ impl crate::document::BaseDocument {
          self.stylist
              .flush(&guards)
              .process_style(root, Some(&self.snapshots));
@@ -1932,7 +2519,16 @@ index 25b00b9..a8201b3 100644
  
          let mut animation_driver = AnimationDriver::new(now, self.frame_time);
          animation_driver.advance(&self.animations, &mut self.nodes);
-@@ -98,7 +112,7 @@ impl crate::document::BaseDocument {
+@@ -90,6 +105,8 @@ impl crate::document::BaseDocument {
+             // A subtree that becomes `display: none` skips the out-of-flow pass.
+             // Clear its hoisted lists so rounding won't visit boxes from the
+             // last visible layout that have lost their styles or been removed.
++            let restyled_anchors = traverser.restyled_anchors.get_mut().unwrap();
++            self.anchors.restyled.append(restyled_anchors);
+             for node_id in traverser.newly_hidden_nodes.into_inner().unwrap() {
+                 self.clear_subtree_hoisted_children(node_id);
+             }
+@@ -98,7 +115,7 @@ impl crate::document::BaseDocument {
              .extend(nodes_needing_style_image_flush);
  
          for opaque in self.snapshots.keys() {
@@ -1941,6 +2537,82 @@ index 25b00b9..a8201b3 100644
              if let Some(node) = self.nodes.get_mut(id) {
                  node.set_has_snapshot(false);
              }
+@@ -194,6 +211,7 @@ pub struct RecalcStyle<'a> {
+     /// because their style changed during this traversal.
+     nodes_needing_style_image_flush: Mutex<Vec<NodeId>>,
+     newly_hidden_nodes: Mutex<Vec<NodeId>>,
++    restyled_anchors: Mutex<Vec<NodeId>>,
+ }
+ 
+ impl<'a> RecalcStyle<'a> {
+@@ -202,6 +220,14 @@ impl<'a> RecalcStyle<'a> {
+             context,
+             nodes_needing_style_image_flush: Mutex::new(Vec::new()),
+             newly_hidden_nodes: Mutex::new(Vec::new()),
++            restyled_anchors: Mutex::new(Vec::new()),
++        }
++    }
++
++    fn note_style(&self, node: &Node, style: &ComputedValues) {
++        node.record_out_of_flow(style);
++        if Anchors::concern(node, style) {
++            self.restyled_anchors.lock().unwrap().push(node.id);
+         }
+     }
+ }
+@@ -224,14 +250,9 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
+             if was_displayed && data.styles.is_display_none() {
+                 self.newly_hidden_nodes.lock().unwrap().push(el.id);
+             }
+-            sync_pseudo_element_styles(
+-                el.0,
+-                &data,
+-                &self.nodes_needing_style_image_flush,
+-                &self.newly_hidden_nodes,
+-            );
++            sync_pseudo_element_styles(el.0, &data, self);
+             if let Some(style) = data.styles.get_primary() {
+-                el.record_out_of_flow(style);
++                self.note_style(el.0, style);
+             }
+ 
+             if !data.damage.is_empty() {
+@@ -300,8 +321,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
+ fn sync_pseudo_element_styles(
+     el: &Node,
+     data: &style::data::ElementData,
+-    nodes_needing_style_image_flush: &Mutex<Vec<NodeId>>,
+-    newly_hidden_nodes: &Mutex<Vec<NodeId>>,
++    traversal: &RecalcStyle<'_>,
+ ) {
+     let before_node_id = el.before();
+     let after_node_id = el.after();
+@@ -340,20 +360,19 @@ fn sync_pseudo_element_styles(
+         if !old_style.get_box().get_display().is_none()
+             && pe_style.get_box().get_display().is_none()
+         {
+-            newly_hidden_nodes.lock().unwrap().push(pe_node_id);
++            let mut hidden = traversal.newly_hidden_nodes.lock().unwrap();
++            hidden.push(pe_node_id);
+         }
+         if !diff.damage.is_empty() {
+             pe_data.damage.insert(diff.damage);
+             pe_node.mark_damaged();
+ 
+             if needs_style_image_flush(pe_node, &pe_style) {
+-                nodes_needing_style_image_flush
+-                    .lock()
+-                    .unwrap()
+-                    .push(pe_node_id);
++                let mut pending = traversal.nodes_needing_style_image_flush.lock().unwrap();
++                pending.push(pe_node_id);
+             }
+         }
+-        pe_node.record_out_of_flow(&pe_style);
++        traversal.note_style(pe_node, &pe_style);
+         pe_data.styles.primary = Some(pe_style);
+         pe_data.set_restyled();
+     }
 diff --git a/packages/blitz-dom/src/text/parley/inline.rs b/packages/blitz-dom/src/text/parley/inline.rs
 index 8ad5d42..9066cc6 100644
 --- a/packages/blitz-dom/src/text/parley/inline.rs
@@ -3677,3 +4349,73 @@ index 360cebf..a22c8b5 100644
          let (base, start) = (self.text.len(), range.start);
          let layout = |at: usize| base + at - start;
          // Changes before `range` were in collapsed white space.
+diff --git a/packages/stylo_taffy/src/convert.rs b/packages/stylo_taffy/src/convert.rs
+index 0d23ec9..3e9221f 100644
+--- a/packages/stylo_taffy/src/convert.rs
++++ b/packages/stylo_taffy/src/convert.rs
+@@ -123,9 +123,10 @@ pub fn dimension(val: &stylo::Size) -> taffy::Dimension {
+         stylo::Size::Stretch => taffy::Dimension::stretch(),
+         stylo::Size::WebkitFillAvailable => taffy::Dimension::stretch(),
+ 
+-        // Anchor positioning will be flagged off for time being
+-        stylo::Size::AnchorSizeFunction(_) => unreachable!(),
+-        stylo::Size::AnchorContainingCalcFunction(_) => unreachable!(),
++        // Only out-of-flow boxes have anchors, and those come with lengths in their place.
++        stylo::Size::AnchorSizeFunction(_) | stylo::Size::AnchorContainingCalcFunction(_) => {
++            taffy::Dimension::AUTO
++        }
+     }
+ }
+ 
+@@ -143,9 +144,9 @@ pub fn min_size(val: &stylo::Size) -> taffy::LengthPercentageAuto {
+         stylo::Size::Stretch => taffy::LengthPercentageAuto::AUTO,
+         stylo::Size::WebkitFillAvailable => taffy::LengthPercentageAuto::AUTO,
+ 
+-        // Anchor positioning will be flagged off for time being
+-        stylo::Size::AnchorSizeFunction(_) => unreachable!(),
+-        stylo::Size::AnchorContainingCalcFunction(_) => unreachable!(),
++        stylo::Size::AnchorSizeFunction(_) | stylo::Size::AnchorContainingCalcFunction(_) => {
++            taffy::LengthPercentageAuto::AUTO
++        }
+     }
+ }
+ 
+@@ -163,9 +164,9 @@ pub fn max_size(val: &stylo::MaxSize) -> taffy::LengthPercentageAuto {
+         stylo::MaxSize::Stretch => taffy::LengthPercentageAuto::AUTO,
+         stylo::MaxSize::WebkitFillAvailable => taffy::LengthPercentageAuto::AUTO,
+ 
+-        // Anchor positioning will be flagged off for time being
+-        stylo::MaxSize::AnchorSizeFunction(_) => unreachable!(),
+-        stylo::MaxSize::AnchorContainingCalcFunction(_) => unreachable!(),
++        stylo::MaxSize::AnchorSizeFunction(_) | stylo::MaxSize::AnchorContainingCalcFunction(_) => {
++            taffy::LengthPercentageAuto::AUTO
++        }
+     }
+ }
+ 
+@@ -175,9 +176,8 @@ pub fn margin(val: &stylo::MarginVal) -> taffy::LengthPercentageAuto {
+         stylo::MarginVal::Auto => taffy::LengthPercentageAuto::AUTO,
+         stylo::MarginVal::LengthPercentage(val) => length_percentage(val).into(),
+ 
+-        // Anchor positioning will be flagged off for time being
+-        stylo::MarginVal::AnchorSizeFunction(_) => unreachable!(),
+-        stylo::MarginVal::AnchorContainingCalcFunction(_) => unreachable!(),
++        stylo::MarginVal::AnchorSizeFunction(_)
++        | stylo::MarginVal::AnchorContainingCalcFunction(_) => taffy::style_helpers::zero(),
+     }
+ }
+ 
+@@ -198,10 +198,9 @@ pub fn inset(val: &stylo::InsetVal) -> taffy::LengthPercentageAuto {
+         stylo::InsetVal::Auto => taffy::LengthPercentageAuto::AUTO,
+         stylo::InsetVal::LengthPercentage(val) => length_percentage(val).into(),
+ 
+-        // Anchor positioning will be flagged off for time being
+-        stylo::InsetVal::AnchorSizeFunction(_) => unreachable!(),
+-        stylo::InsetVal::AnchorFunction(_) => unreachable!(),
+-        stylo::InsetVal::AnchorContainingCalcFunction(_) => unreachable!(),
++        stylo::InsetVal::AnchorSizeFunction(_)
++        | stylo::InsetVal::AnchorFunction(_)
++        | stylo::InsetVal::AnchorContainingCalcFunction(_) => taffy::LengthPercentageAuto::AUTO,
+     }
+ }
+ 

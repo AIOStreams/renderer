@@ -7,6 +7,7 @@ const root = join(import.meta.dirname, '..');
 const SOURCES = {
   blitz: ['https://github.com/DioxusLabs/blitz', '65464e988936bcda2441eec9c28d488c793279eb'],
   anyrender: ['https://github.com/DioxusLabs/anyrender', '3e5f61e016caf7126a4a20141fa3410727d5f685'],
+  stylo: ['https://github.com/servo/stylo', 'f8f9c17694db43ca9fa87c167ff2b0e482ddc846'],
 };
 
 for (const [name, [url, commit]] of Object.entries(SOURCES)) {
