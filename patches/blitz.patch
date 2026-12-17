@@ -939,7 +939,7 @@ index 6259a73..119986a 100644
          {
              self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
 diff --git a/packages/blitz-dom/src/layout/paint_tree.rs b/packages/blitz-dom/src/layout/paint_tree.rs
-index c12f561..520aa3e 100644
+index c12f561..e7eaf8c 100644
 --- a/packages/blitz-dom/src/layout/paint_tree.rs
 +++ b/packages/blitz-dom/src/layout/paint_tree.rs
 @@ -32,36 +32,53 @@ use taffy::{Point, Rect};
@@ -1014,29 +1014,32 @@ index c12f561..520aa3e 100644
      }
      position
  }
-@@ -71,9 +88,9 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
+@@ -71,9 +88,11 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
  pub struct HoistedPaintChild {
      pub node_id: NodeId,
      pub z_index: i32,
 -    /// `(geometry generation, offset from the stacking-context root)`, see
 -    /// [`Self::position`]. Generation `0` is never current.
 -    position: Cell<(u64, Point<f32>)>,
++    /// The index of the context's paint child it paints right before, without a z-index.
++    before: usize,
 +    /// `(geometry generation, stacking-context root, offset from it)`, see
 +    /// [`Self::position`].
 +    position: Cell<Option<(u64, NodeId, Point<f32>)>>,
  }
  
  impl HoistedPaintChild {
-@@ -81,7 +98,7 @@ impl HoistedPaintChild {
+@@ -81,7 +100,8 @@ impl HoistedPaintChild {
          Self {
              node_id,
              z_index,
 -            position: Cell::new((0, Point::ZERO)),
++            before: 0,
 +            position: Cell::new(None),
          }
      }
  
-@@ -90,18 +107,20 @@ impl HoistedPaintChild {
+@@ -90,18 +110,20 @@ impl HoistedPaintChild {
      /// Computed at most once per geometry generation.
      pub fn position(&self, tree: &NodeTree, sc_root_id: NodeId) -> Point<f32> {
          let generation = tree.geometry_generation();
@@ -1061,16 +1064,25 @@ index c12f561..520aa3e 100644
      }
  }
  
-@@ -110,7 +129,7 @@ pub struct StackingContext {
+@@ -110,7 +132,8 @@ pub struct StackingContext {
      pub children: ThinVec<HoistedPaintChild>,
      /// The number of hoisted point children with negative z_index
      pub negative_z_count: u32,
 -    /// `(geometry generation, bounding box of the hoisted children)`, see
++    zero_z_count: u32,
 +    /// `(transform generation, bounding box of the hoisted children)`, see
      /// [`Self::hoisted_content_bbox`].
      hoisted_content_bbox: Cell<(u64, Rect<f32>)>,
  }
-@@ -131,14 +150,14 @@ impl StackingContext {
+@@ -121,6 +144,7 @@ impl StackingContext {
+         let mut sc = Self {
+             children,
+             negative_z_count: 0,
++            zero_z_count: 0,
+             hoisted_content_bbox: Cell::new((0, Rect::ZERO)),
+         };
+         sc.sort();
+@@ -131,14 +155,14 @@ impl StackingContext {
      /// `sc_root_id`, unscrolled) of the scrollable overflow of all hoisted
      /// children, including their transforms. `scale` is the device pixel
      /// ratio `scrollable_overflow` is stored in. Computed at most once per
@@ -1087,7 +1099,57 @@ index c12f561..520aa3e 100644
          let (stamp, cached) = self.hoisted_content_bbox.get();
          if stamp == generation {
              return cached;
-@@ -371,12 +390,17 @@ impl BaseDocument {
+@@ -178,7 +202,9 @@ impl StackingContext {
+ 
+     pub fn sort(&mut self) {
+         self.children.sort_by_key(|c| c.z_index);
+-        self.negative_z_count = self.children.iter().take_while(|c| c.z_index < 0).count() as u32;
++        self.negative_z_count = self.children.partition_point(|c| c.z_index < 0) as u32;
++        self.zero_z_count =
++            self.children.partition_point(|c| c.z_index <= 0) as u32 - self.negative_z_count;
+     }
+ 
+     pub fn neg_z_range(&self) -> Range<usize> {
+@@ -186,7 +212,17 @@ impl StackingContext {
+     }
+ 
+     pub fn pos_z_range(&self) -> Range<usize> {
+-        Range::from(self.negative_z_count as usize..self.children.len())
++        Range::from((self.negative_z_count + self.zero_z_count) as usize..self.children.len())
++    }
++
++    /// Those without a z-index that paint right before the context's paint child at `index`.
++    pub fn hoisted_before(
++        &self,
++        index: usize,
++    ) -> impl DoubleEndedIterator<Item = &HoistedPaintChild> {
++        self.children[self.neg_z_range().end..self.pos_z_range().start]
++            .iter()
++            .filter(move |c| c.before == index)
+     }
+ 
+     pub fn neg_z_hoisted_children(
+@@ -339,13 +375,14 @@ impl BaseDocument {
+                     // z-sorted list (CSS 2.1 Appendix E).
+                     let child = &self.nodes[child_id];
+                     let z_index = child.z_index();
+-                    let paint_order = node_to_paint_order(child, is_flex_or_grid);
++                    let paint_order = node_to_paint_order(child, is_flex_or_grid, is_sc_root);
+                     if is_sc_root && z_index != 0 {
+                         entries.push(HoistedPaintChild::new(child_id, z_index))
+-                    } else if !is_layer_root && child.is_in_flow_positioned() {
+-                        // Positioned boxes paint above all in-flow content of
+-                        // the nearest positioned (or clipping) ancestor, not just
+-                        // of their parent: lift them out of this static box.
++                    } else if !is_layer_root && (is_sc_root || child.is_in_flow_positioned()) {
++                        // Positioned boxes and stacking contexts paint above all
++                        // in-flow content of the nearest positioned (or clipping)
++                        // ancestor, not just of their parent: lift them out of
++                        // this static box.
+                         entries.push(HoistedPaintChild::new(child_id, 0))
+                     } else {
+                         self.scratch.keyed_children.push((paint_order, child_id));
+@@ -371,12 +408,17 @@ impl BaseDocument {
                  while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
                      && anchor == index
                  {
@@ -1107,7 +1169,7 @@ index c12f561..520aa3e 100644
              }
  
              self.scratch.keyed_children[keyed_base..].sort_by_key(|&(paint_order, _)| paint_order);
-@@ -423,6 +447,19 @@ impl BaseDocument {
+@@ -423,6 +465,33 @@ impl BaseDocument {
          }
      }
  
@@ -1124,10 +1186,24 @@ index c12f561..520aa3e 100644
 +        None
 +    }
 +
++    /// The first paint child of `context` that comes after a positioned box at its paint level.
++    fn paint_place(&self, context: NodeId, id: NodeId) -> usize {
++        let paint_children = self.nodes[context].paint_children.borrow();
++        let paint_children = paint_children.as_deref().unwrap_or_default();
++        paint_children
++            .iter()
++            .position(|&other| {
++                let node = &self.nodes[other];
++                (node.position() != Position::Static || node.stacking_context.is_some())
++                    && self.compare_document_order(other, id).is_gt()
++            })
++            .unwrap_or(paint_children.len())
++    }
++
      /// Visit an out-of-flow box hoisted to its containing block past its
      /// layout parent and place it in the paint lists: z-indexed boxes go to
      /// the enclosing stacking context like any other z-indexed positioned
-@@ -430,19 +467,31 @@ impl BaseDocument {
+@@ -430,23 +499,38 @@ impl BaseDocument {
      /// positioned boxes (the caller's stable sort keeps tree order).
      fn attach_hoisted_past_parent(
          &mut self,
@@ -1150,9 +1226,11 @@ index c12f561..520aa3e 100644
 +        // Nothing paints outside the nearest stacking context, whatever contains the box. That context is
 +        // already built, as it comes before its ancestor here is done.
 +        if is_sc_root && let Some(context) = self.stacking_context_within(node_id, child_id) {
++            let mut hoisted = HoistedPaintChild::new(child_id, z_index);
++            hoisted.before = self.paint_place(context, child_id);
 +            let sc = self.nodes[context].stacking_context.as_mut().unwrap();
 +            sc.children.retain(|c| c.node_id != child_id);
-+            sc.children.push(HoistedPaintChild::new(child_id, z_index));
++            sc.children.push(hoisted);
 +            sc.sort();
 +            sc.hoisted_content_bbox.set((0, Rect::ZERO));
 +            return;
@@ -1160,6 +1238,42 @@ index c12f561..520aa3e 100644
          if z_index != 0 {
              entries.push(HoistedPaintChild::new(child_id, z_index));
          } else {
+-            let paint_order = node_to_paint_order(&self.nodes[child_id], is_flex_or_grid);
++            let paint_order =
++                node_to_paint_order(&self.nodes[child_id], is_flex_or_grid, is_sc_root);
+             self.scratch.keyed_children.push((paint_order, child_id));
+         }
+     }
+@@ -518,22 +602,24 @@ fn float_to_order(pos: Float) -> i32 {
+ 
+ /// Paint sort key: (paint level, order-modified position). Positioned
+ /// (z-index: auto) descendants paint above in-flow content (CSS 2.1
+-/// Appendix E step 8); within a level the stable sort preserves
+-/// (order-modified) document order.
++/// Appendix E step 8), as do stacking contexts; within a level the stable
++/// sort preserves (order-modified) document order.
+ #[inline(always)]
+-fn node_to_paint_order(node: &Node, is_flex_or_grid: bool) -> (i32, i32) {
++fn node_to_paint_order(node: &Node, is_flex_or_grid: bool, is_sc_root: bool) -> (i32, i32) {
+     let Some(style) = node.primary_styles() else {
+         return (0, 0);
+     };
+     let position = style.clone_position();
+     if is_flex_or_grid {
+         match position {
+-            Position::Static => (0, style.clone_order()),
+-            Position::Relative | Position::Sticky => (2, style.clone_order()),
++            Position::Static if !is_sc_root => (0, style.clone_order()),
++            Position::Static | Position::Relative | Position::Sticky => (2, style.clone_order()),
+             // Out-of-flow children are not flex/grid items: `order` does
+             // not apply; tree order does.
+             Position::Absolute | Position::Fixed => (2, 0),
+         }
++    } else if is_sc_root {
++        (2, 0)
+     } else {
+         (
+             position_to_order(position) + float_to_order(style.clone_float()),
 diff --git a/packages/blitz-dom/src/layout/round.rs b/packages/blitz-dom/src/layout/round.rs
 index 8dfe128..69f121c 100644
 --- a/packages/blitz-dom/src/layout/round.rs
@@ -1569,7 +1683,7 @@ index e97afd6..c02e756 100644
 -pub use text::{GeneratedTextInputEvent, TextInputData};
 +pub use text::{GeneratedTextInputEvent, TextInputData, line_limit};
 diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
-index 9d6799a..a710d8d 100644
+index 9d6799a..8b3671a 100644
 --- a/packages/blitz-dom/src/node/node.rs
 +++ b/packages/blitz-dom/src/node/node.rs
 @@ -24,6 +24,7 @@ use style::dom::OpaqueNode;
@@ -1690,7 +1804,82 @@ index 9d6799a..a710d8d 100644
              return true;
          }
  
-@@ -1826,6 +1848,104 @@ impl Node {
+@@ -1629,26 +1651,32 @@ impl Node {
+             taffy::Point { x: 0.0, y: 0.0 }
+         };
+ 
++        let hoisted = self.stacking_context.as_ref();
++        let hoisted = hoisted.filter(|_| matches_hoisted_content);
++        let hit_hoisted = |hoisted_child: &HoistedPaintChild, scrollbar: &mut _| {
++            let child = self.tree().get(hoisted_child.node_id)?;
++            let pos = hoisted_child.position(self.tree(), self.id);
++            child.hit_inner(x - pos.x, y - pos.y, scale, scrollbar)
++        };
++
+         // Positive z_index hoisted children
+-        if matches_hoisted_content {
+-            if let Some(hoisted) = &self.stacking_context {
+-                for hoisted_child in hoisted.pos_z_hoisted_children().rev() {
+-                    let Some(child) = self.tree().get(hoisted_child.node_id) else {
+-                        continue;
+-                    };
+-                    let pos = hoisted_child.position(self.tree(), self.id);
+-                    let x = x - pos.x;
+-                    let y = y - pos.y;
+-                    if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
+-                        return Some(hit);
+-                    }
+-                }
+-            }
++        let mut in_front = hoisted
++            .iter()
++            .flat_map(|h| h.pos_z_hoisted_children().rev());
++        if let Some(hit) = in_front.find_map(|child| hit_hoisted(child, scrollbar)) {
++            return Some(hit);
+         }
+ 
+         // Call `.hit()` on each child in turn. If any return `Some` then return that value. Else return `Some(self.id).
+-        for child_id in self.paint_children.borrow().iter().flatten().rev() {
+-            let Some(child) = self.tree().get(*child_id) else {
++        let paint_children = self.paint_children.borrow();
++        let paint_children = paint_children.as_deref().unwrap_or_default();
++        for index in (0..=paint_children.len()).rev() {
++            let mut between = hoisted.iter().flat_map(|h| h.hoisted_before(index).rev());
++            if let Some(hit) = between.find_map(|child| hit_hoisted(child, scrollbar)) {
++                return Some(hit);
++            }
++            let child = index.checked_sub(1).map(|index| paint_children[index]);
++            let Some(child) = child.and_then(|id| self.tree().get(id)) else {
+                 continue;
+             };
+             let child_position = child.position();
+@@ -1676,20 +1704,11 @@ impl Node {
+         }
+ 
+         // Negative z_index hoisted children
+-        if matches_hoisted_content {
+-            if let Some(hoisted) = &self.stacking_context {
+-                for hoisted_child in hoisted.neg_z_hoisted_children().rev() {
+-                    let Some(child) = self.tree().get(hoisted_child.node_id) else {
+-                        continue;
+-                    };
+-                    let pos = hoisted_child.position(self.tree(), self.id);
+-                    let x = x - pos.x;
+-                    let y = y - pos.y;
+-                    if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
+-                        return Some(hit);
+-                    }
+-                }
+-            }
++        let mut behind = hoisted
++            .iter()
++            .flat_map(|h| h.neg_z_hoisted_children().rev());
++        if let Some(hit) = behind.find_map(|child| hit_hoisted(child, scrollbar)) {
++            return Some(hit);
+         }
+ 
+         // Line boxes are clipped to the padding box on axes where overflow is not visible.
+@@ -1826,6 +1845,104 @@ impl Node {
              .or_else(|| self.layout_parent.get())
      }
  
@@ -1795,7 +1984,7 @@ index 9d6799a..a710d8d 100644
      /// Computes the Document-relative coordinates of the `Node`
      pub fn absolute_position(&self, x: f32, y: f32) -> crate::util::Point<f32> {
          let x = x + self.final_layout().location.x - self.scroll_offset().x as f32;
-@@ -1937,7 +2057,8 @@ impl Node {
+@@ -1937,7 +2054,8 @@ impl Node {
              for item in line.items() {
                  match item {
                      PositionedLayoutItem::GlyphRun(glyph_run) => {
@@ -1805,7 +1994,7 @@ index 9d6799a..a710d8d 100644
                              continue;
                          }
                          let x0 = glyph_run.offset();
-@@ -1952,6 +2073,9 @@ impl Node {
+@@ -1952,6 +2070,9 @@ impl Node {
                          union(&mut line_rect, x0, y0, x1, y1);
                      }
                      PositionedLayoutItem::InlineBox(inline_box) => {
@@ -1815,7 +2004,7 @@ index 9d6799a..a710d8d 100644
                          if !is_in_target(NodeId::from_u64(inline_box.id)) {
                              continue;
                          }
-@@ -2139,6 +2263,17 @@ impl Node {
+@@ -2139,6 +2260,16 @@ impl Node {
  
      /// Whether the node is a scroll container: its `overflow` is not `visible` or `clip` on
      /// at least one axis.
@@ -1829,7 +2018,6 @@ index 9d6799a..a710d8d 100644
 +                    != style::computed_values::visibility::T::Visible
 +        })
 +    }
-+
      pub fn is_scroll_container(&self) -> bool {
          self.primary_styles().is_some_and(|styles| {
              let box_style = styles.get_box();
@@ -3126,7 +3314,7 @@ index f1c0a90..4036272 100644
      };
  
 diff --git a/packages/blitz-paint/src/render.rs b/packages/blitz-paint/src/render.rs
-index fa8956d..bc2d185 100644
+index fa8956d..cbabbff 100644
 --- a/packages/blitz-paint/src/render.rs
 +++ b/packages/blitz-paint/src/render.rs
 @@ -20,12 +20,15 @@ use crate::layers::LayerManager;
@@ -3656,7 +3844,7 @@ index fa8956d..bc2d185 100644
  
              // Render text selection highlight (if any) using cached selection ranges
              if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
-@@ -1072,22 +1346,178 @@ impl ElementCx<'_, '_> {
+@@ -1072,24 +1346,180 @@ impl ElementCx<'_, '_> {
                  );
              }
  
@@ -3689,9 +3877,9 @@ index fa8956d..bc2d185 100644
 +            for (node, layout) in &boxes {
 +                self.inline_cx(node, layout, transform).draw_outline(scene);
 +            }
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// What paints an inline element's box on one line.
 +    fn inline_cx(
 +        &self,
@@ -3831,11 +4019,13 @@ index fa8956d..bc2d185 100644
 +                (layout.padding, layout.border) = (padding, border);
 +                out.push((node, layout));
 +            }
-         }
++        }
 +        out
-     }
- 
++    }
++
      fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
+         // Render the text in text inputs
+         if let Some(input_data) = self.text_input {
 @@ -1148,6 +1578,10 @@ impl ElementCx<'_, '_> {
              }
  
@@ -3923,7 +4113,7 @@ index fa8956d..bc2d185 100644
      fn draw_children(
          &self,
          scene: &mut impl PaintScene,
-@@ -1234,18 +1720,8 @@ impl ElementCx<'_, '_> {
+@@ -1234,24 +1720,21 @@ impl ElementCx<'_, '_> {
          // Negative z_index hoisted nodes
  
          if let Some(hoisted) = &self.node.stacking_context {
@@ -3944,7 +4134,22 @@ index fa8956d..bc2d185 100644
              }
          }
  
-@@ -1279,18 +1755,8 @@ impl ElementCx<'_, '_> {
+         // Regular children
+-        if let Some(children) = &*self.node.paint_children.borrow() {
+-            for child_id in children {
++        let children = self.node.paint_children.borrow();
++        let children = children.as_deref().unwrap_or_default();
++        for index in 0..=children.len() {
++            if let Some(hoisted) = &self.node.stacking_context {
++                for child in hoisted.hoisted_before(index) {
++                    self.draw_hoisted(scene, child, parent_style_transform, clip_rect);
++                }
++            }
++            if let Some(child_id) = children.get(index) {
+                 // Fixed-position children of the root element are positioned against
+                 // the viewport and do not scroll with it, so cancel out the viewport
+                 // scroll (applied in `paint_scene`). A fixed box contained by a
+@@ -1279,18 +1762,8 @@ impl ElementCx<'_, '_> {
  
          // Positive z_index hoisted nodes
          if let Some(hoisted) = &self.node.stacking_context {
