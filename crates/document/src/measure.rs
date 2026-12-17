@@ -29,6 +29,11 @@ impl Document {
             .unwrap_or_default()
     }
 
+    pub fn is_displayed(&mut self, number: u32) -> bool {
+        self.settle();
+        self.id(number).is_some_and(|id| is_displayed(&self.doc, id))
+    }
+
     pub fn metrics(&mut self, number: u32) -> Metrics {
         self.settle();
         let doc: &BaseDocument = &self.doc;
@@ -140,13 +145,18 @@ impl Document {
     }
 }
 
-/// Nothing for a hidden box, which still has its last layout.
-fn rect_of(doc: &BaseDocument, id: NodeId) -> Option<Rect> {
+fn is_displayed(doc: &BaseDocument, id: NodeId) -> bool {
     let tree = doc.tree();
     let is_hidden = |node: &Node| node.display_style().is_none_or(|display| display.is_none());
     let parent = |node: &&Node| node.parent.and_then(|id| tree.get(id));
-    if std::iter::successors(tree.get(id), parent).any(|node| node.is_element() && is_hidden(node))
-    {
+    let mut around = std::iter::successors(tree.get(id), parent);
+    !around.any(|node| node.is_element() && is_hidden(node))
+}
+
+/// Nothing for a hidden box, which still has its last layout.
+fn rect_of(doc: &BaseDocument, id: NodeId) -> Option<Rect> {
+    let tree = doc.tree();
+    if !is_displayed(doc, id) {
         return None;
     }
     let node = tree.get(id)?;

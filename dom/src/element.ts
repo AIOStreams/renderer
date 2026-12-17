@@ -1,5 +1,5 @@
 import { MouseEvent } from './events';
-import { blur, focus, isFocusable } from './focus';
+import { blur, canFocus, focus, isFocusable } from './focus';
 import { Metric, metricOf, rectOf, scrollArgs, scrollIntoView, scrollTo, type DOMRect, type IntoViewOptions, type ScrollOptions } from './geometry';
 import { parseHtml, toHtml } from './html';
 import { changed, isWatched } from './mutations';
@@ -172,7 +172,7 @@ export class Element extends ParentNode {
     return rect.width || rect.height ? [rect] : [];
   }
   checkVisibility() {
-    return this.isConnected && host.computedStyle(numberOf(this), 'display') !== 'none';
+    return this.isConnected && host.isDisplayed(numberOf(this));
   }
   get scrollLeft() {
     return metricOf(this, Metric.ScrollLeft);
@@ -230,7 +230,7 @@ export class Element extends ParentNode {
     this.setAttribute('tabindex', value);
   }
   focus(options?: { preventScroll?: boolean }) {
-    if (!isFocusable(this)) return;
+    if (!canFocus(this)) return;
     focus(this);
     if (!options?.preventScroll && rectOf(this).width) scrollIntoView(this, { block: 'shown', inline: 'shown' });
   }

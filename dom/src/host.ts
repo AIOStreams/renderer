@@ -16,6 +16,7 @@ interface Host {
 
   /** Left, top, width and height. */
   rect(node: number): void;
+  isDisplayed(node: number): boolean;
   /** Pairs: scroll position, scroll size, client size, offset and offset size. */
   metrics(node: number): void;
   scrollTo(node: number, x: number, y: number): void;

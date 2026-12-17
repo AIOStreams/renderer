@@ -1,5 +1,6 @@
 import { FocusEvent } from './events';
 import { wake } from './tasks';
+import { numberOf } from './tree';
 import type { Element } from './element';
 
 const FOCUSABLE = new Set(['button', 'input', 'select', 'textarea', 'summary']);
@@ -13,6 +14,12 @@ export function isFocusable(element: Element): boolean {
   if (element.hasAttribute('tabindex') || FOCUSABLE.has(element.localName)) return true;
   if (element.localName === 'a') return element.hasAttribute('href');
   return ['', 'true'].includes(element.getAttribute('contenteditable') ?? 'false');
+}
+
+export function canFocus(element: Element): boolean {
+  if (!isFocusable(element)) return false;
+  const node = numberOf(element);
+  return host.isDisplayed(node) && host.computedStyle(node, 'visibility') === 'visible';
 }
 
 export function focus(element: Element | null): void {
@@ -46,5 +53,5 @@ export function forgetLost(): void {
 
 /** Takes focus from an element that can't have it any more. */
 export function checkFocus(): void {
-  if (active && !isFocusable(active)) focus(null);
+  if (active && !canFocus(active)) focus(null);
 }

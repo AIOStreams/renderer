@@ -40,6 +40,9 @@ pub const ALL: &[(&str, Handler)] = &[
     ("setFocus", |p, c| p.document.set_focus(some(c.node(0)))),
     // What it looks like
     ("rect", rect),
+    ("isDisplayed", |p, c| {
+        c.give_bool(p.document.is_displayed(c.node(0)))
+    }),
     ("metrics", metrics),
     ("scrollTo", |p, c| {
         p.document.scroll_to(c.node(0), c.number(1), c.number(2))

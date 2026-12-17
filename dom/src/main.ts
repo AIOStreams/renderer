@@ -70,7 +70,6 @@ expose({
   },
 
   hostFramePaint() {
-    checkFocus();
     checkField();
     nextFrame = playAnimations(currentFrame());
     showCanvases();
@@ -88,6 +87,7 @@ expose({
 
   /** `next` is when styles need another frame, or less than nothing. */
   hostFrameEnd(next: number) {
+    checkFocus();
     tellObservers();
     wakeAt(next < 0 ? nextFrame : Math.min(next, nextFrame));
   },
