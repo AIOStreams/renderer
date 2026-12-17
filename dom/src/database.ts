@@ -12,7 +12,7 @@ let lastId = 0;
 
 function ask(kind: string, store: string, key = '', value = ''): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    waiting.set(++lastId, (json) => (json === undefined ? reject(new Error('the database failed')) : resolve(JSON.parse(json, revive))));
+    waiting.set(++lastId, (json) => (json === undefined ? reject(new Error('the database failed')) : resolve(unpack(json))));
     host.database(lastId, kind, store, key, value);
   });
 }
@@ -36,6 +36,8 @@ function pack(value: unknown): unknown {
   if (typeof value !== 'object' || !value) return value;
   return Object.fromEntries(Object.entries(value).map(([name, v]) => [name, pack(v)]));
 }
+
+const unpack = (json: string): unknown => JSON.parse(json, json.includes('{"$":') ? revive : undefined);
 
 function revive(_key: string, value: unknown): unknown {
   if (typeof value !== 'object' || !value || !('$' in value)) return value;
