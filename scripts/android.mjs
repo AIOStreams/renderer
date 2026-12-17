@@ -15,7 +15,8 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const MIN_API = 24;
 const TARGETS = {
   'arm64-v8a': { rust: 'aarch64-linux-android', clang: 'aarch64-linux-android' },
-  'armeabi-v7a': { rust: 'armv7-linux-androideabi', clang: 'armv7a-linux-androideabi' },
+  // The one named armv7 has no NEON.
+  'armeabi-v7a': { rust: 'thumbv7neon-linux-androideabi', clang: 'armv7a-linux-androideabi' },
   x86_64: { rust: 'x86_64-linux-android', clang: 'x86_64-linux-android' },
 };
 const [isWindows, isMac] = [process.platform === 'win32', process.platform === 'darwin'];

@@ -19,7 +19,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+          targets: aarch64-linux-android, thumbv7neon-linux-androideabi, x86_64-linux-android
       - name: DOM
         working-directory: dom
         run: npm ci && npm run check && npm run build

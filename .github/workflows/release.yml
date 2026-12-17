@@ -22,7 +22,7 @@ jobs:
           java-version: 21
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+          targets: aarch64-linux-android, thumbv7neon-linux-androideabi, x86_64-linux-android
       - name: V8
         env:
           GH_TOKEN: ${{ github.token }}

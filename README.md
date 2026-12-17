@@ -80,7 +80,7 @@ Everything becomes quads in a few draw calls, with rounded corners, borders, sha
 It takes [Rust](https://rustup.rs) with the Android targets, Node 22 or later, the Android SDK with platform 37.2 and an NDK, and JDK 17 or later.
 
 ```sh
-rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+rustup target add aarch64-linux-android thumbv7neon-linux-androideabi x86_64-linux-android
 npm install --prefix dom
 node scripts/sources.mjs      # fetches Blitz and AnyRender and applies the patches
 node scripts/android.mjs      # the native libraries, for all processors or those it is given
