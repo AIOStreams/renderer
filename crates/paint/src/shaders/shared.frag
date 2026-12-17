@@ -13,6 +13,7 @@ uniform mediump sampler2D uPicture;
 uniform mediump sampler2D uAtlas;
 uniform mediump sampler2D uRamps;
 uniform mediump sampler2D uBehind;
+uniform mediump sampler2D uUnder;
 // A mask that was drawn to a texture, where its part of the page starts and what takes pixels there.
 uniform mediump sampler2D uCut;
 uniform vec4 uCutFrom;

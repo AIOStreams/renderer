@@ -196,9 +196,10 @@ impl Painter {
             painted: recording.time,
             late: self.late,
         };
-        frame.fill(&recording.drawing, recording.size, clock, |id| {
-            self.pictures.get(&id).is_some_and(|p| p.is_opaque)
-        });
+        let (pictures, programs) = (&self.pictures, &mut self.programs);
+        let is_opaque = |id| pictures.get(&id).is_some_and(|p| p.is_opaque);
+        let has = |sort| programs.ask_for(sort);
+        frame.fill(&recording.drawing, recording.size, clock, is_opaque, has);
         let hole = recording.hole.as_ref().map(|hole| frame.add_hole(hole));
         stats.place_ms = started.elapsed().as_secs_f64() * 1e3;
         stats.is_moving = frame.is_moving;
@@ -440,9 +441,9 @@ impl Painter {
         key.add(&self.generation.to_le_bytes());
         key.add(bytes_of(&self.backdrop));
         for batch in batches {
-            let texture = batch
-                .picture
-                .and_then(|id| Some(self.pictures.get(&id)?.texture.0.get()));
+            let texture = |id| Some(self.pictures.get(&id)?.texture.0.get());
+            let under = batch.under.map(|u| (texture(u.picture), u.from_upper));
+            let texture = batch.picture.and_then(texture);
             let behind = batch.pane.map(|i| self.behind.key(i as usize));
             let cut = batch.cut.map(|i| self.cuts.key(i as usize));
             let mut is_new = true;
@@ -458,6 +459,10 @@ impl Painter {
                     key.add(&cut.unwrap_or(0).to_le_bytes());
                     key.add(bytes_of(&batch.masks.values()));
                     key.add(bytes_of(&[batch.tint.unwrap_or(Tint::NONE).columns()]));
+                    if let Some((texture, from_upper)) = under {
+                        key.add(&texture.unwrap_or(0).to_le_bytes());
+                        key.add(bytes_of(&from_upper));
+                    }
                 }
                 key.add(bytes_of(corners));
             }
@@ -479,9 +484,16 @@ impl Painter {
                 let mut is_opaque = batch.is_opaque;
                 if let Some(id) = batch.picture {
                     let held = self.pictures.get(&id);
-                    is_opaque &= held.is_some_and(|p| p.is_opaque);
+                    is_opaque &= batch.under.is_some() || held.is_some_and(|p| p.is_opaque);
                     let texture = held.map_or(self.blank, |p| p.texture);
                     gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                }
+                if let Some(under) = &batch.under {
+                    let held = self.pictures.get(&under.picture);
+                    gl.active_texture(glow::TEXTURE5);
+                    gl.bind_texture(glow::TEXTURE_2D, held.map(|p| p.texture));
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.uniform_4_f32_slice(program.from_upper.as_ref(), &under.from_upper);
                 }
                 if let Some(i) = batch.pane {
                     let i = i as usize;

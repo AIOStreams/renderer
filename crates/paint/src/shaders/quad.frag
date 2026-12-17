@@ -14,9 +14,11 @@ uniform bool uIsTinted;
 #define CLIPPED (vClip.z < 1e6 && (KIND != 3 || SIDE < 0))
 #define BLURRED (vKind.y > 0.3)
 #define COVERED (KIND == 2 && vKind.z < 0.0)
+#define PAIRED false
 #endif
 
 uniform mediump mat4x3 uTint;
+uniform vec4 uFromUpper;
 
 mediump vec4 tinted(mediump vec4 c) {
   if (TINTED) c.rgb = clamp(uTint * c, 0.0, c.a);
@@ -25,7 +27,9 @@ mediump vec4 tinted(mediump vec4 c) {
 
 mediump vec4 picture() {
   mediump vec4 c = texture(uPicture, vUv);
-  return OUTLINED ? c.a * vColor : tinted(c) * vColor;
+  c = OUTLINED ? c.a * vColor : tinted(c) * vColor;
+  if (PAIRED) c += tinted(texture(uUnder, vUv * uFromUpper.xy + uFromUpper.zw)) * (1.0 - c.a);
+  return c;
 }
 
 float shadow() {

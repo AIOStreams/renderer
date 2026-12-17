@@ -1,12 +1,13 @@
 use glow::{HasContext, PixelUnpackData};
 
 /// The texture units that the shaders' samplers stay on.
-const UNITS: [(&str, i32); 5] = [
+const UNITS: [(&str, i32); 6] = [
     ("uPicture", 0),
     ("uAtlas", 1),
     ("uRamps", 2),
     ("uBehind", 3),
     ("uCut", 4),
+    ("uUnder", 5),
 ];
 
 pub unsafe fn program(

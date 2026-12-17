@@ -2,7 +2,7 @@
 use crate::clips::{box_of, centre, fit, is_hollow, placed, tightest};
 use crate::drawing::{
     Clip, Drawing, FILL, Inner, MaskGradient, Masks, PICTURE, Place, Quad, SHADOW, UNCLIPPED,
-    Vertex,
+    Under, Vertex,
 };
 use crate::glass::{Colors, Glass};
 use crate::offscreen::Part;
@@ -28,6 +28,7 @@ pub struct Batch {
     /// Its place in `Frame::cuts`.
     pub cut: Option<u16>,
     pub tint: Option<Tint>,
+    pub under: Option<Under>,
     pub first: u32,
     pub count: u32,
 }
@@ -255,13 +256,14 @@ impl Around {
 }
 
 impl Frame {
-    /// `is_opaque` says it of a picture by its id.
+    /// `is_opaque` says it of a picture by its id, and `has` whether there is a program for a sort.
     pub fn fill(
         &mut self,
         drawing: &Drawing,
         (width, height): (u32, u32),
         clock: Clock,
         is_opaque: impl Fn(u64) -> bool,
+        has: impl FnMut(Sort) -> bool,
     ) {
         self.size = (width as f64, height as f64);
         self.quads.clear();
@@ -271,7 +273,7 @@ impl Frame {
         self.is_moving = false;
         let window = Rect::new(0.0, 0.0, width as f64, height as f64);
         self.add(drawing, &Around::new(window), clock);
-        self.batch(is_opaque);
+        self.batch(is_opaque, has);
         for (part, quads, mut vertices) in std::mem::take(&mut self.cut_out) {
             let first = self.vertices.len() / 4;
             self.vertices.append(&mut vertices);
@@ -338,6 +340,7 @@ impl Frame {
                 glass: pane,
                 cut,
                 tint: quad.tint.map(|tint| around.clip.tint.after(&tint)),
+                under: None,
             });
         }
     }
@@ -375,7 +378,7 @@ impl Frame {
 
     /// The quads' draw calls in order, from the last one that hides all before it. One of a single colour
     /// is left for the screen to be cleared to.
-    fn batch(&mut self, is_opaque: impl Fn(u64) -> bool) {
+    fn batch(&mut self, is_opaque: impl Fn(u64) -> bool, has: impl FnMut(Sort) -> bool) {
         let screen = self.size.0 * self.size.1;
         let hides_everything = |i: usize| {
             let (v, quad) = (&self.vertices[i * 4], &self.quads[i]);
@@ -397,7 +400,8 @@ impl Frame {
             .map(|i| self.vertices[i * 4].color);
         let first = hiding.unwrap_or(0) + self.backdrop.is_some() as usize;
         self.drop_hidden(first, &is_opaque);
-        self.mask_as_one(first, is_opaque);
+        self.mask_as_one(first, &is_opaque);
+        self.pair_up(first, is_opaque, has);
         let shown = first..self.quads.len();
         let covered: f64 = shown.map(|i| area_of(&self.vertices, i)).sum();
         self.overdraw = covered / screen;
@@ -417,7 +421,8 @@ impl Frame {
     fn drop_hidden(&mut self, first: usize, is_opaque: impl Fn(u64) -> bool) {
         for i in first..self.quads.len().saturating_sub(1) {
             let (below, above) = (&self.quads[i], &self.quads[i + 1]);
-            let (fill, picture) = (&self.vertices[i * 4], &self.vertices[i * 4 + 4]);
+            let (corners, over) = self.vertices[i * 4..i * 4 + 8].split_at(4);
+            let (fill, picture) = (&corners[0], &over[0]);
             let is_hidden = fill.kind == FILL
                 && below.picture.is_none()
                 && picture.kind == PICTURE
@@ -425,11 +430,20 @@ impl Frame {
                 && above.picture.is_some_and(&is_opaque)
                 && below.masks == above.masks
                 && below.cut == above.cut
-                && is_same_shape(outline(fill), outline(picture));
+                && is_same_shape(outline(corners), outline(over));
             if is_hidden {
                 self.hide(i);
             }
         }
+    }
+
+    fn is_stacked(&self, quad: usize) -> bool {
+        let (below, above) = (&self.quads[quad], &self.quads[quad + 1]);
+        let (corners, over) = self.vertices[quad * 4..quad * 4 + 8].split_at(4);
+        (corners[0].kind, over[0].kind) == (PICTURE, PICTURE)
+            && (below.masks, below.cut) == (above.masks, above.cut)
+            && (corners[0].pos, corners[3].pos) == (over[0].pos, over[3].pos)
+            && is_same_shape(outline(corners), outline(over))
     }
 
     /// Tells pictures that lie under others of the same size and masks how much of them those cover. Masked
@@ -438,16 +452,10 @@ impl Frame {
         let mut covered = 0.0;
         for i in (first..self.quads.len().saturating_sub(1)).rev() {
             let (below, above) = (&self.quads[i], &self.quads[i + 1]);
-            let (v, over) = (&self.vertices[i * 4], &self.vertices[i * 4 + 4]);
-            let is_stacked = v.kind == PICTURE
-                && over.kind == PICTURE
+            let over = &self.vertices[i * 4 + 4];
+            let is_stacked = self.is_stacked(i)
                 && (below.masks.len() > 0 || below.cut.is_some())
-                && below.masks == above.masks
-                && below.cut == above.cut
-                && above.picture.is_some_and(&is_opaque)
-                && v.pos == over.pos
-                && self.vertices[i * 4 + 3].pos == self.vertices[i * 4 + 7].pos
-                && is_same_shape(outline(v), outline(over));
+                && above.picture.is_some_and(&is_opaque);
             covered = if is_stacked {
                 1.0 - (1.0 - covered) * (1.0 - over.color[3] as f32 / 255.0)
             } else {
@@ -462,6 +470,44 @@ impl Frame {
         for i in first..self.quads.len() {
             let v = &self.vertices[i * 4];
             if v.kind == PICTURE && v.blur[1] == -1.0 {
+                self.hide(i);
+            }
+        }
+    }
+
+    /// Has a picture drawn along with the opaque one beneath it, which would fill the same pixels twice.
+    fn pair_up(
+        &mut self,
+        first: usize,
+        is_opaque: impl Fn(u64) -> bool,
+        mut has: impl FnMut(Sort) -> bool,
+    ) {
+        let large = self.size.0 * self.size.1 * LARGE;
+        for i in (first..self.quads.len().saturating_sub(1)).rev() {
+            let (below, above) = (&self.quads[i], &self.quads[i + 1]);
+            let [a, _, _, d, over_a, _, _, over_d] = &self.vertices[i * 4..i * 4 + 8] else {
+                unreachable!()
+            };
+            let are_pair = self.is_stacked(i)
+                && a.color[3] == 255
+                && below.picture.is_some_and(&is_opaque)
+                && (a.is_sampled() && over_a.is_sampled())
+                && below.tint == above.tint
+                && above.under.is_none()
+                && area_of(&self.vertices, i) > large;
+            let Some(picture) = below.picture.filter(|_| are_pair) else {
+                continue;
+            };
+            let scale = [0, 1].map(|k| (d.uv[k] - a.uv[k]) / (over_d.uv[k] - over_a.uv[k]));
+            let added = [0, 1].map(|k| a.uv[k] - over_a.uv[k] * scale[k]);
+            let from_upper = [scale[0], scale[1], added[0], added[1]];
+            let under = Some(Under {
+                picture,
+                from_upper,
+            });
+            let pair = Quad { under, ..*above };
+            if Sort::of(&self.vertices[i * 4 + 4..], &pair).is_some_and(&mut has) {
+                self.quads[i + 1] = pair;
                 self.hide(i);
             }
         }
@@ -503,12 +549,17 @@ fn area_of(vertices: &[Vertex], quad: usize) -> f64 {
     ((d.pos[0] - a.pos[0]) * (d.pos[1] - a.pos[1])) as f64
 }
 
-/// The box that rounds a quad: its own, or else its clip.
-fn outline(v: &Vertex) -> ([f32; 4], [f32; 4]) {
-    if v.radii != [0.0; 4] || v.clip[2] >= UNCLIPPED {
+/// The box that rounds a quad: its own, or else its clip. Without either, as much of it as is drawn.
+fn outline(corners: &[Vertex]) -> ([f32; 4], [f32; 4]) {
+    let (v, last) = (&corners[0], &corners[3]);
+    if v.radii != [0.0; 4] {
         (v.shape, v.radii)
-    } else {
+    } else if v.clip[2] < UNCLIPPED {
         (v.clip, v.clip_radii)
+    } else {
+        let [left, top, right, bottom] = [v.pos[0], v.pos[1], last.pos[0], last.pos[1]];
+        let drawn = Rect::new(left as f64, top as f64, right as f64, bottom as f64);
+        (centre(box_of(v.shape).intersect(drawn)), v.radii)
     }
 }
 
@@ -534,6 +585,7 @@ fn join(quads: &[Quad], vertices: &[Vertex], first: usize, screen: f64) -> Vec<B
             pane: quads[at].glass,
             cut: quads[at].cut,
             tint: quads[at].tint,
+            under: quads[at].under,
             first: (first + at) as u32,
             count: 0,
         };
@@ -541,7 +593,7 @@ fn join(quads: &[Quad], vertices: &[Vertex], first: usize, screen: f64) -> Vec<B
         while at < quads.len() && run.can_take(&quads[at]) && run.sort == sort(at) {
             run.picture = run.picture.or(quads[at].picture);
             run.tint = run.tint.or(quads[at].tint);
-            run.is_opaque &= corners(at)[0].color[3] == 255;
+            run.is_opaque &= run.under.is_some() || corners(at)[0].color[3] == 255;
             run.count += 1;
             area += area_of(vertices, first + at);
             at += 1;
@@ -579,7 +631,10 @@ impl Batch {
 
     fn can_take(&self, quad: &Quad) -> bool {
         let is_alike = self.masks == quad.masks && self.pane == quad.glass && self.cut == quad.cut;
-        is_alike && is_one(self.picture, quad.picture) && is_one(self.tint, quad.tint)
+        is_alike
+            && self.under == quad.under
+            && is_one(self.picture, quad.picture)
+            && is_one(self.tint, quad.tint)
     }
 }
 

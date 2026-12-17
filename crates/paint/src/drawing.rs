@@ -86,6 +86,14 @@ impl Masks {
     }
 }
 
+/// A picture right beneath another that is drawn along with it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Under {
+    pub picture: u64,
+    /// What takes a place in the upper picture to the one beneath it: a scale, and what is added then.
+    pub from_upper: [f32; 4],
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Quad {
     pub picture: Option<u64>,
@@ -96,6 +104,7 @@ pub struct Quad {
     pub cut: Option<u16>,
     /// For what a texture gives it. Other colours are tinted already.
     pub tint: Option<Tint>,
+    pub under: Option<Under>,
 }
 
 #[derive(Clone)]

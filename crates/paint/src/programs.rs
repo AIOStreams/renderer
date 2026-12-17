@@ -28,6 +28,8 @@ pub struct Sort {
     /// By pictures that are masked as one with it.
     is_covered: bool,
     is_tinted: bool,
+    /// With the picture beneath it.
+    is_paired: bool,
 }
 
 impl Sort {
@@ -57,6 +59,7 @@ impl Sort {
             is_blurred: is_shadow && v.blur[0] > 0.3,
             is_covered: v.kind == PICTURE && v.blur[1] < 0.0,
             is_tinted: quad.tint.is_some_and(|tint| tint != Tint::NONE),
+            is_paired: quad.under.is_some(),
         })
     }
 
@@ -70,7 +73,7 @@ impl Sort {
         format!(
             "#define SORTED\n#define KIND {}\n#define PLAIN {}\n#define EDGED {}\n#define ROUND {}\n\
              #define CLIPPED {}\n#define MASKS {}\n#define CUT {}\n#define SIDE {}\n#define BLURRED {}\n\
-             #define COVERED {}\n#define TINTED {}\n",
+             #define COVERED {}\n#define TINTED {}\n#define PAIRED {}\n",
             self.kind,
             self.is_plain,
             self.has_edge,
@@ -82,6 +85,7 @@ impl Sort {
             self.is_blurred,
             self.is_covered,
             self.is_tinted,
+            self.is_paired,
         )
     }
 }
@@ -96,6 +100,7 @@ pub struct Program {
     pub cut_last: Option<glow::UniformLocation>,
     pub tint: Option<glow::UniformLocation>,
     pub is_tinted: Option<glow::UniformLocation>,
+    pub from_upper: Option<glow::UniformLocation>,
 }
 
 impl Program {
@@ -112,6 +117,7 @@ impl Program {
                 cut_last: gl.get_uniform_location(program, "uCutLast"),
                 tint: gl.get_uniform_location(program, "uTint"),
                 is_tinted: gl.get_uniform_location(program, "uIsTinted"),
+                from_upper: gl.get_uniform_location(program, "uFromUpper"),
                 program,
             })
         }
@@ -145,13 +151,20 @@ impl Programs {
         let Some(sort) = batch.sort else {
             return &self.any;
         };
-        if !self.sorted.contains_key(&sort) {
-            self.wanted.insert(sort);
-        }
+        self.ask_for(sort);
         match self.sorted.get(&sort) {
             Some(Some(program)) => program,
             _ => &self.any,
         }
+    }
+
+    /// Has it made once there is time, if it isn't there. Says whether it is.
+    pub fn ask_for(&mut self, sort: Sort) -> bool {
+        let made = self.sorted.get(&sort);
+        if made.is_none() {
+            self.wanted.insert(sort);
+        }
+        made.is_some_and(Option::is_some)
     }
 
     /// Makes one that was asked for, which takes longer than a frame may. Says whether there was any.
