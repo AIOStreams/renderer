@@ -449,10 +449,10 @@ index 6259a73..371d7b8 100644
          {
              self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
 diff --git a/packages/blitz-dom/src/layout/paint_tree.rs b/packages/blitz-dom/src/layout/paint_tree.rs
-index c12f561..0949c01 100644
+index c12f561..2fdaa35 100644
 --- a/packages/blitz-dom/src/layout/paint_tree.rs
 +++ b/packages/blitz-dom/src/layout/paint_tree.rs
-@@ -32,16 +32,34 @@ use taffy::{Point, Rect};
+@@ -32,36 +32,53 @@ use taffy::{Point, Rect};
  /// hoisted by Taffy, otherwise `layout_parent`, which is set for every layout
  /// child by `resolve_layout_children`, anonymous blocks included).
  pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: NodeId) -> Point<f32> {
@@ -486,13 +486,16 @@ index c12f561..0949c01 100644
 -    // scroll the walk below (or the stacking-context root itself) applies.
 +    // scroll the walk above (or the stacking-context root itself) applies.
      // A fixed box contained by a transformed ancestor scrolls with it.
++    // There is nothing to cancel where the stacking-context root stays in the viewport too.
++    let root = tree.get(sc_root_id);
      if child.position() == Position::Fixed
 -        && let Some(cb) = current.and_then(|id| tree.get(id))
 +        && let Some(cb) = child.containing_block().and_then(|id| tree.get(id))
          && cb.is_root_element()
++        && (met || !root.is_some_and(|root| root.is_viewport_anchored()))
      {
          let scroll_offset = *cb.scroll_offset();
-@@ -49,19 +67,15 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
+         let viewport_scroll = tree.viewport_scroll();
          position.x += scroll_offset.x as f32 + viewport_scroll.x as f32;
          position.y += scroll_offset.y as f32 + viewport_scroll.y as f32;
      }
@@ -513,7 +516,7 @@ index c12f561..0949c01 100644
 +    position.x += shift.x;
 +    position.y += shift.y;
 +    // A box contained further up than the context that paints it is placed by where both are on the page.
-+    if !met && let Some(root) = tree.get(sc_root_id) {
++    if !met && let Some(root) = root {
 +        let (around, _) = walk(tree, root.containing_block(), None);
 +        let own = root.placement();
 +        position.x -= around.x + own.x;
@@ -521,7 +524,7 @@ index c12f561..0949c01 100644
      }
      position
  }
-@@ -371,12 +385,17 @@ impl BaseDocument {
+@@ -371,12 +388,17 @@ impl BaseDocument {
                  while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
                      && anchor == index
                  {
@@ -541,7 +544,7 @@ index c12f561..0949c01 100644
              }
  
              self.scratch.keyed_children[keyed_base..].sort_by_key(|&(paint_order, _)| paint_order);
-@@ -423,6 +442,19 @@ impl BaseDocument {
+@@ -423,6 +445,19 @@ impl BaseDocument {
          }
      }
  
@@ -561,7 +564,7 @@ index c12f561..0949c01 100644
      /// Visit an out-of-flow box hoisted to its containing block past its
      /// layout parent and place it in the paint lists: z-indexed boxes go to
      /// the enclosing stacking context like any other z-indexed positioned
-@@ -430,19 +462,31 @@ impl BaseDocument {
+@@ -430,19 +465,31 @@ impl BaseDocument {
      /// positioned boxes (the caller's stable sort keeps tree order).
      fn attach_hoisted_past_parent(
          &mut self,

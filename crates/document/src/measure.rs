@@ -182,6 +182,10 @@ fn rect_of(doc: &BaseDocument, id: NodeId) -> Option<Rect> {
             to_page = Affine::translate((-scroll.x, -scroll.y)) * to_page;
         }
     }
+    let shown = to_page.transform_rect_bbox(own);
+    if node.is_viewport_anchored() {
+        return Some(shown);
+    }
     let scroll = tree.viewport_scroll();
-    Some(to_page.transform_rect_bbox(own) - kurbo::Vec2::new(scroll.x, scroll.y))
+    Some(shown - kurbo::Vec2::new(scroll.x, scroll.y))
 }
