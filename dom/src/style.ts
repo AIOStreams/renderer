@@ -5,9 +5,12 @@ import type { Element } from './element';
 
 const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
+const properties = new Map([['cssFloat', 'float']]);
+
 export function propertyOf(name: string): string {
-  if (name === 'cssFloat') return 'float';
-  return kebab(name.replace(/^(webkit|moz|ms)(?=[A-Z])/, '-$1'));
+  let property = properties.get(name);
+  if (!property) properties.set(name, (property = kebab(name.replace(/^(webkit|moz|ms)(?=[A-Z])/, '-$1'))));
+  return property;
 }
 
 export const nameOf = (property: string) => property.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());

@@ -1,8 +1,14 @@
 import { Blob } from './data';
 
-const encodePair = (text: string) => encodeURIComponent(text).replace(/%20/g, '+').replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+const PLAIN = /^[\w.*-]*$/;
+
+function encodePair(text: string): string {
+  if (PLAIN.test(text)) return text;
+  return encodeURIComponent(text).replace(/%20/g, '+').replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
 
 function decodePair(text: string): string {
+  if (PLAIN.test(text)) return text;
   const spaced = text.replace(/\+/g, ' ');
   try {
     return decodeURIComponent(spaced);
@@ -15,9 +21,9 @@ type Pairs = string | Iterable<readonly [unknown, unknown]> | Record<string, unk
 
 export class URLSearchParams {
   #pairs: [string, string][] = [];
-  #changed: (query: string) => void;
+  #changed: () => void;
 
-  constructor(from: Pairs = '', changed: (query: string) => void = () => undefined) {
+  constructor(from: Pairs = '', changed: () => void = () => undefined) {
     this.#changed = changed;
     if (typeof from === 'string') {
       for (const part of from.replace(/^\?/, '').split('&').filter(Boolean)) {
@@ -31,7 +37,7 @@ export class URLSearchParams {
   }
   #set(pairs: [string, string][]) {
     this.#pairs = pairs;
-    this.#changed(this.toString());
+    this.#changed();
   }
   get size() {
     return this.#pairs.length;
@@ -90,6 +96,7 @@ export interface URL extends Record<Exclude<UrlPart, 'origin'>, string> {}
 export class URL {
   #parts: string[];
   #params: URLSearchParams | null = null;
+  #isQueryStale = false;
 
   constructor(url: unknown, base?: unknown) {
     const parts = host.parseUrl(String(url), base === undefined ? undefined : String(base));
@@ -97,6 +104,10 @@ export class URL {
     this.#parts = parts.split('\n');
   }
   part(name: UrlPart): string {
+    if (this.#isQueryStale) {
+      this.#isQueryStale = false;
+      this.setPart('search', String(this.#params));
+    }
     return this.#parts[PARTS.indexOf(name)];
   }
   setPart(name: UrlPart, value: string) {
@@ -107,9 +118,10 @@ export class URL {
     return this.part('origin');
   }
   get searchParams() {
-    return (this.#params ??= new URLSearchParams(this.part('search'), (query) => this.setPart('search', query)));
+    return (this.#params ??= new URLSearchParams(this.part('search'), () => (this.#isQueryStale = true)));
   }
   resetParams() {
+    this.#isQueryStale = false;
     this.#params = null;
   }
   toString() {

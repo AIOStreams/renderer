@@ -7,8 +7,11 @@ pub fn prepare(css: &str, path: &str) -> String {
     // Stylo knows these in Firefox alone.
     let css = css
         .replace("-webkit-line-clamp", "line-clamp")
+        .replace("-webkit-box;", "block;")
+        .replace("-webkit-box}", "block}")
         .replace("content-visibility:hidden", "contain:strict")
         .replace("content-visibility:visible", "contain:none");
+    let css = register_resets(&css);
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut out = String::with_capacity(css.len());
     let mut rest = css.as_str();
@@ -22,6 +25,52 @@ pub fn prepare(css: &str, path: &str) -> String {
     }
     rebase(rest, folder, &mut out);
     out
+}
+
+/// Registers the variables that a rule sets on every box, as each box computes those it is given.
+fn register_resets(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(open) = rest.find("{--") {
+        let start = rest[..open].rfind(['{', '}', ';']).map_or(0, |at| at + 1);
+        let Some(end) = rest[open..].find('}').map(|len| open + len) else {
+            break;
+        };
+        let variables = variables_for_all(&rest[start..open], &rest[open + 1..end]);
+        out.push_str(&rest[..start]);
+        match variables {
+            Some(variables) => {
+                for (name, value) in variables {
+                    out.push_str(&format!(
+                        "@property {name}{{syntax:\"*\";inherits:false;initial-value:{value}}}"
+                    ));
+                }
+            }
+            None => out.push_str(&rest[start..=end]),
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn variables_for_all<'a>(selector: &str, rule: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
+    let has = |wanted: &str| {
+        let mut parts = selector
+            .split(',')
+            .map(|part| part.trim().replace("::", ":"));
+        parts.any(|part| part == wanted)
+    };
+    if !(has("*") && has(":before") && has(":after")) {
+        return None;
+    }
+    let declarations = rule.split(';').filter(|one| !one.trim().is_empty());
+    declarations
+        .map(|one| {
+            let (name, value) = one.split_once(':')?;
+            (name.starts_with("--") && !value.contains("var(")).then_some((name, value))
+        })
+        .collect()
 }
 
 fn rebase(css: &str, folder: &str, out: &mut String) {

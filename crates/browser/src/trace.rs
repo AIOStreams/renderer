@@ -9,16 +9,22 @@ unsafe extern "C" {
     fn ATrace_isEnabled() -> bool;
 }
 
-/// Lasts as long as a section named at run time, while a trace is being taken.
+/// A section named at run time, in traces of a device that has `/data/local/tmp/renderer-calls`.
 #[cfg(feature = "inspect")]
 pub struct Section(bool);
+
+#[cfg(all(feature = "inspect", target_os = "android"))]
+fn is_naming_calls() -> bool {
+    static NAMING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NAMING.get_or_init(|| std::path::Path::new("/data/local/tmp/renderer-calls").exists())
+}
 
 #[cfg(feature = "inspect")]
 impl Section {
     pub fn begin(name: &str) -> Self {
         #[cfg(target_os = "android")]
         unsafe {
-            if ATrace_isEnabled() {
+            if is_naming_calls() && ATrace_isEnabled() {
                 let name = std::ffi::CString::new(name).unwrap_or_default();
                 ATrace_beginSection(name.as_ptr());
                 return Self(true);
