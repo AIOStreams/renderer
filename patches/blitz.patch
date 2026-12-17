@@ -939,7 +939,7 @@ index 6259a73..119986a 100644
          {
              self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
 diff --git a/packages/blitz-dom/src/layout/paint_tree.rs b/packages/blitz-dom/src/layout/paint_tree.rs
-index c12f561..2fdaa35 100644
+index c12f561..520aa3e 100644
 --- a/packages/blitz-dom/src/layout/paint_tree.rs
 +++ b/packages/blitz-dom/src/layout/paint_tree.rs
 @@ -32,36 +32,53 @@ use taffy::{Point, Rect};
@@ -1014,7 +1014,80 @@ index c12f561..2fdaa35 100644
      }
      position
  }
-@@ -371,12 +388,17 @@ impl BaseDocument {
+@@ -71,9 +88,9 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
+ pub struct HoistedPaintChild {
+     pub node_id: NodeId,
+     pub z_index: i32,
+-    /// `(geometry generation, offset from the stacking-context root)`, see
+-    /// [`Self::position`]. Generation `0` is never current.
+-    position: Cell<(u64, Point<f32>)>,
++    /// `(geometry generation, stacking-context root, offset from it)`, see
++    /// [`Self::position`].
++    position: Cell<Option<(u64, NodeId, Point<f32>)>>,
+ }
+ 
+ impl HoistedPaintChild {
+@@ -81,7 +98,7 @@ impl HoistedPaintChild {
+         Self {
+             node_id,
+             z_index,
+-            position: Cell::new((0, Point::ZERO)),
++            position: Cell::new(None),
+         }
+     }
+ 
+@@ -90,18 +107,20 @@ impl HoistedPaintChild {
+     /// Computed at most once per geometry generation.
+     pub fn position(&self, tree: &NodeTree, sc_root_id: NodeId) -> Point<f32> {
+         let generation = tree.geometry_generation();
+-        let (stamp, cached) = self.position.get();
+-        if stamp == generation {
++        if let Some((stamp, root, cached)) = self.position.get()
++            && (stamp, root) == (generation, sc_root_id)
++        {
+             return cached;
+         }
+         let position = hoisted_child_position(tree, sc_root_id, self.node_id);
+-        self.position.set((generation, position));
++        self.position.set(Some((generation, sc_root_id, position)));
+         position
+     }
+ 
+     /// Whether [`Self::position`] is memoised for the current geometry generation.
+     pub fn position_is_cached(&self, tree: &NodeTree) -> bool {
+-        self.position.get().0 == tree.geometry_generation()
++        let stamp = self.position.get().map(|(stamp, ..)| stamp);
++        stamp == Some(tree.geometry_generation())
+     }
+ }
+ 
+@@ -110,7 +129,7 @@ pub struct StackingContext {
+     pub children: ThinVec<HoistedPaintChild>,
+     /// The number of hoisted point children with negative z_index
+     pub negative_z_count: u32,
+-    /// `(geometry generation, bounding box of the hoisted children)`, see
++    /// `(transform generation, bounding box of the hoisted children)`, see
+     /// [`Self::hoisted_content_bbox`].
+     hoisted_content_bbox: Cell<(u64, Rect<f32>)>,
+ }
+@@ -131,14 +150,14 @@ impl StackingContext {
+     /// `sc_root_id`, unscrolled) of the scrollable overflow of all hoisted
+     /// children, including their transforms. `scale` is the device pixel
+     /// ratio `scrollable_overflow` is stored in. Computed at most once per
+-    /// geometry generation.
++    /// transform generation.
+     pub fn hoisted_content_bbox(
+         &self,
+         tree: &NodeTree,
+         sc_root_id: NodeId,
+         scale: f64,
+     ) -> Rect<f32> {
+-        let generation = tree.geometry_generation();
++        let generation = tree.transform_generation();
+         let (stamp, cached) = self.hoisted_content_bbox.get();
+         if stamp == generation {
+             return cached;
+@@ -371,12 +390,17 @@ impl BaseDocument {
                  while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
                      && anchor == index
                  {
@@ -1034,7 +1107,7 @@ index c12f561..2fdaa35 100644
              }
  
              self.scratch.keyed_children[keyed_base..].sort_by_key(|&(paint_order, _)| paint_order);
-@@ -423,6 +445,19 @@ impl BaseDocument {
+@@ -423,6 +447,19 @@ impl BaseDocument {
          }
      }
  
@@ -1054,7 +1127,7 @@ index c12f561..2fdaa35 100644
      /// Visit an out-of-flow box hoisted to its containing block past its
      /// layout parent and place it in the paint lists: z-indexed boxes go to
      /// the enclosing stacking context like any other z-indexed positioned
-@@ -430,19 +465,31 @@ impl BaseDocument {
+@@ -430,19 +467,31 @@ impl BaseDocument {
      /// positioned boxes (the caller's stable sort keeps tree order).
      fn attach_hoisted_past_parent(
          &mut self,
@@ -1496,7 +1569,7 @@ index e97afd6..c02e756 100644
 -pub use text::{GeneratedTextInputEvent, TextInputData};
 +pub use text::{GeneratedTextInputEvent, TextInputData, line_limit};
 diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
-index 9d6799a..4648eda 100644
+index 9d6799a..a710d8d 100644
 --- a/packages/blitz-dom/src/node/node.rs
 +++ b/packages/blitz-dom/src/node/node.rs
 @@ -24,6 +24,7 @@ use style::dom::OpaqueNode;
@@ -1540,7 +1613,15 @@ index 9d6799a..4648eda 100644
      }
  
      #[inline]
-@@ -463,6 +474,8 @@ impl Node {
+@@ -328,6 +339,7 @@ impl Node {
+     }
+ 
+     pub fn scroll_offset_mut(&mut self) -> &mut crate::Point<f64> {
++        self.tree().bump_geometry_generation();
+         &mut self.layout_data_mut().scroll_offset
+     }
+ 
+@@ -463,6 +475,8 @@ impl Node {
              paint_children: RefCell::new(None),
              stacking_context: None,
              sc_contribution_cache: RefCell::new(ThinVec::new()),
@@ -1549,7 +1630,7 @@ index 9d6799a..4648eda 100644
  
              flags: NodeFlags::empty(),
              out_of_flow: AtomicBool::new(false),
-@@ -470,21 +483,25 @@ impl Node {
+@@ -470,21 +484,25 @@ impl Node {
          }
      }
  
@@ -1589,7 +1670,7 @@ index 9d6799a..4648eda 100644
  
          let slot = self.transform_mut();
          match (slot.as_deref_mut(), transform) {
-@@ -1240,6 +1257,10 @@ impl Node {
+@@ -1240,6 +1258,10 @@ impl Node {
              .try_stylo_element_data()
              .and_then(|stylo| stylo.computed_styles())
              .expect("layout_style() called on a node without computed styles");
@@ -1600,7 +1681,7 @@ index 9d6799a..4648eda 100644
  
          let mut flags = stylo_taffy::StyleFlags::empty();
          if let Some(el) = self.data.downcast_element() {
-@@ -1412,7 +1433,7 @@ impl Node {
+@@ -1412,7 +1434,7 @@ impl Node {
          let position = style.clone_position();
          let has_z_index = !style.clone_z_index().is_auto();
  
@@ -1609,7 +1690,7 @@ index 9d6799a..4648eda 100644
              return true;
          }
  
-@@ -1826,6 +1847,104 @@ impl Node {
+@@ -1826,6 +1848,104 @@ impl Node {
              .or_else(|| self.layout_parent.get())
      }
  
@@ -1714,7 +1795,7 @@ index 9d6799a..4648eda 100644
      /// Computes the Document-relative coordinates of the `Node`
      pub fn absolute_position(&self, x: f32, y: f32) -> crate::util::Point<f32> {
          let x = x + self.final_layout().location.x - self.scroll_offset().x as f32;
-@@ -1937,7 +2056,8 @@ impl Node {
+@@ -1937,7 +2057,8 @@ impl Node {
              for item in line.items() {
                  match item {
                      PositionedLayoutItem::GlyphRun(glyph_run) => {
@@ -1724,7 +1805,7 @@ index 9d6799a..4648eda 100644
                              continue;
                          }
                          let x0 = glyph_run.offset();
-@@ -1952,6 +2072,9 @@ impl Node {
+@@ -1952,6 +2073,9 @@ impl Node {
                          union(&mut line_rect, x0, y0, x1, y1);
                      }
                      PositionedLayoutItem::InlineBox(inline_box) => {
@@ -1734,7 +1815,7 @@ index 9d6799a..4648eda 100644
                          if !is_in_target(NodeId::from_u64(inline_box.id)) {
                              continue;
                          }
-@@ -2139,6 +2262,17 @@ impl Node {
+@@ -2139,6 +2263,17 @@ impl Node {
  
      /// Whether the node is a scroll container: its `overflow` is not `visible` or `clip` on
      /// at least one axis.
@@ -1897,7 +1978,7 @@ index fb10e02..40e4355 100644
  }
  
 diff --git a/packages/blitz-dom/src/resolve.rs b/packages/blitz-dom/src/resolve.rs
-index 594745a..6d875e5 100644
+index 594745a..ae505c3 100644
 --- a/packages/blitz-dom/src/resolve.rs
 +++ b/packages/blitz-dom/src/resolve.rs
 @@ -115,11 +115,24 @@ impl BaseDocument {
@@ -1927,7 +2008,7 @@ index 594745a..6d875e5 100644
          #[cfg(debug_assertions)]
          self.assert_layout_parents_consistent();
          timer.record_time("construct");
-@@ -132,7 +145,7 @@ impl BaseDocument {
+@@ -132,13 +145,13 @@ impl BaseDocument {
          timer.record_time("pconstruct");
  
          // Next we resolve layout with the data resolved by stlist
@@ -1936,6 +2017,13 @@ index 594745a..6d875e5 100644
          self.clamp_viewport_scroll();
          self.clamp_scroll_animation();
          self.queue_scrollend_events();
+         self.check_resize_observers();
+         timer.record_time("layout");
+-        self.nodes.bump_geometry_generation();
++        self.nodes.bump_transform_generation();
+ 
+         // Resolve transforms
+         let resolve_all = self.flags.contains(DocumentFlags::RESOLVE_ALL_TRANSFORMS);
 @@ -292,6 +305,15 @@ impl BaseDocument {
                  return;
              }
@@ -1952,6 +2040,14 @@ index 594745a..6d875e5 100644
              let mut damage = doc.nodes[node_id].damage().unwrap_or(ALL_DAMAGE);
              let _flags = doc.nodes[node_id].flags;
  
+@@ -500,6 +522,7 @@ impl BaseDocument {
+         state.physicalise_and_round_layout(root_element_id);
+         #[cfg(not(feature = "writing-mode"))]
+         state.round_layout(root_element_id);
++        self.nodes.bump_geometry_generation();
+ 
+         // println!("\n\n");
+         // taffy::print_tree(self, root_node_id)
 diff --git a/packages/blitz-dom/src/resolved_style.rs b/packages/blitz-dom/src/resolved_style.rs
 index 4e62593..e88257e 100644
 --- a/packages/blitz-dom/src/resolved_style.rs
@@ -2704,10 +2800,10 @@ index 528fb1b..7ccca26 100644
  
  #[derive(Debug, Clone, Copy, Default, PartialEq)]
 diff --git a/packages/blitz-dom/src/tree.rs b/packages/blitz-dom/src/tree.rs
-index d92a84a..37fc692 100644
+index d92a84a..df30ca6 100644
 --- a/packages/blitz-dom/src/tree.rs
 +++ b/packages/blitz-dom/src/tree.rs
-@@ -33,6 +33,9 @@ fn to_id(key: NodeKey) -> NodeId {
+@@ -33,11 +33,16 @@ fn to_id(key: NodeKey) -> NodeId {
  /// `None`, and indexing panics) instead of aliasing the new occupant.
  pub struct NodeTree {
      map: SlotMap<NodeKey, Node>,
@@ -2717,16 +2813,41 @@ index d92a84a..37fc692 100644
      /// Bumped whenever box geometry may have moved (layout ran or a scroll
      /// offset changed). Values derived from `final_layout()` (e.g. hoisted
      /// paint child offsets) are memoised against it. Starts at 1 so that a
-@@ -47,6 +50,8 @@ impl NodeTree {
+     /// stamp of 0 is never current.
+     geometry_generation: AtomicU64,
++    /// Bumped along with `geometry_generation`, and whenever transforms may have changed.
++    transform_generation: AtomicU64,
+     /// Scroll offset of the viewport (the root element scrolls the viewport,
+     /// so its offset lives here rather than on the node).
+     viewport_scroll: crate::Point<f64>,
+@@ -47,7 +52,10 @@ impl NodeTree {
      pub(crate) fn new() -> Self {
          Self {
              map: SlotMap::with_key(),
 +            #[cfg(not(target_pointer_width = "64"))]
 +            versions: Vec::new(),
              geometry_generation: AtomicU64::new(1),
++            transform_generation: AtomicU64::new(1),
              viewport_scroll: crate::Point::ZERO,
          }
-@@ -98,7 +103,28 @@ impl NodeTree {
+     }
+@@ -70,6 +78,15 @@ impl NodeTree {
+ 
+     pub(crate) fn bump_geometry_generation(&self) {
+         self.geometry_generation.fetch_add(1, Ordering::Relaxed);
++        self.bump_transform_generation();
++    }
++
++    pub fn transform_generation(&self) -> u64 {
++        self.transform_generation.load(Ordering::Relaxed)
++    }
++
++    pub(crate) fn bump_transform_generation(&self) {
++        self.transform_generation.fetch_add(1, Ordering::Relaxed);
+     }
+ 
+     /// The number of live nodes in the map.
+@@ -98,7 +115,28 @@ impl NodeTree {
  
      /// Insert a node constructed with knowledge of its own id.
      pub(crate) fn insert_with_key(&mut self, f: impl FnOnce(NodeId) -> Node) -> NodeId {

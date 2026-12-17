@@ -8,7 +8,11 @@ const MOST_POINTS: usize = 18;
 
 pub fn scale_of(t: &Affine) -> f64 {
     let c = t.as_coeffs();
-    (c[0].hypot(c[1]) + c[2].hypot(c[3])) / 2.0
+    (length(c[0], c[1]) + length(c[2], c[3])) / 2.0
+}
+
+fn length(x: f64, y: f64) -> f64 {
+    (x * x + y * y).sqrt()
 }
 
 pub fn is_upright(t: &Affine) -> bool {
@@ -22,6 +26,17 @@ pub fn rounded(shape: &impl Shape, t: Affine) -> Option<Rounded> {
     }
     if let Some(r) = shape.as_rect() {
         return Some((t.transform_rect_bbox(r), [0.0; 4]));
+    }
+    if let Some(r) = shape.as_rounded_rect() {
+        let (radii, k) = (r.radii(), scale_of(&t));
+        let corners = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ];
+        let corners = corners.map(|radius| (radius * k) as f32);
+        return Some((t.transform_rect_bbox(r.rect()), corners));
     }
     if let Some(path) = shape.as_path_slice() {
         return rounded_outline(path, t);
@@ -120,7 +135,7 @@ pub fn overhang(area: Rect, (rect, radii): &Rounded) -> f64 {
         .zip(radii)
         .map(|((x, y), radius)| {
             let r = *radius as f64;
-            ((r - x).max(0.0).hypot((r - y).max(0.0)) - r).max(0.0)
+            (length((r - x).max(0.0), (r - y).max(0.0)) - r).max(0.0)
         })
         .sum()
 }
