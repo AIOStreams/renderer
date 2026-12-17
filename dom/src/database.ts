@@ -5,7 +5,7 @@
 import { Blob, fromBase64, toBase64 } from './data';
 import { Event, EventTarget } from './events';
 import { expose } from './host';
-import type { Picture } from './pictures';
+import { keptPicture, type Picture } from './pictures';
 
 const waiting = new Map<number, (json: string | undefined) => void>();
 let lastId = 0;
@@ -52,6 +52,13 @@ function revive(_key: string, value: unknown): unknown {
   }
 }
 
+/** A record is as good as gone once a picture's file has been cleared. */
+async function isWhole(record: unknown): Promise<boolean> {
+  const pictures = Object.values(record ?? {}).flatMap((part) => (part instanceof Blob && part.picture ? [part.picture] : []));
+  const kept = await Promise.all(pictures.map(keptPicture));
+  return record !== null && kept.every(Boolean);
+}
+
 export class IDBRequest extends EventTarget {
   result: unknown = undefined;
   error: unknown = null;
@@ -93,7 +100,7 @@ export class IDBObjectStore {
   }
   get(key: unknown) {
     const found = ask('get', this.#place, JSON.stringify(key));
-    return this.transaction.request(found.then((value) => value ?? undefined));
+    return this.transaction.request(found.then(async (value) => ((await isWhole(value)) ? value : undefined)));
   }
   getAll() {
     return this.#ask('all');

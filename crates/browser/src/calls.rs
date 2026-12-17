@@ -231,9 +231,10 @@ fn load_picture(page: &mut Page, call: &Call) {
             script.call(c"hostPicture", &args);
         });
     };
-    match call.text_if_any(1) {
-        Some(url) => page.pictures.fetch(url.into(), done),
-        None => page.pictures.take_file(call.bytes(2).to_vec(), done),
+    match (call.text_if_any(1), call.text_if_any(3)) {
+        (Some(url), _) => page.pictures.fetch(url.into(), done),
+        (None, Some(name)) => page.pictures.recall(name.into(), done),
+        (None, None) => page.pictures.take_file(call.bytes(2).to_vec(), done),
     }
 }
 

@@ -96,26 +96,37 @@ impl Pictures {
     /// Fetches a picture unless it is on disk.
     pub fn fetch(&self, url: String, done: impl FnOnce(Option<Loaded>) + Send + 'static) {
         let this = self.clone();
+        self.fetches.run(move || done(this.find(url)));
+    }
+
+    pub fn recall(&self, name: String, done: impl FnOnce(Option<Loaded>) + Send + 'static) {
+        let this = self.clone();
         self.fetches.run(move || {
-            let name = name_for(&url);
-            let kept = [name.clone(), format!("{name}.svg")]
-                .into_iter()
-                .find_map(|name| Some((std::fs::read(this.cache.join(&name)).ok()?, name)));
-            let found = kept.or_else(|| {
-                let answer = this.client.send(&Request {
-                    method: "GET".into(),
-                    url,
-                    headers: "accept: image/webp,image/png,image/jpeg,*/*;q=0.5\n".into(),
-                    body: Vec::new(),
-                });
-                let answer = answer
-                    .ok()
-                    .filter(|r| r.status == 200 && !r.body.is_empty())?;
-                let name = this.write(name, &answer.body)?;
-                Some((answer.body, name))
-            });
-            done(found.and_then(|(file, name)| this.know(name, &file)));
+            let file = std::fs::read(this.cache.join(&name)).ok();
+            done(file.and_then(|file| this.know(name, &file)));
         });
+    }
+
+    fn find(&self, url: String) -> Option<Loaded> {
+        let name = name_for(&url);
+        let kept = [name.clone(), format!("{name}.svg")]
+            .into_iter()
+            .find_map(|name| Some((std::fs::read(self.cache.join(&name)).ok()?, name)));
+        let found = kept.or_else(|| {
+            let answer = self.client.send(&Request {
+                method: "GET".into(),
+                url,
+                headers: "accept: image/webp,image/png,image/jpeg,*/*;q=0.5\n".into(),
+                body: Vec::new(),
+            });
+            let answer = answer
+                .ok()
+                .filter(|r| r.status == 200 && !r.body.is_empty())?;
+            let name = self.write(name, &answer.body)?;
+            Some((answer.body, name))
+        });
+        let (file, name) = found?;
+        self.know(name, &file)
     }
 
     /// Takes a file the page has.
@@ -188,18 +199,10 @@ impl Pictures {
     }
 
     pub fn picture(&self, name: &str) -> Option<Picture> {
-        if name.starts_with(FOLDER) && !name.ends_with(".svg") && !self.is_known(name) {
-            // Saved by the page in an earlier run.
-            self.know(name.into(), &std::fs::read(self.cache.join(name)).ok()?)?;
-        }
         let store = self.store.lock().unwrap();
         let key = *store.keys.get(name)?;
         let (width, height) = store.entries.get(&key)?.size;
         Some(Picture { key, width, height })
-    }
-
-    fn is_known(&self, name: &str) -> bool {
-        self.store.lock().unwrap().keys.contains_key(name)
     }
 
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
@@ -234,9 +237,10 @@ impl paint::Pictures for Pictures {
         let path = self.cache.join(&entry.name);
         let store = self.store.clone();
         self.decodes.run(move || {
-            let pixels = decode(&path, size, blur);
+            // Without pixels it would be asked for on every frame.
+            let pixels = decode(&path, size, blur).unwrap_or_else(|| Pixels::clear(size));
             if let Some(entry) = store.lock().unwrap().entries.get_mut(&key) {
-                entry.decodes.insert(bits, pixels);
+                entry.decodes.insert(bits, Some(pixels));
             }
         });
         None

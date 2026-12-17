@@ -6,6 +6,17 @@ pub struct Pixels {
     pub opaque: bool,
 }
 
+impl Pixels {
+    pub fn clear((width, height): (u32, u32)) -> Self {
+        Self {
+            width,
+            height,
+            rgba: vec![0; width as usize * height as usize * 4],
+            opaque: false,
+        }
+    }
+}
+
 /// Where the painter gets pictures that the scene only knows the key of.
 pub trait Pictures {
     /// The picture, once it is decoded at about the size it is drawn at. `blur` is the standard deviation

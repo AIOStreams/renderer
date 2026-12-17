@@ -4,7 +4,7 @@ import { document } from './document';
 import { HTMLCanvasElement, type HTMLImageElement } from './elements';
 import { DOMException } from './exceptions';
 import { expose } from './host';
-import { loadPicture, type Picture } from './pictures';
+import { keptPicture, loadPicture } from './pictures';
 import { wake } from './tasks';
 import { URL } from './url';
 
@@ -52,8 +52,8 @@ const copyOf = (pixels: ImageData) => new ImageBitmap(pixels.width, pixels.heigh
 export async function createImageBitmap(source: Source): Promise<ImageBitmap> {
   if (source instanceof ImageData) return copyOf(source);
   if (source instanceof HTMLCanvasElement) return copyOf(pixelsOf(source));
-  let picture: Picture | null | undefined = source instanceof Blob ? source.picture : undefined;
-  picture ??= await loadPicture(source instanceof Blob ? URL.createObjectURL(source) : source.src);
+  const kept = source instanceof Blob && source.picture;
+  const picture = await (kept ? keptPicture(kept) : loadPicture(source instanceof Blob ? URL.createObjectURL(source) : source.src));
   const id = ++lastId;
   const size = picture && (await new Promise<{ width: number; height: number } | null>((resolve) => {
     waiting.set(id, resolve);
