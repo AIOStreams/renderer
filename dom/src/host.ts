@@ -20,6 +20,9 @@ interface Host {
   metrics(node: number): void;
   scrollTo(node: number, x: number, y: number): void;
   computedStyle(node: number, property: string): string;
+  supports(condition: string): boolean;
+  /** A line for each property on its way to another value: its name, a tab and that value. */
+  transitions(node: number): string;
   watchSize(node: number, isWatched: boolean): void;
   matches(node: number, selector: string): boolean;
   closest(node: number, selector: string): number;
@@ -35,6 +38,8 @@ interface Host {
   readBitmap(id: number, x: number, y: number, width: number, height: number, toWidth: number, toHeight: number): Uint8Array | undefined;
   closeBitmap(id: number): void;
   showCanvas(node: number, width: number, height: number, rgba: Uint8ClampedArray): string;
+  /** As a PNG. */
+  encodePicture(width: number, height: number, rgba: Uint8ClampedArray): Uint8Array;
   connect(id: number, url: string): void;
   send(id: number, text: string): void;
   disconnect(id: number): void;

@@ -1,4 +1,4 @@
-import { Element, HTML, reflect, reflectFlags } from './element';
+import { Element, HTML, SVGElement, reflect, reflectFlags } from './element';
 import { Event, EventTarget } from './events';
 import { DOMException } from './exceptions';
 import { Metric, metricOf } from './geometry';
@@ -215,6 +215,12 @@ export class HTMLMetaElement extends HTMLElement {}
 reflect(HTMLMetaElement, { name: 'name', content: 'content' });
 
 export class HTMLCanvasElement extends HTMLElement {
+  /** Set while it has been drawn on but has no copy. */
+  onCopy?: () => void;
+  override copy() {
+    super.copy();
+    this.onCopy?.();
+  }
   get width(): number {
     return Number.parseInt(this.getAttribute('width') ?? '', 10) || 300;
   }
@@ -315,6 +321,20 @@ reflect(HTMLImageElement, {
   crossOrigin: 'crossorigin',
   referrerPolicy: 'referrerpolicy',
 });
+
+/** `<image>` and `<feImage>`. */
+export class SVGImageElement extends SVGElement {
+  override readonly pictureAttribute = 'href';
+  protected override attributeChanged(name: string, value: string | null) {
+    if (name !== 'href' || !value) return;
+    void loadPicture(resolveUrl(value)).then((picture) => {
+      if (!picture || this.getAttribute('href') !== value) return;
+      this.picture = picture.name;
+      if (this.number) host.setAttribute(this.number, 'href', picture.name);
+      wake();
+    });
+  }
+}
 
 export const CLASSES: Record<string, new (tag: string) => HTMLElement> = {
   a: HTMLAnchorElement,

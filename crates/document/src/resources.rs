@@ -32,13 +32,20 @@ impl NetProvider for Provider {
     fn fetch(&self, _document: usize, request: Request, handler: Box<dyn NetHandler>) {
         let url = request.url.to_string();
         let name = request.url.path().trim_start_matches('/');
-        let file = match self.0.picture(name) {
-            Some(picture) => Some(picture.stand_in()),
-            None => self.0.read(name),
+        let file = if request.url.scheme() == "data" {
+            contents(&url)
+        } else {
+            let picture = self.0.picture(name);
+            picture.map_or_else(|| self.0.read(name), |p| Some(p.stand_in()))
         };
         match file {
             Some(file) => handler.bytes(url, Bytes::from(file)),
             None => handler.error(url, format!("no {name}")),
         }
     }
+}
+
+fn contents(url: &str) -> Option<Vec<u8>> {
+    let (contents, _) = data_url::DataUrl::process(url).ok()?.decode_to_vec().ok()?;
+    Some(contents)
 }

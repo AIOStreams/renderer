@@ -10,6 +10,8 @@ export function propertyOf(name: string): string {
   return kebab(name.replace(/^(webkit|moz|ms)(?=[A-Z])/, '-$1'));
 }
 
+export const nameOf = (property: string) => property.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+
 /** `a: b; c: url(x;y)` as pairs. */
 function parseDeclarations(text: string): [string, string][] {
   const pairs: [string, string][] = [];

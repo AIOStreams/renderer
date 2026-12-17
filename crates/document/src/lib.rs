@@ -1,4 +1,6 @@
 //! A page as the CSS engine sees it. Nodes go by numbers the caller gives them.
+#[cfg(feature = "system-fonts")]
+mod fonts;
 mod measure;
 mod resources;
 mod select;
@@ -23,8 +25,8 @@ pub const ROOT: u32 = 1;
 pub const HEAD: u32 = 2;
 pub const BODY: u32 = 3;
 
-/// A transition or an animation that ended by itself or was cancelled.
-pub struct Ended {
+/// A transition or an animation that began, ended by itself or was cancelled.
+pub struct Moved {
     pub node: u32,
     pub event: &'static str,
     /// The property or the animation.
@@ -53,6 +55,8 @@ impl Document {
             base_url: Some("file:///".into()),
             net_provider: Some(Arc::new(Provider(resources))),
             viewport: Some(Viewport::new(size.0, size.1, scale, ColorScheme::Dark)),
+            #[cfg(feature = "system-fonts")]
+            font_ctx: Some(fonts::system()),
             ..Default::default()
         };
         let empty = "<!doctype html><html><head></head><body></body></html>";
@@ -143,6 +147,10 @@ impl Document {
         self.is_settled = false;
     }
 
+    pub fn supports(&self, condition: &str) -> bool {
+        self.doc.css_supports_condition(condition)
+    }
+
     /// Fills a `<style>` that isn't in the page yet with a file's sheet.
     pub fn set_sheet(&mut self, number: u32, path: &str, css: &str) {
         let Some(id) = self.id(number) else { return };
@@ -227,15 +235,24 @@ impl Document {
         self.doc.is_animating()
     }
 
-    pub fn take_ended(&mut self) -> Vec<Ended> {
-        let mut ended = Vec::new();
+    pub fn take_moved(&mut self) -> Vec<Moved> {
+        let mut moved = Vec::new();
         while let Some(event) = self.doc.pop_pending_event() {
             let (kind, name, pseudo_element) = match &event.data {
+                DomEventData::TransitionStart(e) => {
+                    ("transitionstart", &e.property_name, &e.pseudo_element)
+                }
                 DomEventData::TransitionEnd(e) => {
                     ("transitionend", &e.property_name, &e.pseudo_element)
                 }
                 DomEventData::TransitionCancel(e) => {
                     ("transitioncancel", &e.property_name, &e.pseudo_element)
+                }
+                DomEventData::AnimationStart(e) => {
+                    ("animationstart", &e.animation_name, &e.pseudo_element)
+                }
+                DomEventData::AnimationCancel(e) => {
+                    ("animationcancel", &e.animation_name, &e.pseudo_element)
                 }
                 DomEventData::AnimationEnd(e) => {
                     ("animationend", &e.animation_name, &e.pseudo_element)
@@ -246,14 +263,14 @@ impl Document {
                 .number(Some(event.target))
                 .filter(|_| pseudo_element.is_empty())
             {
-                ended.push(Ended {
+                moved.push(Moved {
                     node,
                     event: kind,
                     name: name.to_string(),
                 });
             }
         }
-        ended
+        moved
     }
 
     pub fn paint(&mut self, scene: &mut impl anyrender::PaintScene) {

@@ -46,6 +46,12 @@ pub const ALL: &[(&str, Handler)] = &[
     ("computedStyle", |p, c| {
         c.give_text(&p.document.computed_style(c.node(0), c.text(1)))
     }),
+    ("supports", |p, c| {
+        c.give_bool(p.document.supports(c.text(0)))
+    }),
+    ("transitions", |p, c| {
+        c.give_text(&p.document.transitions(c.node(0)))
+    }),
     ("watchSize", |p, c| {
         p.document.watch_size(c.node(0), c.flag(1))
     }),
@@ -76,6 +82,7 @@ pub const ALL: &[(&str, Handler)] = &[
     ("readBitmap", read_bitmap),
     ("closeBitmap", |p, c| drop(p.bitmaps.remove(&c.node(0)))),
     ("showCanvas", show_canvas),
+    ("encodePicture", encode_picture),
     ("connect", |p, c| {
         p.sockets.connect(c.node(0), c.text(1).into())
     }),
@@ -112,7 +119,12 @@ pub const ALL: &[(&str, Handler)] = &[
 
 pub extern "C" fn handle(call: *mut RawCall, op: c_int) {
     let call = unsafe { Call::new(call) };
-    with(|page| ALL[op as usize].1(page, &call));
+    let (name, handler) = ALL[op as usize];
+    #[cfg(not(feature = "inspect"))]
+    let _ = name;
+    #[cfg(feature = "inspect")]
+    let _section = crate::trace::Section::begin(name);
+    with(|page| handler(page, &call));
 }
 
 fn some(node: u32) -> Option<u32> {
@@ -262,6 +274,15 @@ fn show_canvas(page: &mut Page, call: &Call) {
         .take_canvas(node, size, call.bytes(3).to_vec());
     page.document.set_attribute(node, "src", Some(&name));
     call.give_text(&name);
+}
+
+fn encode_picture(_: &mut Page, call: &Call) {
+    let mut file = std::io::Cursor::new(Vec::new());
+    let (width, height) = (call.number(0) as u32, call.number(1) as u32);
+    let picture = image::RgbaImage::from_raw(width, height, call.bytes(2).to_vec());
+    if picture.is_some_and(|p| p.write_to(&mut file, image::ImageFormat::Png).is_ok()) {
+        call.give_bytes(file.get_ref());
+    }
 }
 
 fn storage(page: &mut Page, call: &Call) {

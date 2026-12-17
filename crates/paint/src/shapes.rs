@@ -26,19 +26,8 @@ pub fn rounded(shape: &impl Shape, t: Affine) -> Option<Rounded> {
     if let Some(path) = shape.as_path_slice() {
         return rounded_outline(path, t);
     }
-    let r = shape.as_rounded_rect()?;
-    let k = scale_of(&t);
-    let radii = r.radii();
-    let radii = [
-        radii.top_left,
-        radii.top_right,
-        radii.bottom_right,
-        radii.bottom_left,
-    ];
-    Some((
-        t.transform_rect_bbox(r.rect()),
-        radii.map(|v| (v * k) as f32),
-    ))
+    // So rough that each corner is one curve. Only where the curves end matters.
+    rounded_outline(shape.to_path(1e3).elements(), t)
 }
 
 /// A path of one outline whose every point sits on the edges of the box around it.
@@ -116,4 +105,22 @@ pub fn is_closed(path: &[PathEl]) -> bool {
         (Some(a), Some(b)) => a.distance(b) < 1e-3,
         _ => true,
     }
+}
+
+/// How far a box's corners stick out of a rounded one, all four together.
+pub fn overhang(area: Rect, (rect, radii): &Rounded) -> f64 {
+    let corners = [
+        (area.x0 - rect.x0, area.y0 - rect.y0),
+        (rect.x1 - area.x1, area.y0 - rect.y0),
+        (rect.x1 - area.x1, rect.y1 - area.y1),
+        (area.x0 - rect.x0, rect.y1 - area.y1),
+    ];
+    corners
+        .iter()
+        .zip(radii)
+        .map(|((x, y), radius)| {
+            let r = *radius as f64;
+            ((r - x).max(0.0).hypot((r - y).max(0.0)) - r).max(0.0)
+        })
+        .sum()
 }

@@ -1,4 +1,6 @@
+import { Event, EventTarget } from './events';
 import { DOMException } from './exceptions';
+import { queueTask } from './tasks';
 import { blobOf } from './url';
 import type { Picture } from './pictures';
 
@@ -102,6 +104,27 @@ export class File extends Blob {
   constructor(parts: (Blob | Bytes | string)[], readonly name: string, options?: { type?: string; lastModified?: number }) {
     super(parts, options);
     this.lastModified = options?.lastModified ?? Date.now();
+  }
+}
+
+export class FileReader extends EventTarget {
+  result: string | ArrayBuffer | null = null;
+  readonly error = null;
+  #give(result: string | ArrayBuffer) {
+    queueTask(() => {
+      this.result = result;
+      this.dispatchEvent(new Event('load'));
+      this.dispatchEvent(new Event('loadend'));
+    });
+  }
+  readAsDataURL(file: Blob) {
+    this.#give(`data:${file.type || 'application/octet-stream'};base64,${toBase64(file.bytes)}`);
+  }
+  readAsText(file: Blob) {
+    this.#give(host.decode(file.bytes));
+  }
+  readAsArrayBuffer(file: Blob) {
+    this.#give(file.bytes.slice().buffer);
   }
 }
 

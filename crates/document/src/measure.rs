@@ -89,6 +89,16 @@ impl Document {
             .unwrap_or_default()
     }
 
+    /// What the node's properties are on their way to, each on a line after its name and a tab.
+    pub fn transitions(&mut self, number: u32) -> String {
+        self.settle();
+        let ends = self.id(number).map(|id| self.doc.transition_ends(id));
+        ends.unwrap_or_default()
+            .iter()
+            .map(|(name, end)| format!("{name}\t{end}\n"))
+            .collect()
+    }
+
     pub fn watch_size(&mut self, number: u32, is_watched: bool) {
         if is_watched {
             self.watched.insert(number, [f32::NAN; 4]);
@@ -137,7 +147,7 @@ fn rect_of(doc: &BaseDocument, id: NodeId) -> Option<Rect> {
     let mut to_page = Affine::IDENTITY;
     let mut at = Some(id);
     while let Some(node) = at.and_then(|id| tree.get(id)) {
-        let place = node.final_layout().location;
+        let place = node.placement();
         let [a, b, c, d, x, y] = node
             .transform()
             .as_deref()

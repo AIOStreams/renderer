@@ -1,5 +1,5 @@
 import { Element, HTML, SVG, SVGElement } from './element';
-import { CLASSES, HTMLElement, HTMLButtonElement, HTMLInputElement, type HTMLAnchorElement, type HTMLLabelElement, type HTMLScriptElement } from './elements';
+import { CLASSES, HTMLElement, HTMLButtonElement, HTMLInputElement, type HTMLAnchorElement, type HTMLLabelElement, type HTMLScriptElement, SVGImageElement } from './elements';
 import { Event, EventTarget } from './events';
 import { activeElement, forgetLost } from './focus';
 import { DOMRect } from './geometry';
@@ -140,7 +140,7 @@ export class Document extends ParentNode {
     return new (CLASSES[name] ?? HTMLElement)(name);
   }
   createElementNS(space: string | null, tag: string): Element {
-    if (space === SVG) return new SVGElement(tag);
+    if (space === SVG) return tag === 'image' || tag === 'feImage' ? new SVGImageElement(tag) : new SVGElement(tag);
     return space === HTML ? this.createElement(tag) : new Element(tag, space ?? '');
   }
   createTextNode(text: unknown) {

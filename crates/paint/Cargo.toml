@@ -11,4 +11,6 @@ anyrender.workspace = true
 glow.workspace = true
 kurbo.workspace = true
 peniko.workspace = true
+skrifa.workspace = true
 swash.workspace = true
+tiny-skia.workspace = true

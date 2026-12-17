@@ -357,15 +357,15 @@ impl Running {
         }
         self.script.call(c"hostFramePaint", &[]);
         let more = view.draw(now);
-        let (ended, resized) =
-            with(|page| (page.document.take_ended(), page.document.take_resized()));
-        for e in ended {
+        let (moved, resized) =
+            with(|page| (page.document.take_moved(), page.document.take_resized()));
+        for e in moved {
             let args = [
                 Arg::Number(e.node as f64),
                 Arg::Text(e.event),
                 Arg::Text(&e.name),
             ];
-            self.script.call(c"hostEnded", &args);
+            self.script.call(c"hostMoved", &args);
         }
         for r in resized {
             let numbers = [

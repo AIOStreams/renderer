@@ -72,7 +72,7 @@ expose({
     dropStrays();
   },
 
-  hostEnded(node: number, type: string, name: string) {
+  hostMoved(node: number, type: string, name: string) {
     const isAnimation = type.startsWith('animation');
     const Kind = isAnimation ? AnimationEvent : TransitionEvent;
     nodeOf(node)?.dispatchEvent(new Kind(type, { bubbles: true, [isAnimation ? 'animationName' : 'propertyName']: name }));

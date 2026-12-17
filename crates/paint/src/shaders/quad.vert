@@ -8,7 +8,8 @@ layout(location = 4) in vec4 aShape;
 layout(location = 5) in vec4 aRadii;
 layout(location = 6) in vec4 aClip;
 layout(location = 7) in vec4 aClipRadii;
-uniform vec2 uSize;
+// What pixels are scaled by, and what is added then.
+uniform vec4 uView;
 out vec2 vUv;
 out vec2 vPos;
 flat out lowp vec4 vColor;
@@ -27,5 +28,5 @@ void main() {
   vRadii = aRadii;
   vClip = aClip;
   vClipRadii = aClipRadii;
-  gl_Position = vec4(aPos.x / uSize.x * 2.0 - 1.0, 1.0 - aPos.y / uSize.y * 2.0, 0.0, 1.0);
+  gl_Position = vec4(aPos * uView.xy + uView.zw, 0.0, 1.0);
 }

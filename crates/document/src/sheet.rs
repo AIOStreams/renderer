@@ -4,8 +4,11 @@ const LAST_LATIN: u32 = 0x24F;
 /// A sheet as it goes in the page: addresses in it start from the page, not from its own folder, and
 /// faces without Latin letters are left out, as every face named is loaded at once.
 pub fn prepare(css: &str, path: &str) -> String {
-    // Stylo knows the prefixed name in Firefox alone.
-    let css = css.replace("-webkit-line-clamp", "line-clamp");
+    // Stylo knows these in Firefox alone.
+    let css = css
+        .replace("-webkit-line-clamp", "line-clamp")
+        .replace("content-visibility:hidden", "contain:strict")
+        .replace("content-visibility:visible", "contain:none");
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut out = String::with_capacity(css.len());
     let mut rest = css.as_str();

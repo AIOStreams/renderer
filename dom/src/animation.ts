@@ -3,7 +3,7 @@ import { document, Document } from './document';
 import { Element } from './element';
 import { Event, EventTarget } from './events';
 import { DOMException } from './exceptions';
-import { propertyOf } from './style';
+import { nameOf, propertyOf } from './style';
 import { currentFrame, run, wake } from './tasks';
 
 type Easing = (x: number) => number;
@@ -106,8 +106,56 @@ function tracksOf(keyframes: Keyframes): Map<string, Stop[]> {
   return tracks;
 }
 
-interface Timing {
-  id?: string;
+function framesOf(keyframes: Keyframes): Keyframe[] {
+  const common = { easing: 'linear', composite: 'replace' };
+  if (Array.isArray(keyframes)) return keyframes.map((frame, i) => ({ offset: i / (keyframes.length - 1 || 1), ...common, ...frame }));
+  const frames: Keyframe[] = [];
+  for (const [name, value] of Object.entries(keyframes)) {
+    if (NOT_PROPERTIES.has(name)) continue;
+    const values = listOf(value);
+    values.forEach((v, i) => (frames[i] = { offset: i / (values.length - 1 || 1), ...common, ...frames[i], [name]: v }));
+  }
+  return frames;
+}
+
+export class KeyframeEffect {
+  readonly #frames: Keyframe[];
+  constructor(
+    readonly target: Element | null,
+    keyframes: Keyframes,
+    readonly timing: Record<string, unknown> = {}
+  ) {
+    this.#frames = framesOf(keyframes);
+  }
+  getKeyframes() {
+    return this.#frames;
+  }
+  getTiming() {
+    return this.timing;
+  }
+  updateTiming() {}
+  getComputedTiming(): Record<string, unknown> {
+    return this.timing;
+  }
+}
+
+/** One of the sheet's own transitions, which can be looked at but not steered. */
+export class CSSTransition extends EventTarget {
+  readonly playState = 'running';
+  readonly effect: KeyframeEffect;
+  constructor(
+    target: Element,
+    readonly transitionProperty: string,
+    end: string
+  ) {
+    super();
+    this.effect = new KeyframeEffect(target, [{}, { [nameOf(transitionProperty)]: end }]);
+  }
+  cancel() {}
+  finish() {}
+}
+
+interface Timing {  id?: string;
   duration?: number | string;
   delay?: number;
   iterations?: number;
@@ -124,7 +172,7 @@ export class Animation extends EventTarget {
   readonly timeline = document.timeline;
   readonly ready = Promise.resolve(this);
   readonly finished: Promise<Animation>;
-  readonly effect;
+  readonly effect: KeyframeEffect;
   readonly element: Element;
   readonly #tracks: Map<string, Stop[]>;
   readonly #duration: number;
@@ -152,16 +200,11 @@ export class Animation extends EventTarget {
     this.finished = new Promise((resolve, reject) => (this.#settle = { resolve, reject }));
     this.finished.catch(() => undefined);
     const about = { delay, duration: this.#duration, fill, iterations, easing };
-    this.effect = {
-      target: element,
-      getKeyframes: () => [],
-      getTiming: () => about,
-      updateTiming() {},
-      getComputedTiming: () => {
-        const localTime = this.currentTime;
-        const progress = this.#progressAt(localTime - delay);
-        return { ...about, progress, localTime, activeDuration: this.#length, endTime: delay + this.#length };
-      },
+    this.effect = new KeyframeEffect(element, keyframes, about);
+    this.effect.getComputedTiming = () => {
+      const localTime = this.currentTime;
+      const progress = this.#progressAt(localTime - delay);
+      return { ...about, progress, localTime, activeDuration: this.#length, endTime: delay + this.#length };
     };
     running.add(this);
     // What is read before the first frame sees it at its start.
@@ -259,7 +302,11 @@ Object.assign(Element.prototype, {
     return new Animation(this, keyframes, options);
   },
   getAnimations(this: Element, options?: { subtree?: boolean }) {
-    return [...running].filter(({ element }) => element === this || (options?.subtree && this.contains(element)));
+    const own = this.number ? host.transitions(this.number).split('\n').filter(Boolean) : [];
+    return [
+      ...[...running].filter(({ element }) => element === this || (options?.subtree && this.contains(element))),
+      ...own.map((line) => new CSSTransition(this, ...(line.split('\t') as [string, string]))),
+    ];
   },
 });
 Object.assign(Document.prototype, { getAnimations: () => [...running] });

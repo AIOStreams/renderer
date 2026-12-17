@@ -1,5 +1,6 @@
 /* A 2D canvas for reading pictures and drawing pixels, which is all that apps here use one for. */
-import { Blob } from './data';
+import { Blob, toBase64 } from './data';
+import { document } from './document';
 import { HTMLCanvasElement, type HTMLImageElement } from './elements';
 import { DOMException } from './exceptions';
 import { expose } from './host';
@@ -65,6 +66,12 @@ export async function createImageBitmap(source: Source): Promise<ImageBitmap> {
 const canvases = new WeakMap<HTMLCanvasElement, ImageData>();
 const drawn = new Set<HTMLCanvasElement>();
 
+function noteDrawn(canvas: HTMLCanvasElement): void {
+  if (canvas.number) drawn.add(canvas);
+  else canvas.onCopy = () => drawn.add(canvas);
+  wake();
+}
+
 /** A canvas's pixels, cleared when its size changes. */
 function pixelsOf(canvas: HTMLCanvasElement): ImageData {
   const { width, height } = canvas;
@@ -79,8 +86,8 @@ function pixelsOf(canvas: HTMLCanvasElement): ImageData {
 /** Gives the host what was drawn since the last frame. */
 export function showCanvases(): void {
   for (const canvas of drawn) {
-    if (!canvas.number) continue;
     drawn.delete(canvas);
+    if (!canvas.number) continue;
     const { width, height, data } = pixelsOf(canvas);
     canvas.picture = host.showCanvas(canvas.number, width, height, data);
   }
@@ -101,10 +108,25 @@ function take(from: ImageData, x: number, y: number, width: number, height: numb
   return to;
 }
 
+/** Laid out in the page, where its fonts are. */
+function widthOf(text: string, font: string): number {
+  const span = document.createElement('span');
+  span.style.cssText = `position: absolute; visibility: hidden; white-space: pre; font: ${font}`;
+  span.textContent = text;
+  document.body.append(span);
+  const { width } = span.getBoundingClientRect();
+  span.remove();
+  return width;
+}
+
 export class CanvasRenderingContext2D {
   imageSmoothingEnabled = true;
   imageSmoothingQuality = 'low';
+  font = '10px sans-serif';
   constructor(readonly canvas: HTMLCanvasElement) {}
+  measureText(text: string) {
+    return { width: widthOf(text, this.font) };
+  }
   createImageData(width: number, height: number) {
     return new ImageData(width, height);
   }
@@ -118,8 +140,7 @@ export class CanvasRenderingContext2D {
       const start = row * from.width * 4;
       to.data.set(from.data.subarray(start, start + width * 4), ((y + row) * to.width + x) * 4);
     }
-    drawn.add(this.canvas);
-    wake();
+    noteDrawn(this.canvas);
   }
   clearRect(x: number, y: number, width: number, height: number) {
     this.putImageData(new ImageData(width, height), x, y);
@@ -145,5 +166,9 @@ Object.assign(HTMLCanvasElement.prototype, {
     const context = contexts.get(this) ?? new CanvasRenderingContext2D(this);
     contexts.set(this, context);
     return context;
+  },
+  toDataURL(this: HTMLCanvasElement) {
+    const { width, height, data } = pixelsOf(this);
+    return `data:image/png;base64,${toBase64(host.encodePicture(width, height, data))}`;
   },
 });

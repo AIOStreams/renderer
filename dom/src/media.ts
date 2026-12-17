@@ -41,7 +41,7 @@ function hasFeature(text: string): boolean {
   const [name, value] = text.split(':').map((part) => part.trim());
   const bound = /^(min|max)-(.+)$/.exec(name);
   if (bound) return COMPARISONS[bound[1] === 'min' ? '>=' : '<='](NUMBERS[bound[2]], toNumber(value));
-  return value === undefined ? (FEATURES[name] ?? 'none') !== 'none' : FEATURES[name] === value;
+  return value === undefined ? !['none', 'no-preference'].includes(FEATURES[name] ?? 'none') : FEATURES[name] === value;
 }
 
 function matches(query: string): boolean {

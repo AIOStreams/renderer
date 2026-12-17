@@ -45,8 +45,8 @@ Most of what a React app built for current browsers calls: the DOM with events, 
 
 What it lacks:
 
-- Blur on anything but pictures, and other CSS filters, blend modes and conic gradients
-- Colour emoji from the fonts of Android 13 and later
+- Blend modes, conic gradients, and filters other than blurs, shadows and those that change how strong colours are
+- Opacity for a group as a whole: each thing in it is see-through by itself, so what lies under another shows through
 - Workers, modules, WebAssembly, frames, and audio or video elements
 - File pickers, touch, text selection and accessibility
 
@@ -60,7 +60,7 @@ The page's tree is kept twice. `dom/` has the nodes scripts see, and each node i
 
 Pictures never enter JavaScript. The page has their names and sizes, and one is decoded when it is first drawn, at the size it is drawn at.
 
-Drawing uses no offscreen buffers, as those are what slow TVs have the least bandwidth for. Everything becomes quads in a few draw calls, with rounded corners, borders, shadows, clips and fading edges computed in one shader.
+Everything becomes quads in a few draw calls, with rounded corners, borders, shadows, clips and fading edges computed in one shader. Slow TVs have the least bandwidth for offscreen buffers, so only two things use them: what shows through an element with a `backdrop-filter`, and masks that are more than a gradient. Both are drawn before the screen is, and kept for as long as nothing in them changes.
 
 | Folder | What it holds |
 | --- | --- |

@@ -553,7 +553,9 @@ dependencies = [
  "blitz-html",
  "blitz-paint",
  "blitz-traits",
+ "data-url",
  "kurbo",
+ "parley",
 ]
 
 [[package]]
@@ -1451,7 +1453,9 @@ dependencies = [
  "glow",
  "kurbo",
  "peniko",
+ "skrifa",
  "swash",
+ "tiny-skia",
 ]
 
 [[package]]
@@ -2446,6 +2450,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tiny-skia"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "tiny-skia-path",
 ]
 
 [[package]]

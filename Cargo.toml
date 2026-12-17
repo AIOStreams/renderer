@@ -16,19 +16,23 @@ document = { path = "crates/document" }
 paint = { path = "crates/paint" }
 script = { path = "crates/script" }
 anyrender = "0.16"
-blitz-dom = { path = "sources/blitz/packages/blitz-dom", default-features = false, features = ["svg", "woff", "autofocus"] }
+blitz-dom = { path = "sources/blitz/packages/blitz-dom", default-features = false, features = ["svg", "woff", "autofocus", "floats"] }
 blitz-html = { path = "sources/blitz/packages/blitz-html" }
 blitz-paint = { path = "sources/blitz/packages/blitz-paint", default-features = false, features = ["svg"] }
 blitz-traits = { path = "sources/blitz/packages/blitz-traits" }
+data-url = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 glow = "0.18"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 jni-sys = "0.4"
 kurbo = "0.13"
 log = "0.4"
+parley = { version = "0.14", default-features = false, features = ["std"] }
 peniko = "0.6"
 rusqlite = { version = "0.37", features = ["bundled"] }
+skrifa = "0.50"
 swash = "0.2"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
 ureq = "3"

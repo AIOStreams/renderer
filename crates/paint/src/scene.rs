@@ -1,8 +1,10 @@
-use crate::atlas::{Atlas, Drawn};
+use crate::atlas::{self, Atlas, Drawn, Entry};
+use crate::glass::{Glass, Recipe, greyness, uncovered};
+use crate::offscreen::Part;
 use crate::painter::Hole;
 use crate::pictures::{blurred_id, id_of};
 use crate::ramps::Ramps;
-use crate::shapes::{Rounded, is_closed, is_upright, rounded, rounded_outline, scale_of};
+use crate::shapes::{Rounded, is_closed, is_upright, overhang, rounded, rounded_outline, scale_of};
 use anyrender::filters::FilterEffect;
 use anyrender::{
     AntiAliasing, BoxShadowKind, Filter, Glyph, GlyphPixelSnap, MaskMode, NonUniformRoundedRect,
@@ -22,6 +24,7 @@ const MASK: f32 = 1.0;
 const PICTURE: f32 = 2.0;
 const SHADOW: f32 = 3.0;
 const RADIAL: f32 = 4.0;
+const GLASS: f32 = 5.0;
 
 /// The half size that stands for no clip at all.
 const UNCLIPPED: f32 = 1e6;
@@ -61,6 +64,9 @@ pub struct Batch {
     pub masks: [MaskGradient; MASKS],
     /// One large picture without corners, which a lighter program draws.
     pub plain: bool,
+    pub glass: Option<u16>,
+    /// Its place in `Scene::cuts`.
+    pub cut: Option<u16>,
     pub first: u32,
     pub count: u32,
 }
@@ -69,6 +75,17 @@ pub struct Batch {
 struct Quad {
     picture: Option<u64>,
     masks: [MaskGradient; MASKS],
+    /// Its place in `Scene::glasses`. The picture is then how it bends what is behind it.
+    glass: Option<u16>,
+    /// Its place in `Scene::cuts`.
+    cut: Option<u16>,
+}
+
+/// A mask that is more than gradients across all of what it masks, so that it is drawn to a texture.
+pub struct Cut {
+    part: Part,
+    quads: Vec<Quad>,
+    vertices: Vec<Vertex>,
 }
 
 #[derive(Clone)]
@@ -88,6 +105,8 @@ pub struct Memory {
     pub ramps: Ramps,
     groups: HashMap<u64, Group>,
     frame: u64,
+    /// How often everything was forgotten, after which the same places hold something else.
+    pub generation: u64,
 }
 
 impl Memory {
@@ -106,6 +125,7 @@ impl Memory {
         self.atlas.clear();
         self.ramps = Ramps::default();
         self.groups.clear();
+        self.generation += 1;
     }
 }
 
@@ -134,12 +154,24 @@ enum LayerKind {
 }
 
 #[derive(Clone, Copy)]
+struct Shade {
+    offset: [f32; 2],
+    sigma: f32,
+    color: Color,
+}
+
+type Rounds = [Option<Rounded>; 2];
+
+#[derive(Clone, Copy)]
 struct Clip {
     rect: Rect,
-    round: Option<Rounded>,
+    /// The rounded boxes around it, the one that cuts the most off it first.
+    rounds: Rounds,
     alpha: f32,
-    /// What pictures in it are blurred by.
+    /// What pictures and glyphs in it are blurred by.
     blur: f32,
+    grey: f32,
+    shade: Option<Shade>,
     kind: LayerKind,
     /// The first quad drawn in it.
     first: usize,
@@ -149,9 +181,11 @@ impl Clip {
     fn open(rect: Rect, first: usize) -> Self {
         Self {
             rect,
-            round: None,
+            rounds: [None; 2],
             alpha: 1.0,
             blur: 0.0,
+            grey: 0.0,
+            shade: None,
             kind: LayerKind::Content,
             first,
         }
@@ -166,6 +200,8 @@ pub struct Scene<'a> {
     quads: Vec<Quad>,
     pub(crate) vertices: &'a mut Vec<Vertex>,
     pub(crate) pictures: HashMap<u64, PictureUse>,
+    pub(crate) glasses: Vec<Glass>,
+    pub(crate) cuts: Vec<Cut>,
     /// Layers whose filters or blending were left out.
     pub(crate) skipped_layers: u32,
     pub(crate) covered: f64,
@@ -176,8 +212,26 @@ fn centre(r: Rect) -> [f32; 4] {
     [c.x, c.y, r.width() / 2.0, r.height() / 2.0].map(|v| v as f32)
 }
 
-fn pack(c: Color, alpha: f32) -> [u8; 4] {
+fn placed(round: Option<Rounded>) -> ([f32; 4], [f32; 4]) {
+    round.map_or(
+        ([0.0, 0.0, UNCLIPPED, UNCLIPPED], [0.0; 4]),
+        |(rect, radii)| (centre(rect), radii),
+    )
+}
+
+fn box_of([x, y, half_width, half_height]: [f32; 4]) -> Rect {
+    let size = (half_width as f64 * 2.0, half_height as f64 * 2.0);
+    Rect::from_center_size((x as f64, y as f64), size)
+}
+
+fn greyed([r, g, b]: [f32; 3], grey: f32) -> [f32; 3] {
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    [r, g, b].map(|v| v + (luma - v) * grey)
+}
+
+fn pack(c: Color, alpha: f32, grey: f32) -> [u8; 4] {
     let [r, g, b, a] = c.components;
+    let [r, g, b] = greyed([r, g, b], grey);
     let a = a * alpha;
     [r * a, g * a, b * a, a].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
 }
@@ -210,13 +264,71 @@ fn circle_of(gradient: &Gradient, transform: Affine) -> Option<Affine> {
     (!is_flat).then(|| Affine::scale(1.0 / radius) * to_centre * transform.inverse())
 }
 
-/// The one filter that is drawn, and on pictures alone.
+/// Drawn on pictures and glyphs alone.
 fn blur_of(filter: &Filter) -> f32 {
     let blurs = filter.nodes().iter().filter_map(|node| match &node.effect {
         FilterEffect::GaussianBlur(blur) => Some(blur.std_deviation_x),
         _ => None,
     });
     blurs.fold(0.0, f32::max)
+}
+
+/// Those of the rounded boxes that cut something off a box's corners, the one that cuts the most first.
+fn tightest(area: Rect, rounds: [Option<Rounded>; 3]) -> Rounds {
+    let mut kept = [None; 2];
+    let mut by = [0.05; 2];
+    for round in rounds.into_iter().flatten() {
+        let cut = overhang(area, &round);
+        if cut > by[0] {
+            (kept, by) = ([Some(round), kept[0]], [cut, by[0]]);
+        } else if cut > by[1] {
+            (kept[1], by[1]) = (Some(round), cut);
+        }
+    }
+    kept
+}
+
+/// Gives the rounded boxes that cut a quad the two places it has for them: its clip, and its own shape
+/// when that is a box without corners that fills all there is to see.
+fn fit(
+    kind: f32,
+    shape: Rounded,
+    area: Rect,
+    [first, second]: Rounds,
+) -> (Rounded, Option<Rounded>) {
+    let is_shaped = kind != MASK && kind != SHADOW;
+    match first {
+        Some(round) if second.is_some() && is_shaped && shape.1 == [0.0; 4] => {
+            let seen = area.intersect(round.0).inflate(-0.5, -0.5);
+            if shape.0.union(seen) == shape.0 {
+                (round, second)
+            } else {
+                (shape, first)
+            }
+        }
+        _ => (shape, first),
+    }
+}
+/// Whether a filter draws a picture of its own, which is better left out than shown as what it was given.
+fn makes_its_own(filter: &Filter) -> bool {
+    let mut nodes = filter.nodes().iter();
+    nodes.any(|node| {
+        matches!(
+            node.effect,
+            FilterEffect::Turbulence(_) | FilterEffect::Flood(_)
+        )
+    })
+}
+
+fn shade_of(filter: &Filter, scale: f32) -> Option<Shade> {
+    filter.nodes().iter().find_map(|node| match &node.effect {
+        FilterEffect::DropShadow(shadow) => Some(Shade {
+            offset: [shadow.dx * scale, shadow.dy * scale],
+            sigma: shadow.std_deviation_x * scale,
+            color: shadow.color,
+        }),
+        _ => None,
+    })
 }
 
 /// What a quad shows, beside where it goes.
@@ -260,9 +372,15 @@ impl<'a> Scene<'a> {
             quads: Vec::with_capacity(1024),
             vertices,
             pictures: HashMap::new(),
+            glasses: Vec::new(),
+            cuts: Vec::new(),
             skipped_layers: 0,
             covered: 0.0,
         }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.vertices.len() / 4
     }
 
     pub(crate) fn ran_out_of_room(&self) -> bool {
@@ -281,16 +399,17 @@ impl<'a> Scene<'a> {
                 [0.0; 4],
             )
         });
-        let has_corners = radii.iter().any(|r| *r > 0.4);
+        let cut = parent.rect.intersect(rect);
         self.clips.push(Clip {
-            rect: parent.rect.intersect(rect),
-            round: if has_corners {
-                Some((rect, radii))
-            } else {
-                parent.round
-            },
+            rect: cut,
+            rounds: tightest(
+                cut,
+                [Some((rect, radii)), parent.rounds[0], parent.rounds[1]],
+            ),
             alpha: parent.alpha * alpha,
             blur: parent.blur,
+            grey: parent.grey,
+            shade: None,
             kind,
             first: self.quads.len(),
         });
@@ -306,16 +425,14 @@ impl<'a> Scene<'a> {
         }
         let u = |x: f64| (look.uv.x0 + (x - area.x0) / area.width() * look.uv.width()) as f32;
         let v = |y: f64| (look.uv.y0 + (y - area.y0) / area.height() * look.uv.height()) as f32;
-        let (clip_box, clip_radii) = match look.clip.or(clip.round) {
-            Some((r, radii)) => (centre(r), radii),
-            None => ([0.0, 0.0, UNCLIPPED, UNCLIPPED], [0.0; 4]),
-        };
+        let (shape, round) = fit(look.kind, look.shape, cut, clip.rounds);
+        let (clip_box, clip_radii) = placed(look.clip.or(round));
         let vertex = Vertex {
             color: look.color,
             kind: look.kind,
             blur: look.blur,
-            shape: centre(look.shape.0),
-            radii: look.shape.1,
+            shape: centre(shape.0),
+            radii: shape.1,
             clip: clip_box,
             clip_radii,
             ..Default::default()
@@ -336,6 +453,82 @@ impl<'a> Scene<'a> {
         self.quads.push(Quad {
             picture: look.picture,
             masks: Default::default(),
+            glass: None,
+            cut: None,
+        });
+    }
+
+    fn glass(&mut self, shape: &impl Shape, transform: Affine, alpha: f32, filter: &Filter) {
+        let Some((rect, radii)) = rounded(shape, transform) else {
+            self.skipped_layers += 1;
+            return;
+        };
+        let area = rect.intersect(self.clip().rect).expand();
+        if area.width() <= 0.0 || area.height() <= 0.0 {
+            return;
+        }
+        let recipe = Recipe::of(filter);
+        let scale = scale_of(&transform) as f32;
+        let first = self.quads.len();
+        let white = [(255.0 * self.clip().alpha * alpha + 0.5) as u8; 4];
+        let look = || Look {
+            uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+            ..Look::new(GLASS, white, (rect, radii))
+        };
+        // Half a pixel more around the box, for the shader to smooth its edge in.
+        let outer = rect.inflate(0.5, 0.5);
+        if recipe.maps.is_empty() {
+            self.quad(outer, look());
+        }
+        let places: Vec<Rect> = recipe
+            .maps
+            .iter()
+            .map(|(_, place)| transform.transform_rect_bbox(*place))
+            .collect();
+        for (((map, _), place), shown) in recipe.maps.iter().zip(&places).zip(uncovered(&places)) {
+            let id = id_of(&map.data);
+            self.pictures.entry(id).or_insert_with(|| PictureUse {
+                data: map.data.clone(),
+                width: map.width,
+                height: map.height,
+                drawn: (map.width, map.height),
+                blur: 0.0,
+            });
+            let grown = |at: f64, edge: f64, by: f64| {
+                if (at - edge).abs() < 0.01 {
+                    at + by
+                } else {
+                    at
+                }
+            };
+            let shown = Rect::new(
+                grown(shown.x0, rect.x0, -0.5),
+                grown(shown.y0, rect.y0, -0.5),
+                grown(shown.x1, rect.x1, 0.5),
+                grown(shown.y1, rect.y1, 0.5),
+            );
+            let across = |x: f64| (x - place.x0) / place.width();
+            let down = |y: f64| (y - place.y0) / place.height();
+            let look = Look {
+                uv: Rect::new(
+                    across(shown.x0),
+                    down(shown.y0),
+                    across(shown.x1),
+                    down(shown.y1),
+                ),
+                picture: Some(id),
+                ..look()
+            };
+            self.quad(shown, look);
+        }
+        for quad in &mut self.quads[first..] {
+            quad.glass = Some(self.glasses.len() as u16);
+        }
+        self.glasses.push(Glass {
+            behind: Part::blurred(area, recipe.blur * scale),
+            bend: recipe.bend * scale,
+            colors: recipe.colors,
+            first,
         });
     }
 
@@ -352,7 +545,7 @@ impl<'a> Scene<'a> {
 
     /// `outer` with `inner` cut out of it.
     fn ring(&mut self, outer: Rounded, inner: Rounded, color: Color) {
-        let color = pack(color, self.clip().alpha);
+        let color = pack(color, self.clip().alpha, self.clip().grey);
         let look = Look {
             clip: Some(inner),
             ..Look::new(SHADOW, color, outer)
@@ -374,7 +567,7 @@ impl<'a> Scene<'a> {
             Paint::Solid(color) => {
                 let look = Look {
                     uv: Rect::new(0.5, 0.0, 0.5, 0.0),
-                    ..Look::new(FILL, pack(*color, clip.alpha), shape)
+                    ..Look::new(FILL, pack(*color, clip.alpha, clip.grey), shape)
                 };
                 self.quad(area, look);
             }
@@ -435,6 +628,7 @@ impl<'a> Scene<'a> {
                         (rect.y1 - whole.y0) / whole.height(),
                     ),
                     picture: Some(id),
+                    blur: [clip.grey, 0.0],
                     ..Look::new(PICTURE, [white; 4], shape)
                 };
                 self.quad(rect, look);
@@ -445,18 +639,34 @@ impl<'a> Scene<'a> {
 
     fn fill_path(&mut self, path: &BezPath, rule: Fill, paint: &PaintRef<'_>, transform: Affine) {
         let Paint::Solid(color) = paint else { return };
-        let color = pack(*color, self.clip().alpha);
+        let color = pack(*color, self.clip().alpha, self.clip().grey);
         if color[3] == 0 {
             return;
         }
-        let Some(mask) = self.memory.atlas.path(path, rule, transform) else {
+        let at = transform.translation().floor();
+        let bounds = transform.transform_rect_bbox(path.bounding_box()) - at;
+        if bounds.width().max(bounds.height()) <= atlas::LARGEST {
+            if let Some(mask) = self.memory.atlas.path(path, rule, transform, None) {
+                let corner = at + Vec2::new(mask.left as f64, mask.top as f64);
+                self.mask_quad(mask, corner.to_point(), color);
+            }
             return;
-        };
-        let at = transform.translation();
-        let corner = Point::new(
-            at.x.floor() + mask.left as f64,
-            at.y.floor() + mask.top as f64,
-        );
+        }
+        let shown = bounds.intersect(self.clip().rect - at);
+        let tile = atlas::TILE as i32;
+        let first = |v: f64| (v.floor() as i32).div_euclid(tile);
+        for row in first(shown.y0)..=first(shown.y1) {
+            for column in first(shown.x0)..=first(shown.x1) {
+                let start = (column * tile, row * tile);
+                if let Some(mask) = self.memory.atlas.path(path, rule, transform, Some(start)) {
+                    let corner = at + Vec2::new(start.0 as f64, start.1 as f64);
+                    self.mask_quad(mask, corner.to_point(), color);
+                }
+            }
+        }
+    }
+
+    fn mask_quad(&mut self, mask: Entry, corner: Point, color: [u8; 4]) {
         let area = Rect::from_origin_size(corner, (mask.width as f64, mask.height as f64));
         let look = Look {
             uv: mask.uv(),
@@ -465,13 +675,18 @@ impl<'a> Scene<'a> {
         self.quad(area, look);
     }
 
-    /// Masks the quads already drawn in the layer it closes over.
-    fn mask(&mut self, paint: &PaintRef<'_>, transform: Affine) {
+    /// Masks the quads already drawn in the layer it closes over, if it is a gradient across all of it.
+    fn mask(&mut self, paint: &PaintRef<'_>, shape: Rect, transform: Affine) -> bool {
+        let mask = self.mask_layer();
         let Paint::Gradient(gradient) = paint else {
-            return;
+            return false;
         };
+        let whole = mask.rect.inflate(-0.5, -0.5);
+        if shape.union(whole) != shape || self.quads.len() > mask.first {
+            return false;
+        }
         let Some((a, b, c)) = line_of(gradient, transform) else {
-            return;
+            return false;
         };
         let mask = MaskGradient {
             a: a as f32,
@@ -489,6 +704,99 @@ impl<'a> Scene<'a> {
                 *slot = mask;
             }
         }
+        true
+    }
+
+    fn mask_layer(&self) -> Clip {
+        let outermost = self.clips.iter().find(|c| c.kind == LayerKind::Mask);
+        *outermost.unwrap()
+    }
+
+    fn cut(&mut self, mask: Clip) {
+        if self.quads.len() == mask.first {
+            return;
+        }
+        let quads = self.quads.split_off(mask.first);
+        let vertices = self.vertices.split_off(mask.first * 4);
+        let area = mask.rect.expand();
+        if area.width() <= 0.0 || area.height() <= 0.0 {
+            return;
+        }
+        let content = self.clip().first;
+        for quad in &mut self.quads[content..] {
+            quad.cut = quad.cut.or(Some(self.cuts.len() as u16));
+        }
+        self.cuts.push(Cut {
+            part: Part::sharp(area),
+            quads,
+            vertices,
+        });
+    }
+
+    fn cast(&mut self, first: usize, shade: Shade) {
+        let quads = self.quads.split_off(first);
+        let vertices = self.vertices.split_off(first * 4);
+        let [dx, dy] = shade.offset;
+        for (quad, corners) in quads.iter().zip(vertices.as_chunks::<4>().0) {
+            let [a, .., d] = corners;
+            let color = pack(shade.color, a.color[3] as f32 / 255.0, 0.0);
+            let mut quad = *quad;
+            let (mut area, mut uv) = ([a.pos, d.pos], [a.uv, d.uv]);
+            let mut cast = Vertex { color, ..*a };
+            if a.kind == MASK {
+                let place = |v: f32| (v * atlas::SIZE as f32).round() as u16;
+                let sharp = Entry {
+                    x: place(a.uv[0]),
+                    y: place(a.uv[1]),
+                    width: place(d.uv[0] - a.uv[0]),
+                    height: place(d.uv[1] - a.uv[1]),
+                    left: 0,
+                    top: 0,
+                };
+                let Some(blurred) = self.memory.atlas.blur(sharp, shade.sigma.max(0.3)) else {
+                    continue;
+                };
+                let margin = -blurred.left as f32;
+                area = [a.pos.map(|v| v - margin), d.pos.map(|v| v + margin)];
+                let place = blurred.uv();
+                uv = [[place.x0, place.y0], [place.x1, place.y1]].map(|p| p.map(|v| v as f32));
+            } else if a.kind == PICTURE {
+                let Some(sharp) = quad.picture.and_then(|id| self.pictures.get(&id)).cloned()
+                else {
+                    continue;
+                };
+                let id = blurred_id(id_of(&sharp.data), shade.sigma);
+                let blur = shade.sigma;
+                self.pictures
+                    .entry(id)
+                    .or_insert(PictureUse { blur, ..sharp });
+                quad.picture = Some(id);
+                // Only its outline is drawn, in the shadow's colour.
+                cast.blur = [0.0, 1.0];
+            } else if a.kind != SHADOW && a.kind != GLASS {
+                let reach = 3.0 * shade.sigma;
+                area = [a.pos.map(|v| v - reach), d.pos.map(|v| v + reach)];
+                cast.kind = SHADOW;
+                cast.blur = [shade.sigma, -1.0];
+            } else {
+                continue;
+            }
+            cast.shape[0] += dx;
+            cast.shape[1] += dy;
+            let [[x0, y0], [x1, y1]] = area.map(|[x, y]| [x + dx, y + dy]);
+            let [[u0, v0], [u1, v1]] = uv;
+            for (pos, uv) in [
+                ([x0, y0], [u0, v0]),
+                ([x1, y0], [u1, v0]),
+                ([x0, y1], [u0, v1]),
+                ([x1, y1], [u1, v1]),
+            ] {
+                self.vertices.push(Vertex { pos, uv, ..cast });
+            }
+            self.quads.push(quad);
+        }
+        self.quads.extend(quads);
+        self.vertices.extend(vertices);
     }
 
     /// Adds a group's quads where its parent has moved to, in the clip it is drawn in now.
@@ -523,17 +831,9 @@ impl<'a> Scene<'a> {
         self.memory.groups.insert(id, group);
     }
 
-    /// The quads' draw calls in order, joined wherever the state allows.
+    /// The quads' draw calls in order, from the last one that hides all before it.
     pub(crate) fn batches(&mut self, is_opaque: impl Fn(u64) -> bool) -> Vec<Batch> {
         let screen = self.clips[0].rect.area();
-        let area = |i: usize| {
-            let (a, d) = (&self.vertices[i * 4], &self.vertices[i * 4 + 3]);
-            ((d.pos[0] - a.pos[0]) * (d.pos[1] - a.pos[1])) as f64
-        };
-        let is_square = |i: usize| {
-            let v = &self.vertices[i * 4];
-            v.radii == [0.0; 4] && v.clip[2] == UNCLIPPED
-        };
         let hides_everything = |i: usize| {
             let (v, quad) = (&self.vertices[i * 4], &self.quads[i]);
             let solid = match quad.picture {
@@ -543,44 +843,63 @@ impl<'a> Scene<'a> {
             solid
                 && v.color[3] == 255
                 && quad.masks[0].row == 0
-                && is_square(i)
-                && area(i) >= screen - 1.0
+                && quad.cut.is_none()
+                && is_square(v)
+                && area_of(self.vertices, i) >= screen - 1.0
         };
         let first = (0..self.quads.len())
             .rev()
             .find(|&i| hides_everything(i))
             .unwrap_or(0);
-        let mut out: Vec<Batch> = Vec::with_capacity(64);
-        let mut covered = 0.0;
-        for (i, quad) in self.quads.iter().enumerate().skip(first) {
-            let area = area(i);
-            covered += area;
-            let plain =
-                self.vertices[i * 4].kind == PICTURE && is_square(i) && area > screen * 0.15;
-            if let Some(last) = out
-                .last_mut()
-                .filter(|b| !plain && !b.plain && b.masks == quad.masks)
-                && (last.picture.is_none()
-                    || quad.picture.is_none()
-                    || last.picture == quad.picture)
-            {
-                last.picture = last.picture.or(quad.picture);
-                last.count += 1;
-                continue;
-            }
-            out.push(Batch {
-                picture: quad.picture,
-                masks: quad.masks,
-                plain,
-                first: i as u32,
-                count: 1,
-            });
-        }
-        self.covered = covered;
-        out
+        let shown = first..self.quads.len();
+        self.covered = shown.map(|i| area_of(self.vertices, i)).sum();
+        join(&self.quads[first..], self.vertices, first, screen)
+    }
+
+    pub(crate) fn cut_batches(&mut self, mut cut: Cut) -> (Part, Vec<Batch>) {
+        let first = self.vertices.len() / 4;
+        self.vertices.append(&mut cut.vertices);
+        let batches = join(&cut.quads, self.vertices, first, f64::INFINITY);
+        (cut.part, batches)
     }
 }
 
+fn area_of(vertices: &[Vertex], quad: usize) -> f64 {
+    let (a, d) = (&vertices[quad * 4], &vertices[quad * 4 + 3]);
+    ((d.pos[0] - a.pos[0]) * (d.pos[1] - a.pos[1])) as f64
+}
+
+fn is_square(v: &Vertex) -> bool {
+    v.radii == [0.0; 4] && v.clip[2] == UNCLIPPED
+}
+
+fn join(quads: &[Quad], vertices: &[Vertex], first: usize, screen: f64) -> Vec<Batch> {
+    let mut out: Vec<Batch> = Vec::with_capacity(64);
+    for (quad, i) in quads.iter().zip(first..) {
+        let v = &vertices[i * 4];
+        let plain = v.kind == PICTURE && is_square(v) && area_of(vertices, i) > screen * 0.15;
+        let is_alike = |b: &Batch| {
+            b.masks == quad.masks && b.glass == quad.glass && b.cut == quad.cut && !b.plain
+        };
+        if let Some(last) = out.last_mut().filter(|b| !plain && is_alike(b))
+            && (last.picture.is_none() || quad.picture.is_none() || last.picture == quad.picture)
+        {
+            last.picture = last.picture.or(quad.picture);
+            last.count += 1;
+            continue;
+        }
+        out.push(Batch {
+            picture: quad.picture,
+            masks: quad.masks,
+            plain,
+            glass: quad.glass,
+            cut: quad.cut,
+            first: i as u32,
+            count: 1,
+        });
+    }
+    out
+}
 /// A kept quad moved, then cut and dimmed as the clip has it, or none of it when it is out of sight.
 fn replayed(corners: &[Vertex; 4], [dx, dy]: [f32; 2], clip: &Clip) -> Option<[Vertex; 4]> {
     let [a, b, c, d] = corners;
@@ -591,20 +910,35 @@ fn replayed(corners: &[Vertex; 4], [dx, dy]: [f32; 2], clip: &Clip) -> Option<[V
     if cx1 <= cx0 || cy1 <= cy0 {
         return None;
     }
+    let moved = |[x, y, w, h]: [f32; 4]| [x + dx, y + dy, w, h];
+    let mut shape = (moved(a.shape), a.radii);
+    let mut round = (a.clip, a.clip_radii);
+    if a.clip[2] < UNCLIPPED {
+        round.0 = moved(a.clip);
+    }
+    if clip.rounds[0].is_some() && a.kind != SHADOW {
+        let cut = Rect::new(cx0 as f64, cy0 as f64, cx1 as f64, cy1 as f64);
+        let own = (a.clip[2] < UNCLIPPED).then(|| (box_of(round.0), round.1));
+        let rounds = tightest(cut, [own, clip.rounds[0], clip.rounds[1]]);
+        let fitted = fit(a.kind, (box_of(shape.0), shape.1), cut, rounds);
+        shape = (centre(fitted.0.0), fitted.0.1);
+        round = placed(fitted.1);
+    }
     let mut out = *corners;
     for v in &mut out {
         v.pos = [v.pos[0] + dx, v.pos[1] + dy];
-        v.shape[0] += dx;
-        v.shape[1] += dy;
-        if v.clip[2] < UNCLIPPED {
-            v.clip[0] += dx;
-            v.clip[1] += dy;
-        } else if let Some((rect, radii)) = clip.round {
-            v.clip = centre(rect);
-            v.clip_radii = radii;
-        }
+        (v.shape, v.radii) = shape;
+        (v.clip, v.clip_radii) = round;
         if clip.alpha < 0.999 {
             v.color = v.color.map(|c| (c as f32 * clip.alpha + 0.5) as u8);
+        }
+        if clip.grey != 0.0 {
+            if v.kind == PICTURE {
+                v.blur[0] = 1.0 - (1.0 - v.blur[0]) * (1.0 - clip.grey);
+            }
+            let [r, g, b, a] = v.color.map(f32::from);
+            let [r, g, b] = greyed([r, g, b], clip.grey).map(|c| c.clamp(0.0, a));
+            v.color = [r, g, b, a].map(|c| (c + 0.5) as u8);
         }
     }
     if (cx0, cy0, cx1, cy1) != (x0, y0, x1, y1) {
@@ -682,13 +1016,23 @@ impl PaintScene for Scene<'_> {
         filter: Option<Arc<Filter>>,
         backdrop_filter: Option<Arc<Filter>>,
     ) {
-        if backdrop_filter.is_some() || blend.into().compose != Compose::SrcOver {
+        if blend.into().compose != Compose::SrcOver {
             self.skipped_layers += 1;
+        }
+        if let Some(filter) = backdrop_filter.filter(|_| self.clip().kind == LayerKind::Content) {
+            self.glass(clip, transform, alpha, &filter);
         }
         self.push(clip, transform, alpha, self.clip().kind);
         if let Some(filter) = filter {
+            let scale = scale_of(&transform) as f32;
             let layer = self.clips.last_mut().unwrap();
-            layer.blur = layer.blur.max(blur_of(&filter));
+            layer.blur = layer.blur.max(blur_of(&filter) * scale);
+            let grey = greyness(&Recipe::of(&filter).colors);
+            layer.grey = 1.0 - (1.0 - layer.grey) * (1.0 - grey);
+            layer.shade = shade_of(&filter, scale);
+            if makes_its_own(&filter) {
+                layer.alpha = 0.0;
+            }
         }
     }
 
@@ -707,7 +1051,13 @@ impl PaintScene for Scene<'_> {
     }
 
     fn pop_layer(&mut self) {
-        self.clips.pop();
+        let layer = self.clips.pop().unwrap();
+        if layer.kind == LayerKind::Mask && self.clip().kind == LayerKind::Content {
+            return self.cut(layer);
+        }
+        if let Some(shade) = layer.shade {
+            self.cast(layer.first, shade);
+        }
     }
 
     fn stroke<'b>(
@@ -752,17 +1102,13 @@ impl PaintScene for Scene<'_> {
     ) {
         let paint = brush.into();
         if self.clip().kind == LayerKind::Mask {
-            return self.mask(&paint, transform * brush_transform.unwrap_or_default());
-        }
-        let path;
-        let found = match rounded(shape, transform) {
-            Some(found) => Some(found),
-            None => {
-                path = shape.to_path(0.1);
-                rounded(&path, transform)
+            let bounds = transform.transform_rect_bbox(shape.bounding_box());
+            let brush = transform * brush_transform.unwrap_or_default();
+            if self.mask(&paint, bounds, brush) {
+                return;
             }
-        };
-        if let Some(found) = found {
+        }
+        if let Some(found) = rounded(shape, transform) {
             return self.fill_box(found, &paint, transform, brush_transform);
         }
         let path = shape.to_path(0.1);
@@ -809,7 +1155,7 @@ impl PaintScene for Scene<'_> {
         brush: impl Into<PaintRef<'b>>,
         brush_alpha: f32,
         transform: Affine,
-        _glyph_transform: Option<Affine>,
+        glyph_transform: Option<Affine>,
         glyphs: impl Iterator<Item = Glyph> + Clone,
         _anti_aliasing: AntiAliasing,
     ) {
@@ -817,11 +1163,12 @@ impl PaintScene for Scene<'_> {
             return;
         };
         let clip = self.clip();
-        let color = pack(color, clip.alpha * brush_alpha);
+        let color = pack(color, clip.alpha * brush_alpha, clip.grey);
         if color[3] == 0 {
             return;
         }
         let size = font_size as f64 * scale_of(&transform);
+        let slant = glyph_transform.map_or(0.0, |t| -t.as_coeffs()[2] as f32);
         for glyph in glyphs {
             let at = transform * Point::new(glyph.x as f64, glyph.y as f64);
             if at.x > clip.rect.x1 || at.x < clip.rect.x0 - size * 2.0 {
@@ -832,8 +1179,14 @@ impl PaintScene for Scene<'_> {
                 let corner = Point::new(at.x.floor() + left as f64, at.y.round() - top as f64);
                 Rect::from_origin_size(corner, (width as f64, height as f64))
             };
-            match atlas.glyph(font, glyph.id, size as f32, normalized_coords, at.x) {
-                Some(Drawn::Mask(mask)) => {
+            match atlas.glyph(font, glyph.id, size as f32, normalized_coords, slant, at.x) {
+                Some(Drawn::Mask(mut mask)) => {
+                    if clip.blur > 0.3 {
+                        match atlas.blur(mask, clip.blur) {
+                            Some(blurred) => mask = blurred,
+                            None => continue,
+                        }
+                    }
                     let area = place(mask.left, mask.top, mask.width as u32, mask.height as u32);
                     let look = Look {
                         uv: mask.uv(),
@@ -879,6 +1232,10 @@ impl PaintScene for Scene<'_> {
         shadow.rect = shadow.rect + offset;
         let caster = transform.transform_rect_bbox(box_shape.rect);
         let rect = transform.transform_rect_bbox(shadow.rect);
+        if inset && (shadow.rect.width() <= 0.0 || shadow.rect.height() <= 0.0) {
+            let whole = (caster, corners(box_shape, k));
+            return self.fill_box(whole, &Paint::Solid(color), transform, None);
+        }
         let sigma = std_dev * k;
         let reach = 3.0 * sigma + 1.0;
         let area = if inset {
@@ -896,7 +1253,7 @@ impl PaintScene for Scene<'_> {
             clip: Some((caster, corners(box_shape, k))),
             ..Look::new(
                 SHADOW,
-                pack(color, self.clip().alpha),
+                pack(color, self.clip().alpha, self.clip().grey),
                 (rect, corners(&shadow, k)),
             )
         };

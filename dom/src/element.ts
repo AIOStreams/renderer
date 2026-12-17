@@ -20,6 +20,7 @@ export class Element extends ParentNode {
   readonly attributeMap = new Map<string, string>();
   /** The name of the picture it shows. */
   picture = '';
+  readonly pictureAttribute: string = 'src';
   /** Whether a ResizeObserver watches it. */
   isSizeWatched = false;
   #style?: CSSStyleDeclaration;
@@ -40,9 +41,9 @@ export class Element extends ParentNode {
   override copy() {
     const { number } = this;
     host.createElement(number, this.localName, this.namespaceURI === SVG);
-    for (const [name, value] of this.attributeMap) if (!HANDLED.has(name)) host.setAttribute(number, name, value);
+    for (const [name, value] of this.attributeMap) if (!this.#isHandled(name)) host.setAttribute(number, name, value);
     if (this.#style?.length) host.setAttribute(number, 'style', this.#style.cssText);
-    if (this.picture) host.setAttribute(number, 'src', this.picture);
+    if (this.picture) host.setAttribute(number, this.pictureAttribute, this.picture);
     if (this.isSizeWatched) host.watchSize(number, true);
   }
   protected cloneSelf(): Node {
@@ -99,13 +100,16 @@ export class Element extends ParentNode {
     if (name === 'style') return void (this.style.cssText = '');
     if (this.attributeMap.has(name)) this.#changeAttribute(name, null);
   }
+  #isHandled(name: string) {
+    return HANDLED.has(name) || name === this.pictureAttribute;
+  }
   #changeAttribute(name: string, value: string | null) {
     const oldValue = this.attributeMap.get(name) ?? null;
     if (value === oldValue && name !== 'src') return;
     if (value === null) this.attributeMap.delete(name);
     else this.attributeMap.set(name, value);
     this.attributeChanged(name, value);
-    if (this.number && !HANDLED.has(name)) host.setAttribute(this.number, name, value ?? undefined);
+    if (this.number && !this.#isHandled(name)) host.setAttribute(this.number, name, value ?? undefined);
     if (isWatched()) changed(this, 'attributes', { attributeName: name, oldValue });
     wake();
   }

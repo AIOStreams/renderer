@@ -1,5 +1,7 @@
+use crate::layered;
 use kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use peniko::{Blob, Fill, FontData};
+use skrifa::raw::TableProvider;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use swash::scale::image::Content;
@@ -8,6 +10,11 @@ use swash::zeno::{self, Command, Format, Mask, Style, Vector};
 use swash::{CacheKey, FontRef};
 
 pub const SIZE: usize = 1024;
+/// Larger paths are kept in tiles.
+pub const TILE: u32 = 128;
+pub const LARGEST: f64 = 512.0;
+/// A wider one takes a lot of room and looks much the same.
+const WIDEST_BLUR: f32 = 10.0;
 
 #[derive(Clone, Copy)]
 pub struct Entry {
@@ -55,6 +62,15 @@ struct GlyphKey {
     size: u32,
     quarter: u8,
     coords: u64,
+    slant: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Face {
+    offset: u32,
+    key: CacheKey,
+    /// Whether it may have glyphs made of layers of gradients.
+    is_layered: bool,
 }
 
 #[derive(Default)]
@@ -69,8 +85,10 @@ pub struct Atlas {
     pub pixels: Vec<u8>,
     glyphs: HashMap<GlyphKey, Option<Drawn>>,
     paths: HashMap<u64, Option<Entry>>,
+    /// By where the sharp one is and how much they are blurred.
+    blurred: HashMap<(u16, u16, u16, u16, u16), Option<Entry>>,
     scaler: ScaleContext,
-    fonts: HashMap<(u64, u32), (u32, CacheKey)>,
+    faces: HashMap<(u64, u32), Face>,
     shelf: Shelf,
     /// The rows changed since the last upload.
     pub dirty: Option<(usize, usize)>,
@@ -83,8 +101,9 @@ impl Default for Atlas {
             pixels: vec![0; SIZE * SIZE],
             glyphs: HashMap::new(),
             paths: HashMap::new(),
+            blurred: HashMap::new(),
             scaler: ScaleContext::new(),
-            fonts: HashMap::new(),
+            faces: HashMap::new(),
             shelf: Shelf::default(),
             dirty: None,
             full: false,
@@ -101,6 +120,7 @@ impl Atlas {
     pub fn clear(&mut self) {
         self.glyphs.clear();
         self.paths.clear();
+        self.blurred.clear();
         self.pixels.fill(0);
         self.shelf = Shelf::default();
         self.dirty = Some((0, SIZE));
@@ -143,12 +163,14 @@ impl Atlas {
         })
     }
 
+    /// `slant` is how far it leans for each pixel up, for a font that has no italics.
     pub fn glyph(
         &mut self,
         font: &FontData,
         glyph: u32,
         size: f32,
         coords: &[i16],
+        slant: f32,
         x: f64,
     ) -> Option<Drawn> {
         let mut hasher = DefaultHasher::new();
@@ -161,19 +183,34 @@ impl Atlas {
             size: (size * 8.0) as u32,
             quarter,
             coords: hasher.finish(),
+            slant: slant.to_bits(),
         };
         if let Some(drawn) = self.glyphs.get(&key) {
             return drawn.clone();
         }
         let data = font.data.as_ref();
-        let (offset, cache) = *self.fonts.entry((key.font, font.index)).or_insert_with(|| {
-            let f = FontRef::from_index(data, font.index as usize).unwrap();
-            (f.offset, f.key)
+        let index = font.index;
+        let face = *self.faces.entry((key.font, index)).or_insert_with(|| {
+            let f = FontRef::from_index(data, index as usize).unwrap();
+            let layered = skrifa::FontRef::from_index(data, index);
+            Face {
+                offset: f.offset,
+                key: f.key,
+                is_layered: layered.is_ok_and(|f| f.colr().is_ok_and(|c| c.version() > 0)),
+            }
         });
+        if face.is_layered
+            && let Ok(font) = skrifa::FontRef::from_index(data, index)
+            && let Some(drawn) = layered::draw(&font, glyph, size, coords)
+        {
+            let drawn = Some(Drawn::Color(drawn));
+            self.glyphs.insert(key, drawn.clone());
+            return drawn;
+        }
         let font = FontRef {
             data,
-            offset,
-            key: cache,
+            offset: face.offset,
+            key: face.key,
         };
         let mut scaler = self
             .scaler
@@ -189,6 +226,7 @@ impl Atlas {
         ])
         .format(Format::Alpha)
         .offset(Vector::new(quarter as f32 / 4.0, 0.0))
+        .transform((slant != 0.0).then(|| zeno::Transform::new(1.0, 0.0, slant, 1.0, 0.0, 0.0)))
         .render(&mut scaler, glyph as u16);
         let drawn = image.and_then(|image| {
             if image.content != Content::Color {
@@ -207,8 +245,70 @@ impl Atlas {
         drawn
     }
 
-    /// A filled path, placed from the whole pixel its transform puts it at.
-    pub fn path(&mut self, path: &BezPath, rule: Fill, transform: Affine) -> Option<Entry> {
+    pub fn blur(&mut self, of: Entry, sigma: f32) -> Option<Entry> {
+        let sigma = sigma.min(WIDEST_BLUR);
+        let key = (of.x, of.y, of.width, of.height, (sigma * 4.0) as u16);
+        if let Some(blurred) = self.blurred.get(&key) {
+            return blurred.map(|b| Entry {
+                left: of.left + b.left,
+                top: of.top + b.top,
+                ..b
+            });
+        }
+        let margin = (sigma * 2.5).ceil() as usize;
+        let width = of.width as usize + 2 * margin;
+        let height = of.height as usize + 2 * margin;
+        let mut pixels = vec![0.0; width * height];
+        for row in 0..of.height as usize {
+            let from = (of.y as usize + row) * SIZE + of.x as usize;
+            let to = (row + margin) * width + margin;
+            for x in 0..of.width as usize {
+                pixels[to + x] = self.pixels[from + x] as f32;
+            }
+        }
+        let weights: Vec<f32> = (0..=margin)
+            .map(|i| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let sum = weights[0] + 2.0 * weights[1..].iter().sum::<f32>();
+        for (count, step, lines, next) in [(width, 1, height, width), (height, width, width, 1)] {
+            let sharp = pixels.clone();
+            for line in 0..lines {
+                for i in 0..count {
+                    let at = |i: usize| sharp[line * next + i * step];
+                    let near = (1..=margin).map(|d| {
+                        let before = if i >= d { at(i - d) } else { 0.0 };
+                        let after = if i + d < count { at(i + d) } else { 0.0 };
+                        (before + after) * weights[d]
+                    });
+                    pixels[line * next + i * step] = (at(i) * weights[0] + near.sum::<f32>()) / sum;
+                }
+            }
+        }
+        let data: Vec<u8> = pixels.iter().map(|v| (v + 0.5) as u8).collect();
+        let placement = zeno::Placement {
+            left: -(margin as i32),
+            top: margin as i32,
+            width: width as u32,
+            height: height as u32,
+        };
+        let blurred = self.place(placement, &data);
+        self.blurred.insert(key, blurred);
+        blurred.map(|b| Entry {
+            left: of.left + b.left,
+            top: of.top + b.top,
+            ..b
+        })
+    }
+
+    /// A filled path, placed from the whole pixel its transform puts it at, or the tile of it that starts
+    /// so far from there.
+    pub fn path(
+        &mut self,
+        path: &BezPath,
+        rule: Fill,
+        transform: Affine,
+        tile: Option<(i32, i32)>,
+    ) -> Option<Entry> {
         let [a, b, c, d, e, f] = transform.as_coeffs();
         let (qx, qy) = (quarter(e), quarter(f));
         let mut hasher = DefaultHasher::new();
@@ -222,7 +322,7 @@ impl Atlas {
         for v in [a, b, c, d] {
             ((v * 256.0) as i64).hash(&mut hasher);
         }
-        (qx, qy, rule == Fill::NonZero).hash(&mut hasher);
+        (qx, qy, rule == Fill::NonZero, tile).hash(&mut hasher);
         let key = hasher.finish();
         if let Some(entry) = self.paths.get(&key) {
             return *entry;
@@ -247,11 +347,14 @@ impl Atlas {
             Fill::NonZero => zeno::Fill::NonZero,
             Fill::EvenOdd => zeno::Fill::EvenOdd,
         };
-        let (data, placement) = Mask::new(commands.as_slice())
-            .style(Style::Fill(rule))
-            .format(Format::Alpha)
-            .render();
-        let entry = self.place(placement, &data);
+        let mut mask = Mask::new(commands.as_slice());
+        mask.style(Style::Fill(rule)).format(Format::Alpha);
+        if let Some((x, y)) = tile {
+            mask.size(TILE, TILE).offset((-x as f32, -y as f32));
+        }
+        let (data, placement) = mask.render();
+        let is_clear = tile.is_some() && data.iter().all(|v| *v == 0);
+        let entry = (!is_clear).then(|| self.place(placement, &data)).flatten();
         self.paths.insert(key, entry);
         entry
     }

@@ -1,0 +1,106 @@
+//! The system's fonts, for characters that the page's own lack.
+use blitz_dom::{BULLET_FONT, FontContext};
+use parley::fontique::{
+    Blob, Collection, CollectionOptions, FamilyId, FontInfoOverride, GenericFamily, Script,
+    SourceCache,
+};
+use std::sync::Arc;
+
+/// Families to try for a script, the best first. The system's own list leaves many of them out.
+const FOR_SCRIPTS: &[(&[u8; 4], &[&str])] = &[
+    (b"Arab", &["Noto Naskh Arabic UI", "Noto Naskh Arabic"]),
+    (b"Armn", &["Noto Sans Armenian"]),
+    (b"Beng", &["Noto Sans Bengali UI", "Noto Sans Bengali"]),
+    (b"Bopo", &["Noto Sans CJK TC", "Noto Sans CJK SC"]),
+    (b"Cyrl", &[]),
+    (
+        b"Deva",
+        &["Noto Sans Devanagari UI", "Noto Sans Devanagari"],
+    ),
+    (b"Ethi", &["Noto Sans Ethiopic"]),
+    (b"Geor", &["Noto Sans Georgian"]),
+    (b"Grek", &[]),
+    (b"Gujr", &["Noto Sans Gujarati UI", "Noto Sans Gujarati"]),
+    (b"Guru", &["Noto Sans Gurmukhi UI", "Noto Sans Gurmukhi"]),
+    (b"Hang", &["Noto Sans CJK KR"]),
+    (b"Hani", &["Noto Sans CJK SC", "Noto Sans CJK JP"]),
+    (b"Hebr", &["Noto Sans Hebrew"]),
+    (b"Hira", &["Noto Sans CJK JP"]),
+    (b"Kana", &["Noto Sans CJK JP"]),
+    (b"Khmr", &["Noto Sans Khmer UI", "Noto Sans Khmer"]),
+    (b"Knda", &["Noto Sans Kannada UI", "Noto Sans Kannada"]),
+    (b"Laoo", &["Noto Sans Lao UI", "Noto Sans Lao"]),
+    (b"Latn", &[]),
+    (b"Mlym", &["Noto Sans Malayalam UI", "Noto Sans Malayalam"]),
+    (b"Mymr", &["Noto Sans Myanmar UI", "Noto Sans Myanmar"]),
+    (b"Orya", &["Noto Sans Oriya UI", "Noto Sans Oriya"]),
+    (b"Sinh", &["Noto Sans Sinhala UI", "Noto Sans Sinhala"]),
+    (b"Taml", &["Noto Sans Tamil UI", "Noto Sans Tamil"]),
+    (b"Telu", &["Noto Sans Telugu UI", "Noto Sans Telugu"]),
+    (b"Thai", &["Noto Sans Thai UI", "Noto Sans Thai"]),
+    (b"Tibt", &["Noto Sans Tibetan", "Noto Serif Tibetan"]),
+    (b"Zyyy", &["Roboto"]),
+];
+
+/// Tried last for all of them, as symbols count as part of the text before them.
+const SYMBOLS: &[&str] = &[
+    "Noto Sans Symbols",
+    MORE_SYMBOLS,
+    "Noto Sans CJK JP",
+    "Droid Sans Mono",
+];
+
+/// A second file of the same family, which would never be looked in under that name.
+const MORE_SYMBOLS: &str = "Noto Sans Symbols 2";
+const MORE_SYMBOLS_FILE: &str = "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf";
+
+const GENERIC: &[(GenericFamily, &[&str])] = &[
+    (
+        GenericFamily::Monospace,
+        &["Droid Sans Mono", "Cutive Mono"],
+    ),
+    // The larger one has pictures of "no glyph" for flags.
+    (
+        GenericFamily::Emoji,
+        &["Noto Color Emoji Flags", "Noto Color Emoji"],
+    ),
+];
+
+pub fn system() -> FontContext {
+    let mut fonts = Collection::new(CollectionOptions {
+        shared: false,
+        system_fonts: true,
+    });
+    fonts.register_fonts(Blob::new(Arc::new(BULLET_FONT)), None);
+    if let Ok(file) = std::fs::read(MORE_SYMBOLS_FILE) {
+        let named = FontInfoOverride {
+            family_name: Some(MORE_SYMBOLS),
+            ..Default::default()
+        };
+        fonts.register_fonts(Blob::new(Arc::new(file)), Some(named));
+    }
+    for (kind, names) in GENERIC {
+        let mut found = ids(&mut fonts, names);
+        found.extend(fonts.generic_families(*kind));
+        fonts.set_generic_families(*kind, found.into_iter());
+    }
+    let symbols = ids(&mut fonts, SYMBOLS);
+    for (script, names) in FOR_SCRIPTS {
+        let script = Script::from_bytes(**script);
+        let mut found = ids(&mut fonts, names);
+        found.extend(fonts.fallback_families(script));
+        found.extend(&symbols);
+        fonts.set_fallbacks(script, found.into_iter());
+    }
+    FontContext {
+        collection: fonts,
+        source_cache: SourceCache::new_shared(),
+    }
+}
+
+fn ids(fonts: &mut Collection, names: &[&str]) -> Vec<FamilyId> {
+    names
+        .iter()
+        .filter_map(|name| fonts.family_id(name))
+        .collect()
+}

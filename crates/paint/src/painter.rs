@@ -1,7 +1,10 @@
+use crate::gl::{bytes_of, fill, program, texture};
+use crate::glass::Glass;
+use crate::offscreen::{Offscreen, Part, View};
 use crate::pictures::{Pictures, key_of, premultiplied};
 use crate::scene::{Batch, MASKS, Memory, PictureUse, Scene, Vertex};
 use crate::{atlas, ramps};
-use glow::{HasContext, PixelUnpackData};
+use glow::HasContext;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -9,46 +12,55 @@ use std::time::Instant;
 const PICTURE_BUDGET: usize = 64 << 20;
 
 const VERTEX: &str = include_str!("shaders/quad.vert");
+const SHARED: &str = include_str!("shaders/shared.frag");
 const QUADS: &str = include_str!("shaders/quad.frag");
 const PICTURE: &str = include_str!("shaders/picture.frag");
+const GLASS: &str = include_str!("shaders/glass.frag");
 
 struct Program {
     program: glow::Program,
-    size: Option<glow::UniformLocation>,
+    view: Option<glow::UniformLocation>,
     mask: Option<glow::UniformLocation>,
     masks: Option<glow::UniformLocation>,
+    is_cut: Option<glow::UniformLocation>,
+    cut_from: Option<glow::UniformLocation>,
+    cut_last: Option<glow::UniformLocation>,
 }
 
 impl Program {
     unsafe fn new(gl: &glow::Context, fragment: &str) -> Result<Self, String> {
         unsafe {
-            let program = gl.create_program()?;
-            for (kind, source) in [
-                (glow::VERTEX_SHADER, VERTEX),
-                (glow::FRAGMENT_SHADER, fragment),
-            ] {
-                let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, source);
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    return Err(gl.get_shader_info_log(shader));
-                }
-                gl.attach_shader(program, shader);
-            }
-            gl.link_program(program);
-            if !gl.get_program_link_status(program) {
-                return Err(gl.get_program_info_log(program));
-            }
-            gl.use_program(Some(program));
-            for (name, unit) in [("uPicture", 0), ("uAtlas", 1), ("uRamps", 2)] {
-                gl.uniform_1_i32(gl.get_uniform_location(program, name).as_ref(), unit);
-            }
+            let program = program(gl, VERTEX, &format!("{SHARED}{fragment}"))?;
             Ok(Self {
-                size: gl.get_uniform_location(program, "uSize"),
+                view: gl.get_uniform_location(program, "uView"),
                 mask: gl.get_uniform_location(program, "uMask"),
                 masks: gl.get_uniform_location(program, "uMasks"),
+                is_cut: gl.get_uniform_location(program, "uIsCut"),
+                cut_from: gl.get_uniform_location(program, "uCutFrom"),
+                cut_last: gl.get_uniform_location(program, "uCutLast"),
                 program,
             })
+        }
+    }
+}
+
+struct GlassParts {
+    from: Option<glow::UniformLocation>,
+    last: Option<glow::UniformLocation>,
+    bend: Option<glow::UniformLocation>,
+    colors: Option<glow::UniformLocation>,
+    added: Option<glow::UniformLocation>,
+}
+
+impl GlassParts {
+    unsafe fn new(gl: &glow::Context, program: glow::Program) -> Self {
+        let find = |name| unsafe { gl.get_uniform_location(program, name) };
+        Self {
+            from: find("uFrom"),
+            last: find("uLast"),
+            bend: find("uBend"),
+            colors: find("uColors"),
+            added: find("uAdded"),
         }
     }
 }
@@ -74,6 +86,13 @@ pub struct FrameStats {
     /// Pictures still being decoded.
     pub waiting: usize,
     pub skipped_layers: u32,
+    /// Masks, and what is behind glasses, that had to be drawn again.
+    pub redrawn: usize,
+}
+
+struct Parts {
+    glasses: Vec<Glass>,
+    cuts: Vec<(Part, Vec<Batch>)>,
 }
 
 /// Part of the page that is left clear, in device pixels.
@@ -93,6 +112,8 @@ pub struct Painter {
     gl: glow::Context,
     quads: Program,
     picture: Program,
+    glass: Program,
+    glass_parts: GlassParts,
     arrays: [(glow::VertexArray, glow::Buffer); BUFFERS],
     indices: glow::Buffer,
     indexed_quads: usize,
@@ -101,6 +122,8 @@ pub struct Painter {
     /// Drawn in place of a picture that isn't there yet.
     blank: glow::Texture,
     pictures: HashMap<u64, Held>,
+    behind: Offscreen,
+    cuts: Offscreen,
     memory: Memory,
     vertices: Vec<Vertex>,
     frame: u64,
@@ -113,6 +136,7 @@ impl Painter {
         unsafe {
             let quads = Program::new(&gl, QUADS)?;
             let picture = Program::new(&gl, PICTURE)?;
+            let glass = Program::new(&gl, GLASS)?;
             let indices = gl.create_buffer()?;
             let mut arrays = Vec::with_capacity(BUFFERS);
             for _ in 0..BUFFERS {
@@ -128,6 +152,8 @@ impl Painter {
             Ok(Self {
                 quads,
                 picture,
+                glass_parts: GlassParts::new(&gl, glass.program),
+                glass,
                 arrays: arrays.try_into().unwrap(),
                 indices,
                 indexed_quads: 0,
@@ -135,6 +161,8 @@ impl Painter {
                 ramps,
                 blank,
                 pictures: HashMap::new(),
+                behind: Offscreen::new(&gl)?,
+                cuts: Offscreen::new(&gl)?,
                 memory: Memory::default(),
                 vertices: Vec::new(),
                 frame: 0,
@@ -170,6 +198,12 @@ impl Painter {
         };
         let batches = scene.batches(|id| self.pictures.get(&id).is_some_and(|p| p.opaque));
         let wanted = std::mem::take(&mut scene.pictures);
+        let cuts = std::mem::take(&mut scene.cuts);
+        let parts = Parts {
+            glasses: std::mem::take(&mut scene.glasses),
+            cuts: cuts.into_iter().map(|cut| scene.cut_batches(cut)).collect(),
+        };
+        let end = scene.len();
         if let Some(hole) = hole {
             scene.hole(hole);
         }
@@ -186,12 +220,17 @@ impl Painter {
         unsafe {
             self.upload_shared();
             stats.waiting = self.upload_pictures(wanted, pictures);
-            self.submit(width, height, &batches);
+            self.upload_quads();
+            stats.redrawn = self.draw_cuts(&parts) + self.draw_behind(&parts, &batches);
+            self.clear_screen(width, height);
+            self.draw_batches(screen(width, height), &batches, &parts);
             if hole.is_some() {
-                self.cut(width, height, &batches);
+                self.cut(screen(width, height), end);
             }
         }
         self.let_go();
+        self.behind.let_go(&self.gl, self.frame);
+        self.cuts.let_go(&self.gl, self.frame);
         stats.submit_ms = started.elapsed().as_secs_f64() * 1e3;
         stats.pictures = self.pictures.len();
         stats.picture_mb = self.held() as f64 / 1e6;
@@ -311,10 +350,10 @@ impl Painter {
         }
     }
 
-    unsafe fn submit(&mut self, width: u32, height: u32, batches: &[Batch]) {
+    unsafe fn upload_quads(&mut self) {
         let gl = &self.gl;
+        let quads = self.vertices.len() / 4;
         unsafe {
-            let quads = self.vertices.len() / 4;
             if quads > self.indexed_quads {
                 self.indexed_quads = quads.next_power_of_two().max(2048);
                 let corners = |q: u32| [0, 1, 2, 2, 1, 3].map(|i| q * 4 + i);
@@ -335,28 +374,133 @@ impl Painter {
                 bytes_of(&self.vertices),
                 glow::STREAM_DRAW,
             );
-
-            gl.viewport(0, 0, width as i32, height as i32);
-            gl.clear_color(0.0, 0.0, 0.0, if self.see_through { 0.0 } else { 1.0 });
-            gl.clear(glow::COLOR_BUFFER_BIT);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
             gl.active_texture(glow::TEXTURE2);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.ramps));
             gl.active_texture(glow::TEXTURE0);
+        }
+    }
 
-            let mut drawing = None;
-            let mut masks = [None, None];
-            for batch in batches {
-                let program = if batch.plain {
-                    &self.picture
-                } else {
-                    &self.quads
+    unsafe fn set_backdrop(&self) {
+        let alpha = if self.see_through { 0.0 } else { 1.0 };
+        unsafe { self.gl.clear_color(0.0, 0.0, 0.0, alpha) };
+    }
+
+    unsafe fn draw_cuts(&mut self, parts: &Parts) -> usize {
+        let mut redrawn = 0;
+        for (i, (part, batches)) in parts.cuts.iter().enumerate() {
+            let key = self.key_of(part, batches);
+            if !self.cuts.is_stale(i, key, self.frame) {
+                continue;
+            }
+            redrawn += 1;
+            unsafe {
+                let Some(view) = self.cuts.begin(&self.gl, i, part) else {
+                    continue;
                 };
-                if drawing != Some(batch.plain) {
-                    drawing = Some(batch.plain);
+                self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                self.draw_part(view, batches, parts);
+            }
+        }
+        redrawn
+    }
+
+    unsafe fn draw_part(&mut self, view: View, batches: &[Batch], parts: &Parts) {
+        unsafe {
+            self.gl
+                .viewport(0, 0, view.width as i32, view.height as i32);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+            self.draw_batches(view.transform, batches, parts);
+        }
+    }
+
+    unsafe fn clear_screen(&self, width: u32, height: u32) {
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            self.gl.viewport(0, 0, width as i32, height as i32);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+    }
+
+    /// Draws what is behind each glass to a texture of its own before the screen is drawn at all, as
+    /// many GPUs are slow to read back what they are drawing. Says how many had changed.
+    unsafe fn draw_behind(&mut self, parts: &Parts, batches: &[Batch]) -> usize {
+        let mut redrawn = 0;
+        unsafe { self.set_backdrop() };
+        for (i, glass) in parts.glasses.iter().enumerate() {
+            let is_shown = batches.iter().any(|b| b.glass == Some(i as u16));
+            let count = batches.partition_point(|b| (b.first as usize) < glass.first);
+            let (below, part) = (&batches[..count], &glass.behind);
+            if !is_shown {
+                continue;
+            }
+            let key = self.key_of(part, below);
+            if !self.behind.is_stale(i, key, self.frame) {
+                continue;
+            }
+            redrawn += 1;
+            unsafe {
+                let Some(view) = self.behind.begin(&self.gl, i, part) else {
+                    continue;
+                };
+                self.draw_part(view, below, parts);
+                self.behind.finish(&self.gl, i, part);
+            }
+        }
+        redrawn
+    }
+    fn key_of(&self, part: &Part, batches: &[Batch]) -> u64 {
+        let mut key = Key(1);
+        let area = part.area;
+        let edges = [area.x0, area.y0, area.x1, area.y1].map(|v| v as f32);
+        key.add(bytes_of(&[edges]));
+        key.add(bytes_of(&[part.blur]));
+        key.add(&self.memory.generation.to_le_bytes());
+        for batch in batches {
+            let texture = batch
+                .picture
+                .and_then(|id| Some(self.pictures.get(&id)?.texture.0.get()));
+            let behind = batch.glass.map(|i| self.behind.key(i as usize));
+            let cut = batch.cut.map(|i| self.cuts.key(i as usize));
+            let mut is_new = true;
+            for quad in batch.first..batch.first + batch.count {
+                let corners = &self.vertices[quad as usize * 4..][..4];
+                let ([x0, y0], [x1, y1]) = (corners[0].pos, corners[3].pos);
+                if x1 <= edges[0] || y1 <= edges[1] || x0 >= edges[2] || y0 >= edges[3] {
+                    continue;
+                }
+                if std::mem::take(&mut is_new) {
+                    key.add(&texture.unwrap_or(0).to_le_bytes());
+                    key.add(&behind.unwrap_or(0).to_le_bytes());
+                    key.add(&cut.unwrap_or(0).to_le_bytes());
+                    for mask in batch.masks {
+                        key.add(bytes_of(&[mask.a, mask.b, mask.c, mask.row as f32]));
+                    }
+                }
+                key.add(bytes_of(corners));
+            }
+        }
+        key.0
+    }
+
+    unsafe fn draw_batches(&mut self, view: [f32; 4], batches: &[Batch], parts: &Parts) {
+        let gl = &self.gl;
+        let mut drawing = None;
+        let mut masks = [None; 3];
+        let mut cuts = [None; 3];
+        for batch in batches {
+            let kind = match (batch.glass, batch.plain) {
+                (Some(_), _) => 2,
+                (None, true) => 1,
+                (None, false) => 0,
+            };
+            let program = [&self.quads, &self.picture, &self.glass][kind];
+            unsafe {
+                if drawing != Some(kind) {
+                    drawing = Some(kind);
                     gl.use_program(Some(program.program));
-                    gl.uniform_2_f32(program.size.as_ref(), width as f32, height as f32);
+                    gl.uniform_4_f32_slice(program.view.as_ref(), &view);
                 }
                 if let Some(id) = batch.picture {
                     let texture = self.pictures.get_mut(&id).map(|p| {
@@ -365,7 +509,28 @@ impl Painter {
                     });
                     gl.bind_texture(glow::TEXTURE_2D, Some(texture.unwrap_or(self.blank)));
                 }
-                let set = &mut masks[batch.plain as usize];
+                if let Some(i) = batch.glass {
+                    let i = i as usize;
+                    let bends = batch.picture.is_some();
+                    let glass = &parts.glasses[i];
+                    if !show_glass(gl, &self.glass_parts, &self.behind, i, glass, bends) {
+                        continue;
+                    }
+                }
+                if cuts[kind] != Some(batch.cut) {
+                    cuts[kind] = Some(batch.cut);
+                    let cut = batch.cut.map(|i| i as usize);
+                    let place = cut.and_then(|i| self.cuts.place(i, &parts.cuts[i].0));
+                    gl.uniform_1_i32(program.is_cut.as_ref(), place.is_some() as i32);
+                    if let Some(place) = place {
+                        gl.active_texture(glow::TEXTURE4);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(place.texture));
+                        gl.active_texture(glow::TEXTURE0);
+                        gl.uniform_4_f32_slice(program.cut_from.as_ref(), &place.from);
+                        gl.uniform_2_f32_slice(program.cut_last.as_ref(), &place.last);
+                    }
+                }
+                let set = &mut masks[kind];
                 if *set != Some(batch.masks) {
                     *set = Some(batch.masks);
                     let count = batch.masks.iter().filter(|m| m.row > 0).count();
@@ -382,21 +547,69 @@ impl Painter {
         }
     }
 
-    /// Clears what the quads after the last batch cover.
-    unsafe fn cut(&self, width: u32, height: u32, batches: &[Batch]) {
+    unsafe fn cut(&self, view: [f32; 4], first: usize) {
         let gl = &self.gl;
-        let first = batches.last().map_or(0, |b| b.first + b.count) as i32;
-        let count = (self.vertices.len() / 4) as i32 - first;
+        let count = (self.vertices.len() / 4 - first) as i32;
+        let first = first as i32;
         unsafe {
             gl.use_program(Some(self.quads.program));
-            gl.uniform_2_f32(self.quads.size.as_ref(), width as f32, height as f32);
+            gl.uniform_4_f32_slice(self.quads.view.as_ref(), &view);
             gl.uniform_1_i32(self.quads.masks.as_ref(), 0);
+            gl.uniform_1_i32(self.quads.is_cut.as_ref(), 0);
             gl.blend_func(glow::ZERO, glow::ONE_MINUS_SRC_ALPHA);
             gl.draw_elements(glow::TRIANGLES, count * 6, glow::UNSIGNED_INT, first * 24);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         }
     }
 }
+
+/// Where the vertex shader puts pixels for the whole screen, whose rows OpenGL counts from the bottom.
+fn screen(width: u32, height: u32) -> [f32; 4] {
+    [2.0 / width as f32, -2.0 / height as f32, -1.0, 1.0]
+}
+
+unsafe fn show_glass(
+    gl: &glow::Context,
+    parts: &GlassParts,
+    behind: &Offscreen,
+    index: usize,
+    glass: &Glass,
+    bends: bool,
+) -> bool {
+    let Some(place) = behind.place(index, &glass.behind) else {
+        return false;
+    };
+    let colors: [[f32; 4]; 4] =
+        std::array::from_fn(|column| std::array::from_fn(|row| glass.colors[row][column]));
+    let added: [f32; 4] = std::array::from_fn(|row| glass.colors[row][4]);
+    let bend = if bends { glass.bend } else { 0.0 };
+    unsafe {
+        gl.active_texture(glow::TEXTURE3);
+        gl.bind_texture(glow::TEXTURE_2D, Some(place.texture));
+        gl.active_texture(glow::TEXTURE0);
+        gl.uniform_4_f32_slice(parts.from.as_ref(), &place.from);
+        gl.uniform_2_f32_slice(parts.last.as_ref(), &place.last);
+        gl.uniform_1_f32(parts.bend.as_ref(), bend);
+        gl.uniform_matrix_4_f32_slice(parts.colors.as_ref(), false, colors.as_flattened());
+        gl.uniform_4_f32_slice(parts.added.as_ref(), &added);
+    }
+    true
+}
+
+struct Key(u64);
+
+impl Key {
+    fn add(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        let mut last = [0; 8];
+        last[..rest.len()].copy_from_slice(rest);
+        for word in words.iter().chain([&last]) {
+            let mixed = self.0.rotate_left(5) ^ u64::from_le_bytes(*word);
+            self.0 = mixed.wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+}
+
 unsafe fn vertex_array(
     gl: &glow::Context,
     indices: glow::Buffer,
@@ -429,49 +642,4 @@ unsafe fn vertex_array(
         }
         Ok((array, buffer))
     }
-}
-
-/// A new texture, left bound.
-unsafe fn texture(
-    gl: &glow::Context,
-    format: u32,
-    width: u32,
-    height: u32,
-) -> Result<glow::Texture, String> {
-    unsafe {
-        let texture = gl.create_texture()?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        gl.tex_storage_2d(glow::TEXTURE_2D, 1, format, width as i32, height as i32);
-        for (name, value) in [
-            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-        ] {
-            gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
-        }
-        Ok(texture)
-    }
-}
-
-/// Fills whole rows of the bound texture, from `row` on.
-unsafe fn fill(gl: &glow::Context, row: usize, width: u32, height: u32, format: u32, data: &[u8]) {
-    let data = PixelUnpackData::Slice(Some(data));
-    unsafe {
-        gl.tex_sub_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            0,
-            row as i32,
-            width as i32,
-            height as i32,
-            format,
-            glow::UNSIGNED_BYTE,
-            data,
-        )
-    };
-}
-
-fn bytes_of<T: Copy>(v: &[T]) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), size_of_val(v)) }
 }

@@ -78,10 +78,17 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
             cache: PathBuf::from(text(env, cache)),
             data: PathBuf::from(text(env, data)),
             is_see_through,
-            flags: String::new(),
+            flags: flags(),
         })
     };
     Box::into_raw(Box::new(handle)) as jlong
+}
+
+fn flags() -> String {
+    #[cfg(feature = "inspect")]
+    return std::fs::read_to_string("/data/local/tmp/renderer-flags").unwrap_or_default();
+    #[cfg(not(feature = "inspect"))]
+    String::new()
 }
 
 /// `handle` is what `start` returned, until `stop` is given it.
