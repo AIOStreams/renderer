@@ -4,10 +4,11 @@ use crate::drawing::{
     Clip, Cut, Drawing, FILL, GLASS, Inner, MASK, MaskGradient, PICTURE, PictureUse, Place, Quad,
     RADIAL, SHADOW, Vertex,
 };
-use crate::glass::{Glass, Recipe, greyed, greyness, uncovered};
+use crate::glass::{Glass, Recipe, uncovered};
 use crate::pictures::{blurred_id, id_of};
 use crate::recorder::Memory;
 use crate::shapes::{Rounded, is_closed, is_upright, rounded, rounded_outline, scale_of};
+use crate::tint::Tint;
 use anyrender::filters::FilterEffect;
 use anyrender::{
     AntiAliasing, BoxShadowKind, Filter, Glyph, GlyphPixelSnap, MaskMode, Motion,
@@ -87,11 +88,12 @@ pub struct Scene<'a> {
     /// Layers whose filters or blending were left out.
     skipped_layers: u32,
 }
-fn pack(c: Color, alpha: f32, grey: f32) -> [u8; 4] {
+
+fn pack(c: Color, alpha: f32, tint: &Tint) -> [u8; 4] {
     let [r, g, b, a] = c.components;
-    let [r, g, b] = greyed([r, g, b], grey);
     let a = a * alpha;
-    [r * a, g * a, b * a, a].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+    let color = tint.apply([r * a, g * a, b * a, a]);
+    color.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
 }
 
 fn corners(r: &NonUniformRoundedRect, scale: f64) -> [f32; 4] {
@@ -173,6 +175,7 @@ struct Look {
     shape: Rounded,
     blur: [f32; 2],
     picture: Option<u64>,
+    tint: Option<Tint>,
     /// In place of the layer's own.
     clip: Option<Rounded>,
 }
@@ -186,6 +189,7 @@ impl Look {
             shape,
             blur: [0.0; 2],
             picture: None,
+            tint: None,
             clip: None,
         }
     }
@@ -275,7 +279,7 @@ impl<'a> Scene<'a> {
                 rect: cut,
                 rounds: tightest(cut, [Some((rect, radii)), first, second]),
                 alpha: parent.alpha * alpha,
-                grey: parent.grey,
+                tint: parent.tint,
             },
             blur,
             shade: None,
@@ -320,6 +324,7 @@ impl<'a> Scene<'a> {
         }
         self.drawing.quads.push(Quad {
             picture: look.picture,
+            tint: look.tint,
             ..Default::default()
         });
     }
@@ -400,7 +405,7 @@ impl<'a> Scene<'a> {
 
     /// `outer` with `inner` cut out of it.
     fn ring(&mut self, outer: Rounded, inner: Rounded, color: Color) {
-        let color = pack(color, self.clip().alpha, self.clip().grey);
+        let color = pack(color, self.clip().alpha, &self.clip().tint);
         let look = Look {
             clip: Some(inner),
             ..Look::new(SHADOW, color, outer)
@@ -438,7 +443,7 @@ impl<'a> Scene<'a> {
             Paint::Solid(color) => {
                 let look = Look {
                     uv: Rect::new(0.5, 0.0, 0.5, 0.0),
-                    ..Look::new(FILL, pack(*color, clip.alpha, clip.grey), shape)
+                    ..Look::new(FILL, pack(*color, clip.alpha, &clip.tint), shape)
                 };
                 self.quad(area, look);
             }
@@ -450,6 +455,7 @@ impl<'a> Scene<'a> {
                     let row = self.memory.ramps.row(gradient) as f32;
                     let look = Look {
                         blur: [row, 0.0],
+                        tint: Some(clip.tint),
                         ..Look::new(RADIAL, white, shape)
                     };
                     self.quad(area, look);
@@ -466,7 +472,11 @@ impl<'a> Scene<'a> {
                     return self.fill_box(shape, &Paint::Solid(middle), transform, None);
                 };
                 let row = self.memory.ramps.row(gradient) as f32;
-                self.quad(area, Look::new(FILL, white, shape));
+                let look = Look {
+                    tint: Some(clip.tint),
+                    ..Look::new(FILL, white, shape)
+                };
+                self.quad(area, look);
                 for v in &mut self.drawing.vertices[first..] {
                     v.uv = [(a * v.pos[0] as f64 + b * v.pos[1] as f64 + c) as f32, row];
                 }
@@ -499,7 +509,7 @@ impl<'a> Scene<'a> {
                         (rect.y1 - whole.y0) / whole.height(),
                     ),
                     picture: Some(id),
-                    blur: [clip.grey, 0.0],
+                    tint: Some(clip.tint),
                     ..Look::new(PICTURE, [white; 4], shape)
                 };
                 self.quad(rect, look);
@@ -510,7 +520,7 @@ impl<'a> Scene<'a> {
 
     fn fill_path(&mut self, path: &BezPath, rule: Fill, paint: &PaintRef<'_>, transform: Affine) {
         let Paint::Solid(color) = paint else { return };
-        let color = pack(*color, self.clip().alpha, self.clip().grey);
+        let color = pack(*color, self.clip().alpha, &self.clip().tint);
         if color[3] == 0 {
             return;
         }
@@ -612,8 +622,11 @@ impl<'a> Scene<'a> {
         let [dx, dy] = shade.offset;
         for (quad, corners) in quads.iter().zip(vertices.as_chunks::<4>().0) {
             let [a, .., d] = corners;
-            let color = pack(shade.color, a.color[3] as f32 / 255.0, 0.0);
-            let mut quad = *quad;
+            let color = pack(shade.color, a.color[3] as f32 / 255.0, &Tint::NONE);
+            let mut quad = Quad {
+                tint: None,
+                ..*quad
+            };
             let (mut area, mut uv) = ([a.pos, d.pos], [a.uv, d.uv]);
             let mut cast = Vertex { color, ..*a };
             if a.kind == MASK {
@@ -745,8 +758,9 @@ impl PaintScene for Scene<'_> {
             let scale = scale_of(&transform) as f32;
             let layer = self.layers.last_mut().unwrap();
             layer.blur = layer.blur.max(blur_of(&filter) * scale);
-            let grey = greyness(&Recipe::of(&filter).colors);
-            layer.clip.grey = 1.0 - (1.0 - layer.clip.grey) * (1.0 - grey);
+            let colors = Recipe::of(&filter).colors;
+            layer.clip.tint = layer.clip.tint.after(&Tint::of(&colors));
+            layer.clip.alpha *= colors[3][3];
             layer.shade = shade_of(&filter, scale);
             if makes_its_own(&filter) {
                 layer.clip.alpha = 0.0;
@@ -881,7 +895,7 @@ impl PaintScene for Scene<'_> {
             return;
         };
         let Layer { clip, blur, .. } = self.layer();
-        let color = pack(color, clip.alpha * brush_alpha, clip.grey);
+        let color = pack(color, clip.alpha * brush_alpha, &clip.tint);
         if color[3] == 0 {
             return;
         }
@@ -925,6 +939,7 @@ impl PaintScene for Scene<'_> {
                     let look = Look {
                         uv: Rect::new(0.0, 0.0, 1.0, 1.0),
                         picture: Some(id),
+                        tint: Some(clip.tint),
                         ..Look::new(PICTURE, [color[3]; 4], (area, [0.0; 4]))
                     };
                     self.quad(area, look);
@@ -971,7 +986,7 @@ impl PaintScene for Scene<'_> {
             clip: (side >= 0.0).then(|| (caster, corners(box_shape, k))),
             ..Look::new(
                 SHADOW,
-                pack(color, self.clip().alpha, self.clip().grey),
+                pack(color, self.clip().alpha, &self.clip().tint),
                 (rect, corners(&shadow, k)),
             )
         };

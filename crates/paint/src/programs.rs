@@ -1,8 +1,9 @@
 //! The programs quads are drawn with: one for any of them, and one for each sort that covers a lot of the
 //! screen, which does no more than that sort needs.
-use crate::drawing::{FILL, MASK, PICTURE, SHADOW, UNCLIPPED, Vertex};
+use crate::drawing::{FILL, MASK, PICTURE, Quad, SHADOW, UNCLIPPED, Vertex};
 use crate::frame::Batch;
 use crate::gl::program;
+use crate::tint::Tint;
 use glow::HasContext;
 use std::collections::{HashMap, HashSet};
 
@@ -26,13 +27,14 @@ pub struct Sort {
     is_blurred: bool,
     /// By pictures that are masked as one with it.
     is_covered: bool,
+    is_tinted: bool,
 }
 
 impl Sort {
     /// Nothing for what only the program for any quad draws.
-    pub fn of(corners: &[Vertex], masks: u8, is_cut: bool) -> Option<Self> {
+    pub fn of(corners: &[Vertex], quad: &Quad) -> Option<Self> {
         let (v, last) = (&corners[0], &corners[3]);
-        if v.kind == PICTURE && (v.blur[0] != 0.0 || v.blur[1] > 0.0) {
+        if v.kind == PICTURE && v.blur[1] > 0.0 {
             return None;
         }
         let is_round = v.radii != [0.0; 4];
@@ -49,11 +51,12 @@ impl Sort {
             has_edge: !is_shadow && v.kind != MASK && (is_round || v.kind != PICTURE && is_past),
             is_round,
             is_clipped: v.clip[2] < UNCLIPPED && (!is_shadow || side < 0),
-            masks,
-            is_cut,
+            masks: quad.masks.len() as u8,
+            is_cut: quad.cut.is_some(),
             side,
             is_blurred: is_shadow && v.blur[0] > 0.3,
             is_covered: v.kind == PICTURE && v.blur[1] < 0.0,
+            is_tinted: quad.tint.is_some_and(|tint| tint != Tint::NONE),
         })
     }
 
@@ -67,7 +70,7 @@ impl Sort {
         format!(
             "#define SORTED\n#define KIND {}\n#define PLAIN {}\n#define EDGED {}\n#define ROUND {}\n\
              #define CLIPPED {}\n#define MASKS {}\n#define CUT {}\n#define SIDE {}\n#define BLURRED {}\n\
-             #define COVERED {}\n",
+             #define COVERED {}\n#define TINTED {}\n",
             self.kind,
             self.is_plain,
             self.has_edge,
@@ -78,6 +81,7 @@ impl Sort {
             self.side,
             self.is_blurred,
             self.is_covered,
+            self.is_tinted,
         )
     }
 }
@@ -90,6 +94,8 @@ pub struct Program {
     pub is_cut: Option<glow::UniformLocation>,
     pub cut_from: Option<glow::UniformLocation>,
     pub cut_last: Option<glow::UniformLocation>,
+    pub tint: Option<glow::UniformLocation>,
+    pub is_tinted: Option<glow::UniformLocation>,
 }
 
 impl Program {
@@ -104,6 +110,8 @@ impl Program {
                 is_cut: gl.get_uniform_location(program, "uIsCut"),
                 cut_from: gl.get_uniform_location(program, "uCutFrom"),
                 cut_last: gl.get_uniform_location(program, "uCutLast"),
+                tint: gl.get_uniform_location(program, "uTint"),
+                is_tinted: gl.get_uniform_location(program, "uIsTinted"),
                 program,
             })
         }

@@ -76,22 +76,6 @@ impl Recipe {
     }
 }
 
-/// How far colours go to grey, the most being 1. Less than nothing makes them stronger.
-pub fn greyness(colors: &Colors) -> f32 {
-    let [first, ..] = colors;
-    let is_balanced = (first[0] + first[1] + first[2] - 1.0).abs() < 0.01;
-    if is_balanced {
-        1.0 - (first[0] - 0.2126) / 0.7874
-    } else {
-        0.0
-    }
-}
-
-pub fn greyed([r, g, b]: [f32; 3], grey: f32) -> [f32; 3] {
-    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    [r, g, b].map(|v| v + (luma - v) * grey)
-}
-
 fn chain(after: &Colors, before: &Colors) -> Colors {
     std::array::from_fn(|r| {
         std::array::from_fn(|c| {

@@ -5,6 +5,7 @@ use crate::offscreen::{Offscreen, Part, View};
 use crate::pictures::{Pictures, key_of, premultiplied};
 use crate::programs::Programs;
 use crate::recorder::{Patch, Recording};
+use crate::tint::Tint;
 use crate::{atlas, ramps};
 use glow::HasContext;
 use std::collections::HashMap;
@@ -456,6 +457,7 @@ impl Painter {
                     key.add(&behind.unwrap_or(0).to_le_bytes());
                     key.add(&cut.unwrap_or(0).to_le_bytes());
                     key.add(bytes_of(&batch.masks.values()));
+                    key.add(bytes_of(&[batch.tint.unwrap_or(Tint::NONE).columns()]));
                 }
                 key.add(bytes_of(corners));
             }
@@ -465,12 +467,12 @@ impl Painter {
 
     unsafe fn draw_batches(&mut self, view: [f32; 4], batches: &[Batch], frame: &Frame) {
         let gl = &self.gl;
-        let (mut drawing, mut masks, mut cut) = (None, None, None);
+        let (mut drawing, mut masks, mut cut, mut tint) = (None, None, None, None);
         for batch in batches {
             let program = self.programs.of(batch);
             unsafe {
                 if drawing != Some(program.program) {
-                    (drawing, masks, cut) = (Some(program.program), None, None);
+                    (drawing, masks, cut, tint) = (Some(program.program), None, None, None);
                     gl.use_program(Some(program.program));
                     gl.uniform_4_f32_slice(program.view.as_ref(), &view);
                 }
@@ -509,6 +511,15 @@ impl Painter {
                     if count > 0 {
                         let values = batch.masks.values();
                         gl.uniform_4_f32_slice(program.mask.as_ref(), values.as_flattened());
+                    }
+                }
+                if tint != Some(batch.tint) {
+                    tint = Some(batch.tint);
+                    let shown = batch.tint.filter(|tint| *tint != Tint::NONE);
+                    gl.uniform_1_i32(program.is_tinted.as_ref(), shown.is_some() as i32);
+                    if let Some(columns) = shown.map(|tint| tint.columns()) {
+                        let place = program.tint.as_ref();
+                        gl.uniform_matrix_4x3_f32_slice(place, false, columns.as_flattened());
                     }
                 }
                 // Blending has the GPU read and draw what is beneath, for nothing here.

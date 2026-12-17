@@ -1,8 +1,11 @@
 // A program for one sort of quad has these as constants, see programs.rs. In the one for any, each quad says.
 #ifdef SORTED
-#define TINTED false
+#define OUTLINED false
 #else
-#define TINTED true
+uniform bool uIsTinted;
+// A single colour is tinted already, and is in no row of the ramps.
+#define TINTED (uIsTinted && (KIND != 0 || vUv.y > 0.0))
+#define OUTLINED (vKind.z > 0.5)
 #define KIND int(vKind.x + 0.5)
 #define PLAIN false
 #define ROUND (vRadii != vec4(0.0))
@@ -13,12 +16,16 @@
 #define COVERED (KIND == 2 && vKind.z < 0.0)
 #endif
 
-// Its colours, gone some way to grey, or only its outline.
+uniform mediump mat4x3 uTint;
+
+mediump vec4 tinted(mediump vec4 c) {
+  if (TINTED) c.rgb = clamp(uTint * c, 0.0, c.a);
+  return c;
+}
+
 mediump vec4 picture() {
   mediump vec4 c = texture(uPicture, vUv);
-  if (TINTED && vKind.z > 0.5) return c.a * vColor;
-  if (TINTED && vKind.y != 0.0) c.rgb = clamp(mix(c.rgb, vec3(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722))), vKind.y), 0.0, c.a);
-  return c * vColor;
+  return OUTLINED ? c.a * vColor : tinted(c) * vColor;
 }
 
 float shadow() {
@@ -40,8 +47,8 @@ void main() {
   if (KIND == 1) c *= texture(uAtlas, vUv).r;
   else if (KIND == 2) c = picture();
   else if (KIND == 3) cover *= shadow();
-  else if (KIND == 4) c *= ramp(length(vUv), vKind.y);
-  else if (!PLAIN) c *= ramp(vUv.x, vUv.y);
+  else if (KIND == 4) c *= tinted(ramp(length(vUv), vKind.y));
+  else if (!PLAIN) c *= tinted(ramp(vUv.x, vUv.y));
   if (EDGED) cover *= shape();
   if (CLIPPED) cover *= inside(vClip, vClipRadii);
   if (COVERED) cover *= (1.0 + vKind.z) / (1.0 + cover * vKind.z);

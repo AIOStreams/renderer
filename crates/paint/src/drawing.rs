@@ -1,6 +1,7 @@
 //! What the page's thread hands over to be drawn: quads, and between them the drawings that are kept or move.
 use crate::glass::Glass;
 use crate::shapes::Rounded;
+use crate::tint::Tint;
 use anyrender::Motion;
 use kurbo::{Rect, Vec2};
 use std::sync::Arc;
@@ -24,7 +25,7 @@ pub struct Vertex {
     pub color: [u8; 4],
     pub kind: f32,
     /// A shadow's standard deviation, and 1 for one cast inside, 0 outside, -1 for both. A radial gradient's
-    /// row in the ramps. How grey a picture is, and 1 for only its outline, or less than 0 for how much of it
+    /// row in the ramps. For a picture the second is 1 for only its outline, or less than 0 for how much of it
     /// is covered by others that are masked as one with it.
     pub blur: [f32; 2],
     /// Boxes are their centre and half their size.
@@ -33,6 +34,16 @@ pub struct Vertex {
     /// The rounded box it is clipped to, or that casts the shadow.
     pub clip: [f32; 4],
     pub clip_radii: [f32; 4],
+}
+
+impl Vertex {
+    pub fn is_sampled(&self) -> bool {
+        match self.kind {
+            PICTURE => self.blur[1] <= 0.0,
+            FILL => self.uv[1] != 0.0,
+            kind => kind == RADIAL,
+        }
+    }
 }
 
 /// `x * a + y * b + c` picks the texel in the ramp's row. Row 0 is no mask.
@@ -83,6 +94,8 @@ pub struct Quad {
     pub glass: Option<u16>,
     /// Its place among the cuts.
     pub cut: Option<u16>,
+    /// For what a texture gives it. Other colours are tinted already.
+    pub tint: Option<Tint>,
 }
 
 #[derive(Clone)]
@@ -103,7 +116,7 @@ pub struct Clip {
     /// The rounded boxes around it, the one that cuts the most off it first.
     pub rounds: Rounds,
     pub alpha: f32,
-    pub grey: f32,
+    pub tint: Tint,
 }
 
 impl Clip {
@@ -112,7 +125,7 @@ impl Clip {
             rect,
             rounds: [None; 2],
             alpha: 1.0,
-            grey: 0.0,
+            tint: Tint::NONE,
         }
     }
 }

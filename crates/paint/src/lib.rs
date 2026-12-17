@@ -15,6 +15,7 @@ mod ramps;
 mod recorder;
 mod scene;
 mod shapes;
+mod tint;
 
 pub use painter::{Fetched, FrameStats, Hole, Painter};
 pub use pictures::{Pictures, Pixels};

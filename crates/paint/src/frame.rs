@@ -4,11 +4,12 @@ use crate::drawing::{
     Clip, Drawing, FILL, Inner, MaskGradient, Masks, PICTURE, Place, Quad, SHADOW, UNCLIPPED,
     Vertex,
 };
-use crate::glass::{Colors, Glass, greyed};
+use crate::glass::{Colors, Glass};
 use crate::offscreen::Part;
 use crate::painter::Hole;
 use crate::programs::Sort;
 use crate::shapes::Rounded;
+use crate::tint::Tint;
 
 use anyrender::{Motion, Still};
 use kurbo::{Affine, Rect, Vec2};
@@ -26,6 +27,7 @@ pub struct Batch {
     pub pane: Option<u16>,
     /// Its place in `Frame::cuts`.
     pub cut: Option<u16>,
+    pub tint: Option<Tint>,
     pub first: u32,
     pub count: u32,
 }
@@ -116,7 +118,7 @@ impl Around {
                 rect,
                 rounds: tightest(rect, rounds.into_iter().chain(self.clip.rounds)),
                 alpha: self.clip.alpha * own.alpha * still.alpha,
-                grey: 1.0 - (1.0 - self.clip.grey) * (1.0 - own.grey),
+                tint: self.clip.tint.after(&own.tint),
             },
             masks: self.masks_over(&inner.masks),
             cut,
@@ -233,13 +235,9 @@ impl Around {
             if clip.alpha < 0.999 {
                 v.color = v.color.map(|c| (c as f32 * clip.alpha + 0.5) as u8);
             }
-            if clip.grey != 0.0 {
-                if v.kind == PICTURE {
-                    v.blur[0] = 1.0 - (1.0 - v.blur[0]) * (1.0 - clip.grey);
-                }
-                let [r, g, b, a] = v.color.map(f32::from);
-                let [r, g, b] = greyed([r, g, b], clip.grey).map(|c| c.clamp(0.0, a));
-                v.color = [r, g, b, a].map(|c| (c + 0.5) as u8);
+            if clip.tint != Tint::NONE && !v.is_sampled() {
+                let color = clip.tint.apply(v.color.map(f32::from));
+                v.color = color.map(|c| (c + 0.5) as u8);
             }
         }
         if (cx0, cy0, cx1, cy1) != (x0, y0, x1, y1) {
@@ -339,6 +337,7 @@ impl Frame {
                 masks: around.masks_over(&quad.masks),
                 glass: pane,
                 cut,
+                tint: quad.tint.map(|tint| around.clip.tint.after(&tint)),
             });
         }
     }
@@ -524,10 +523,7 @@ const LARGE: f64 = 0.007;
 fn join(quads: &[Quad], vertices: &[Vertex], first: usize, screen: f64) -> Vec<Batch> {
     let mut out: Vec<Batch> = Vec::with_capacity(64);
     let corners = |at: usize| &vertices[(first + at) * 4..][..4];
-    let sort = |at: usize| {
-        let masks = quads[at].masks.len() as u8;
-        Sort::of(corners(at), masks, quads[at].cut.is_some())
-    };
+    let sort = |at: usize| Sort::of(corners(at), &quads[at]);
     let mut at = 0;
     while at < quads.len() {
         let mut run = Batch {
@@ -537,12 +533,14 @@ fn join(quads: &[Quad], vertices: &[Vertex], first: usize, screen: f64) -> Vec<B
             is_opaque: true,
             pane: quads[at].glass,
             cut: quads[at].cut,
+            tint: quads[at].tint,
             first: (first + at) as u32,
             count: 0,
         };
         let mut area = 0.0;
         while at < quads.len() && run.can_take(&quads[at]) && run.sort == sort(at) {
             run.picture = run.picture.or(quads[at].picture);
+            run.tint = run.tint.or(quads[at].tint);
             run.is_opaque &= corners(at)[0].color[3] == 255;
             run.count += 1;
             area += area_of(vertices, first + at);
@@ -563,6 +561,7 @@ fn join(quads: &[Quad], vertices: &[Vertex], first: usize, screen: f64) -> Vec<B
         match last {
             Some(last) => {
                 last.picture = last.picture.or(run.picture);
+                last.tint = last.tint.or(run.tint);
                 last.count += run.count;
             }
             None => out.push(run),
@@ -575,16 +574,16 @@ impl Batch {
     fn is_like(&self, other: &Batch) -> bool {
         let is_alike =
             self.masks == other.masks && self.pane == other.pane && self.cut == other.cut;
-        is_alike && is_one(self.picture, other.picture)
+        is_alike && is_one(self.picture, other.picture) && is_one(self.tint, other.tint)
     }
 
     fn can_take(&self, quad: &Quad) -> bool {
         let is_alike = self.masks == quad.masks && self.pane == quad.glass && self.cut == quad.cut;
-        is_alike && is_one(self.picture, quad.picture)
+        is_alike && is_one(self.picture, quad.picture) && is_one(self.tint, quad.tint)
     }
 }
 
-/// Whether two quads can be drawn with one texture bound.
-fn is_one(a: Option<u64>, b: Option<u64>) -> bool {
+/// Whether two quads can be drawn with the same texture or tint set.
+fn is_one<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
     a.is_none() || b.is_none() || a == b
 }
