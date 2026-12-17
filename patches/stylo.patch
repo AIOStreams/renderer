@@ -1,3 +1,15 @@
+diff --git a/style/servo/animation.rs b/style/servo/animation.rs
+index 75d3742..28e4e3e 100644
+--- a/style/servo/animation.rs
++++ b/style/servo/animation.rs
+@@ -1294,6 +1294,7 @@ impl ElementAnimationSet {
+         for animation in self.animations.iter_mut() {
+             if animation.is_cancelled_in_new_style(new_style) {
+                 animation.state = AnimationState::Canceled;
++                self.dirty = true;
+             }
+         }
+ 
 diff --git a/style/stylesheets/rule_parser.rs b/style/stylesheets/rule_parser.rs
 index a47bdee..fb06931 100644
 --- a/style/stylesheets/rule_parser.rs
