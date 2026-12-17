@@ -1,5 +1,5 @@
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..afc76a0 100644
+index 7cf4f49..ce3dbb8 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
 @@ -284,6 +284,10 @@ pub struct BaseDocument {
@@ -13,17 +13,18 @@ index 7cf4f49..afc76a0 100644
      /// The time the document was created, on the embedder's clock
      pub(crate) time_origin: Timestamp,
      /// The time of the current frame, set by [`resolve_frame`](Self::resolve_frame)
-@@ -394,6 +398,9 @@ pub struct BaseDocument {
+@@ -394,6 +398,10 @@ pub struct BaseDocument {
      /// May contain multiple nodes for the same id: `get_element_by_id`
      /// returns the first in tree order.
      pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
 +    /// Selectors scripts have asked with, as they ask with the same few all the time.
-+    pub(crate) parsed_selectors:
-+        std::cell::RefCell<HashMap<String, selectors::SelectorList<style::selector_parser::SelectorImpl>>>,
++    pub(crate) parsed_selectors: std::cell::RefCell<
++        HashMap<String, selectors::SelectorList<style::selector_parser::SelectorImpl>>,
++    >,
      /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
      pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
      /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
-@@ -560,6 +567,7 @@ impl BaseDocument {
+@@ -560,6 +568,7 @@ impl BaseDocument {
              animations: DocumentAnimationSet::default(),
              snapshots,
              nodes_to_id,
@@ -31,7 +32,7 @@ index 7cf4f49..afc76a0 100644
              viewport_initialized: viewport.window_size != (0, 0),
              viewport,
              media_type,
-@@ -567,6 +575,8 @@ impl BaseDocument {
+@@ -567,6 +576,8 @@ impl BaseDocument {
              flags: DocumentFlags::empty(),
              style_threading: config.style_threading,
              incremental_layout: config.incremental.unwrap_or(true),
@@ -40,7 +41,7 @@ index 7cf4f49..afc76a0 100644
              time_origin: config.time_origin,
              frame_time: config.time_origin,
              subdocument_depth: config.subdocument_depth,
-@@ -1493,7 +1503,43 @@ impl BaseDocument {
+@@ -1493,7 +1504,46 @@ impl BaseDocument {
          // HTML raw text and XML CDATA must retain literal entity spellings.
          let css = self.nodes[target_id].text_content();
          let sheet = self.make_stylesheet(&css, Origin::Author);
@@ -59,7 +60,10 @@ index 7cf4f49..afc76a0 100644
 +        let mut changed = Vec::new();
 +        {
 +            let guard = self.guard.read();
-+            let (old, new) = (old.0.contents(&guard).rules(&guard), new.0.contents(&guard).rules(&guard));
++            let (old, new) = (
++                old.0.contents(&guard).rules(&guard),
++                new.0.contents(&guard).rules(&guard),
++            );
 +            if old.is_empty() || old.len() != new.len() {
 +                return false;
 +            }
@@ -85,7 +89,7 @@ index 7cf4f49..afc76a0 100644
      }
  
      pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-@@ -2836,6 +2882,7 @@ impl BaseDocument {
+@@ -2836,6 +2886,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -93,7 +97,7 @@ index 7cf4f49..afc76a0 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -3228,6 +3275,31 @@ impl BaseDocument {
+@@ -3228,6 +3279,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -125,7 +129,7 @@ index 7cf4f49..afc76a0 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3272,7 +3344,7 @@ impl BaseDocument {
+@@ -3272,7 +3348,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };
@@ -135,14 +139,17 @@ index 7cf4f49..afc76a0 100644
      }
  
 diff --git a/packages/blitz-dom/src/layout/construct.rs b/packages/blitz-dom/src/layout/construct.rs
-index 9f9225a..ab3a731 100644
+index 9f9225a..b170b4e 100644
 --- a/packages/blitz-dom/src/layout/construct.rs
 +++ b/packages/blitz-dom/src/layout/construct.rs
-@@ -930,12 +930,15 @@ fn create_text_editor(
+@@ -930,12 +930,18 @@ fn create_text_editor(
      } else {
          node.attr(local_name!("value")).unwrap_or("").to_string()
      };
-+    let placeholder = node.attr(local_name!("placeholder")).unwrap_or("").to_string();
++    let placeholder = node
++        .attr(local_name!("placeholder"))
++        .unwrap_or("")
++        .to_string();
      let is_focussed = node.is_focussed();
      let element = &mut node.data.downcast_element_mut().unwrap();
      if !matches!(element.special_data, SpecialElementData::TextInput(_)) {
@@ -168,7 +175,7 @@ index 65d8386..ae6ea73 100644
          let children = std::mem::take(&mut node.children);
          let (before, after) = (node.before(), node.after());
 diff --git a/packages/blitz-dom/src/layout/inline/build.rs b/packages/blitz-dom/src/layout/inline/build.rs
-index 2685fa9..37f21eb 100644
+index 2685fa9..9dfce7f 100644
 --- a/packages/blitz-dom/src/layout/inline/build.rs
 +++ b/packages/blitz-dom/src/layout/inline/build.rs
 @@ -3,8 +3,9 @@ use markup5ever::local_name;
@@ -182,15 +189,15 @@ index 2685fa9..37f21eb 100644
          specified::box_::{DisplayInside, DisplayOutside},
      },
  };
-@@ -15,7 +16,7 @@ use crate::{
-     layout::list::BULLET_FONT_FAMILY,
+@@ -16,7 +17,7 @@ use crate::{
      layout::replaced::is_inline_box_element,
      node::{
--        InlineLayoutBox, InlineLayoutBoxKind, ListItemLayout, ListItemLayoutPosition, Marker,
-+        InlineLayoutBox, InlineLayoutBoxKind, ListItemLayout, SpanEdge, ListItemLayoutPosition, Marker,
-         TextBrush, TextLayout,
+         InlineLayoutBox, InlineLayoutBoxKind, ListItemLayout, ListItemLayoutPosition, Marker,
+-        TextBrush, TextLayout,
++        SpanEdge, TextBrush, TextLayout,
      },
      text::parley::stylo_to_parley,
+ };
 @@ -62,6 +63,7 @@ pub(crate) fn build_inline_layout_into(
          text_transform,
          std::mem::take(&mut text_layout.text),
@@ -199,7 +206,7 @@ index 2685fa9..37f21eb 100644
      if let Some(style) = root_node_style.as_deref() {
          builder.set_base_direction(stylo_to_parley::base_direction(
              style.clone_direction(),
-@@ -107,6 +109,38 @@ pub(crate) fn build_inline_layout_into(
+@@ -107,6 +109,52 @@ pub(crate) fn build_inline_layout_into(
      text_layout.offset_map = offset_map;
      return;
  
@@ -208,7 +215,11 @@ index 2685fa9..37f21eb 100644
 +        if !node.primary_styles().is_some_and(|style| has_edges(&style)) {
 +            return;
 +        }
-+        let id = SpanEdge { node_id: node.id, is_start }.id();
++        let id = SpanEdge {
++            node_id: node.id,
++            is_start,
++        }
++        .id();
 +        let edge = InlineBox {
 +            id,
 +            index: 0,
@@ -229,16 +240,26 @@ index 2685fa9..37f21eb 100644
 +        };
 +        takes_room(&margin.margin_left)
 +            || takes_room(&margin.margin_right)
-+            || padding.padding_left.0.to_length().is_none_or(|l| l.px() != 0.0)
-+            || padding.padding_right.0.to_length().is_none_or(|l| l.px() != 0.0)
-+            || (border.border_left_width.0 > app_units::Au(0) && !border.border_left_style.none_or_hidden())
-+            || (border.border_right_width.0 > app_units::Au(0) && !border.border_right_style.none_or_hidden())
++            || padding
++                .padding_left
++                .0
++                .to_length()
++                .is_none_or(|l| l.px() != 0.0)
++            || padding
++                .padding_right
++                .0
++                .to_length()
++                .is_none_or(|l| l.px() != 0.0)
++            || (border.border_left_width.0 > app_units::Au(0)
++                && !border.border_left_style.none_or_hidden())
++            || (border.border_right_width.0 > app_units::Au(0)
++                && !border.border_right_style.none_or_hidden())
 +    }
 +
      fn build_inline_children(
          builder: &mut Builder,
          boxes: &mut Vec<InlineLayoutBox>,
-@@ -190,7 +224,9 @@ pub(crate) fn build_inline_layout_into(
+@@ -190,7 +238,9 @@ pub(crate) fn build_inline_layout_into(
                                      ..Default::default()
                                  });
                              builder.push_span(style, text_transform);
@@ -248,7 +269,7 @@ index 2685fa9..37f21eb 100644
                              builder.pop_span();
                          }
                      }
-@@ -222,10 +258,15 @@ pub(crate) fn build_inline_layout_into(
+@@ -222,10 +272,15 @@ pub(crate) fn build_inline_layout_into(
                                      .map(|s| stylo_to_parley::vertical_align(s))
                                      .unwrap_or_default(),
                              };
@@ -269,27 +290,32 @@ index 2685fa9..37f21eb 100644
                          boxes.push(InlineLayoutBox {
                              node_id,
 diff --git a/packages/blitz-dom/src/layout/inline/layout.rs b/packages/blitz-dom/src/layout/inline/layout.rs
-index e083856..d205a5e 100644
+index e083856..6bf1b94 100644
 --- a/packages/blitz-dom/src/layout/inline/layout.rs
 +++ b/packages/blitz-dom/src/layout/inline/layout.rs
-@@ -22,7 +22,9 @@ use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
- 
+@@ -23,8 +23,10 @@ use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
  use stylo_taffy::StyleFlags;
  
-+use crate::node::SpanEdge;
  use crate::layout::LayoutPassState;
 +use crate::layout::replaced::is_inline_box_element;
  use crate::layout::resolve_calc_value;
  use crate::node::InlineLayoutBoxKind;
++use crate::node::SpanEdge;
  use crate::text::parley::stylo_to_parley;
-@@ -52,6 +54,16 @@ fn float_box_inputs(
+ 
+ /// Subtract a child's margins from the definite axes of the available space it is laid out in.
+@@ -52,6 +54,20 @@ fn float_box_inputs(
      inputs
  }
  
 +/// A block among inline content fills the line it has to itself.
 +fn box_width(node: &crate::Node, width: taffy::Dimension) -> taffy::Dimension {
-+    let is_block = node.display_style().is_some_and(|d| d.outside() == DisplayOutside::Block);
-+    let is_replaced = node.element_data().is_none_or(|e| is_inline_box_element(&e.name.local));
++    let is_block = node
++        .display_style()
++        .is_some_and(|d| d.outside() == DisplayOutside::Block);
++    let is_replaced = node
++        .element_data()
++        .is_none_or(|e| is_inline_box_element(&e.name.local));
 +    if is_block && !is_replaced && width.is_auto() {
 +        return taffy::Dimension::stretch();
 +    }
@@ -299,7 +325,7 @@ index e083856..d205a5e 100644
  /// Layout inputs for an atomic inline box, with any sizing keyword on its `width` style
  /// (`min-content`, `max-content`, `fit-content`, `fit-content(...)`, `stretch`) resolved
  /// into the available space or known width the box is measured with.
-@@ -563,6 +575,18 @@ impl LayoutPassState<'_> {
+@@ -563,6 +579,27 @@ impl LayoutPassState<'_> {
              };
          for index in 0..inline_box_count {
              inline_layout.layout.edit_inline_box(index, |ibox| {
@@ -307,18 +333,27 @@ index e083856..d205a5e 100644
 +                    let style = self.child_layout_style(&self.nodes[edge.node_id]);
 +                    let is_left = edge.is_start == (style.direction() == Direction::Ltr);
 +                    let parts = [
-+                        style.margin().resolve_or_zero(inputs.parent_size, resolve_calc_value),
-+                        style.border().resolve_or_zero(inputs.parent_size, resolve_calc_value),
-+                        style.padding().resolve_or_zero(inputs.parent_size, resolve_calc_value),
++                        style
++                            .margin()
++                            .resolve_or_zero(inputs.parent_size, resolve_calc_value),
++                        style
++                            .border()
++                            .resolve_or_zero(inputs.parent_size, resolve_calc_value),
++                        style
++                            .padding()
++                            .resolve_or_zero(inputs.parent_size, resolve_calc_value),
 +                    ];
-+                    let width: f32 = parts.iter().map(|p| if is_left { p.left } else { p.right }).sum();
++                    let width: f32 = parts
++                        .iter()
++                        .map(|p| if is_left { p.left } else { p.right })
++                        .sum();
 +                    ibox.width = width * scale;
 +                    return;
 +                }
                  let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
                  let margin = style
                      .margin()
-@@ -595,7 +619,12 @@ impl LayoutPassState<'_> {
+@@ -595,7 +632,12 @@ impl LayoutPassState<'_> {
                  let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
                  let exports_baseline = !(contain_layout
                      || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
@@ -332,7 +367,7 @@ index e083856..d205a5e 100644
                  drop(style);
  
                  let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
-@@ -1081,6 +1110,14 @@ impl LayoutPassState<'_> {
+@@ -1081,6 +1123,14 @@ impl LayoutPassState<'_> {
              }
          }
  
@@ -347,7 +382,7 @@ index e083856..d205a5e 100644
          let height = height / scale;
          #[cfg(feature = "floats")]
          let height = if is_bfc_root {
-@@ -1143,7 +1180,9 @@ impl LayoutPassState<'_> {
+@@ -1143,7 +1193,9 @@ impl LayoutPassState<'_> {
              let lines = has_inline_boxes.then(|| inline_layout.layout.lines());
              for line in lines.into_iter().flatten() {
                  for item in line.items() {
@@ -358,7 +393,7 @@ index e083856..d205a5e 100644
                          let node = &self.nodes[NodeId::from_u64(ibox.id)];
                          let style = self.child_layout_style(node);
                          let padding = style
-@@ -1176,8 +1215,9 @@ impl LayoutPassState<'_> {
+@@ -1176,8 +1228,9 @@ impl LayoutPassState<'_> {
                                  .bottom
                                  .maybe_resolve(container_content_size.height, resolve_calc_value),
                          };
@@ -387,22 +422,16 @@ index 6259a73..371d7b8 100644
          {
              self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
 diff --git a/packages/blitz-dom/src/layout/paint_tree.rs b/packages/blitz-dom/src/layout/paint_tree.rs
-index c12f561..c772324 100644
+index c12f561..0949c01 100644
 --- a/packages/blitz-dom/src/layout/paint_tree.rs
 +++ b/packages/blitz-dom/src/layout/paint_tree.rs
-@@ -31,17 +31,37 @@ use taffy::{Point, Rect};
- /// Walks `Node::containing_block` (the out-of-flow containing block for boxes
+@@ -32,16 +32,34 @@ use taffy::{Point, Rect};
  /// hoisted by Taffy, otherwise `layout_parent`, which is set for every layout
  /// child by `resolve_layout_children`, anonymous blocks included).
--pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: NodeId) -> Point<f32> {
+ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: NodeId) -> Point<f32> {
 -    let child = &tree[child_id];
 -    let mut position = Point::ZERO;
 -    let mut current = child.containing_block();
-+pub fn hoisted_child_position(
-+    tree: &NodeTree,
-+    sc_root_id: NodeId,
-+    child_id: NodeId,
-+) -> Point<f32> {
 +    /// Adds up the boxes from `from` outwards, stopping at `until`, and says whether it was met.
 +    fn walk(tree: &NodeTree, from: Option<NodeId>, until: Option<NodeId>) -> (Point<f32>, bool) {
 +        let mut position = Point::ZERO;
@@ -420,7 +449,9 @@ index c12f561..c772324 100644
 +        }
 +        (position, false)
 +    }
-+    let Some(child) = tree.get(child_id) else { return Point::ZERO };
++    let Some(child) = tree.get(child_id) else {
++        return Point::ZERO;
++    };
 +    let (mut position, met) = walk(tree, child.containing_block(), Some(sc_root_id));
  
      // A fixed-position box whose containing block is the root element is
@@ -434,7 +465,7 @@ index c12f561..c772324 100644
          && cb.is_root_element()
      {
          let scroll_offset = *cb.scroll_offset();
-@@ -49,19 +69,15 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
+@@ -49,19 +67,15 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
          position.x += scroll_offset.x as f32 + viewport_scroll.x as f32;
          position.y += scroll_offset.y as f32 + viewport_scroll.y as f32;
      }
@@ -463,12 +494,17 @@ index c12f561..c772324 100644
      }
      position
  }
-@@ -371,12 +387,12 @@ impl BaseDocument {
+@@ -371,12 +385,17 @@ impl BaseDocument {
                  while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
                      && anchor == index
                  {
 -                    self.attach_hoisted_past_parent(hoisted_id, is_flex_or_grid, &mut entries);
-+                    self.attach_hoisted_past_parent(node_id, hoisted_id, is_flex_or_grid, &mut entries);
++                    self.attach_hoisted_past_parent(
++                        node_id,
++                        hoisted_id,
++                        is_flex_or_grid,
++                        &mut entries,
++                    );
                      next_hoisted += 1;
                  }
              }
@@ -478,7 +514,7 @@ index c12f561..c772324 100644
              }
  
              self.scratch.keyed_children[keyed_base..].sort_by_key(|&(paint_order, _)| paint_order);
-@@ -423,6 +439,19 @@ impl BaseDocument {
+@@ -423,6 +442,19 @@ impl BaseDocument {
          }
      }
  
@@ -498,7 +534,7 @@ index c12f561..c772324 100644
      /// Visit an out-of-flow box hoisted to its containing block past its
      /// layout parent and place it in the paint lists: z-indexed boxes go to
      /// the enclosing stacking context like any other z-indexed positioned
-@@ -430,19 +459,31 @@ impl BaseDocument {
+@@ -430,19 +462,31 @@ impl BaseDocument {
      /// positioned boxes (the caller's stable sort keeps tree order).
      fn attach_hoisted_past_parent(
          &mut self,
@@ -553,16 +589,19 @@ index 8dfe128..69f121c 100644
          for index in 0..self.child_count(node_id) {
              let child = self.get_child_id(node_id, index);
 diff --git a/packages/blitz-dom/src/mutator.rs b/packages/blitz-dom/src/mutator.rs
-index d43f905..f3c72e6 100644
+index d43f905..96a933e 100644
 --- a/packages/blitz-dom/src/mutator.rs
 +++ b/packages/blitz-dom/src/mutator.rs
-@@ -401,14 +401,17 @@ impl DocumentMutator<'_> {
+@@ -401,14 +401,20 @@ impl DocumentMutator<'_> {
              element.classes = crate::node::parse_classes(value);
          }
  
 -        if *attr == local_name!("value") {
 +        if *attr == local_name!("value") || *attr == local_name!("placeholder") {
-+            let placeholder = element.attr(local_name!("placeholder")).unwrap_or("").to_string();
++            let placeholder = element
++                .attr(local_name!("placeholder"))
++                .unwrap_or("")
++                .to_string();
 +            let value = element.attr(local_name!("value")).unwrap_or("").to_string();
              if let Some(input_data) = element.text_input_data_mut() {
                  // Update text input value
@@ -578,11 +617,14 @@ index d43f905..f3c72e6 100644
                      );
                      if self.doc.focus_node_id == Some(node_id) {
                          self.doc.focused_input_committed_value =
-@@ -551,12 +554,14 @@ impl DocumentMutator<'_> {
+@@ -551,12 +557,17 @@ impl DocumentMutator<'_> {
  
          // Update text input value
          if name.local == local_name!("value") {
-+            let placeholder = element.attr(local_name!("placeholder")).unwrap_or("").to_string();
++            let placeholder = element
++                .attr(local_name!("placeholder"))
++                .unwrap_or("")
++                .to_string();
              if let Some(input_data) = element.text_input_data_mut() {
                  if input_data.editor.raw_text() != "" {
 -                    input_data.set_text(
@@ -594,7 +636,7 @@ index d43f905..f3c72e6 100644
                      );
                      if self.doc.focus_node_id == Some(node_id) {
                          self.doc.focused_input_committed_value =
-@@ -1321,6 +1326,13 @@ impl<'doc> DocumentMutator<'doc> {
+@@ -1321,6 +1332,16 @@ impl<'doc> DocumentMutator<'doc> {
                  node.set_has_snapshot(false);
              }
  
@@ -602,13 +644,16 @@ index d43f905..f3c72e6 100644
 +            #[cfg(not(target_pointer_width = "64"))]
 +            {
 +                let opaque_id = node.opaque();
-+                doc.animations.sets.write().retain(|key, _| key.node != opaque_id);
++                doc.animations
++                    .sets
++                    .write()
++                    .retain(|key, _| key.node != opaque_id);
 +            }
 +
              // If the node has an "id" attribute remove it from the ID map.
              if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
                  doc.remove_from_id_map(&id_attr, node_id);
-@@ -1551,6 +1563,9 @@ impl<'doc> DocumentMutator<'doc> {
+@@ -1551,6 +1572,9 @@ impl<'doc> DocumentMutator<'doc> {
                      custom_paint_source_id,
                  });
                  node.element_data_mut().unwrap().special_data = canvas_data;
@@ -619,17 +664,22 @@ index d43f905..f3c72e6 100644
          }
      }
 diff --git a/packages/blitz-dom/src/net.rs b/packages/blitz-dom/src/net.rs
-index 2c36681..05664a1 100644
+index 2c36681..582d4c8 100644
 --- a/packages/blitz-dom/src/net.rs
 +++ b/packages/blitz-dom/src/net.rs
-@@ -591,6 +591,11 @@ impl NetHandler for ResourceHandler<ImageHandler> {
+@@ -591,6 +591,16 @@ impl NetHandler for ResourceHandler<ImageHandler> {
  
  impl ImageHandler {
      fn parse(&self, bytes: Bytes) -> Result<Resource, String> {
 +        // A host that decodes pictures itself sends only the size and the key it knows each by.
 +        if let Some(rest) = bytes.strip_prefix(b"HOSTIMG\0") {
 +            let at = |i: usize| u32::from_le_bytes(rest[i..i + 4].try_into().unwrap());
-+            return Ok(Resource::Image(self.kind, at(0), at(4), Arc::new(rest[8..16].to_vec())));
++            return Ok(Resource::Image(
++                self.kind,
++                at(0),
++                at(4),
++                Arc::new(rest[8..16].to_vec()),
++            ));
 +        }
          let image_err = match image::ImageReader::new(Cursor::new(&bytes))
              .with_guessed_format()
@@ -675,7 +725,7 @@ index e97afd6..c02e756 100644
 -pub use text::{GeneratedTextInputEvent, TextInputData};
 +pub use text::{GeneratedTextInputEvent, TextInputData, line_limit};
 diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
-index 9d6799a..6b0fec6 100644
+index 9d6799a..bd90c5e 100644
 --- a/packages/blitz-dom/src/node/node.rs
 +++ b/packages/blitz-dom/src/node/node.rs
 @@ -124,6 +124,12 @@ pub struct Node {
@@ -711,21 +761,26 @@ index 9d6799a..6b0fec6 100644
  
              flags: NodeFlags::empty(),
              out_of_flow: AtomicBool::new(false),
-@@ -1826,6 +1836,86 @@ impl Node {
+@@ -1826,6 +1836,104 @@ impl Node {
              .or_else(|| self.layout_parent.get())
      }
  
 +    /// Where the node's box is in its containing block's, moved along if it sticks.
 +    pub fn placement(&self) -> taffy::Point<f32> {
 +        let (at, shift) = (self.final_layout().location, self.sticky_shift());
-+        taffy::Point { x: at.x + shift.x, y: at.y + shift.y }
++        taffy::Point {
++            x: at.x + shift.x,
++            y: at.y + shift.y,
++        }
 +    }
 +
 +    /// How far a `position: sticky` box is moved to stay in view of what scrolls around it, as far as
 +    /// the block it is in reaches. Against the window, only its top and left edges stick.
 +    pub fn sticky_shift(&self) -> taffy::Point<f32> {
 +        let none = taffy::Point::ZERO;
-+        let Some(style) = self.primary_styles().filter(|s| s.clone_position() == Position::Sticky)
++        let Some(style) = self
++            .primary_styles()
++            .filter(|s| s.clone_position() == Position::Sticky)
 +        else {
 +            return none;
 +        };
@@ -737,46 +792,56 @@ index 9d6799a..6b0fec6 100644
 +        let mut at = own.location;
 +        let mut around = block;
 +        while !around.is_scroll_container() && !around.is_root_element() {
-+            let Some(next) = around.containing_block().and_then(|id| tree.get(id)) else { break };
++            let Some(next) = around.containing_block().and_then(|id| tree.get(id)) else {
++                break;
++            };
 +            let place = around.placement();
-+            at = taffy::Point { x: at.x + place.x, y: at.y + place.y };
++            at = taffy::Point {
++                x: at.x + place.x,
++                y: at.y + place.y,
++            };
 +            around = next;
 +        }
 +        let in_window = around.is_root_element();
-+        let scroll = if in_window { tree.viewport_scroll() } else { *around.scroll_offset() };
++        let scroll = if in_window {
++            tree.viewport_scroll()
++        } else {
++            *around.scroll_offset()
++        };
 +        let port = around.final_layout();
 +        let port_size = [around.client_width(), around.client_height()];
 +        let insets = style.get_position();
 +        let room = block.final_layout();
 +        let shift_along = |axis: usize| -> f32 {
 +            use crate::resolved_style::resolve_inset;
-+            let (at, scroll, start, size, own_at, own_size, margins, room_start, room_end, insets) = if axis == 0 {
-+                (
-+                    at.x,
-+                    scroll.x as f32,
-+                    port.border.left,
-+                    port_size[0],
-+                    own.location.x,
-+                    own.size.width,
-+                    [own.margin.left, own.margin.right],
-+                    room.border.left + room.padding.left,
-+                    room.size.width - room.border.right - room.padding.right,
-+                    [&insets.left, &insets.right],
-+                )
-+            } else {
-+                (
-+                    at.y,
-+                    scroll.y as f32,
-+                    port.border.top,
-+                    port_size[1],
-+                    own.location.y,
-+                    own.size.height,
-+                    [own.margin.top, own.margin.bottom],
-+                    room.border.top + room.padding.top,
-+                    room.size.height - room.border.bottom - room.padding.bottom,
-+                    [&insets.top, &insets.bottom],
-+                )
-+            };
++            let (at, scroll, start, size, own_at, own_size, margins, room_start, room_end, insets) =
++                if axis == 0 {
++                    (
++                        at.x,
++                        scroll.x as f32,
++                        port.border.left,
++                        port_size[0],
++                        own.location.x,
++                        own.size.width,
++                        [own.margin.left, own.margin.right],
++                        room.border.left + room.padding.left,
++                        room.size.width - room.border.right - room.padding.right,
++                        [&insets.left, &insets.right],
++                    )
++                } else {
++                    (
++                        at.y,
++                        scroll.y as f32,
++                        port.border.top,
++                        port_size[1],
++                        own.location.y,
++                        own.size.height,
++                        [own.margin.top, own.margin.bottom],
++                        room.border.top + room.padding.top,
++                        room.size.height - room.border.bottom - room.padding.bottom,
++                        [&insets.top, &insets.bottom],
++                    )
++                };
 +            let [near, far] = insets.map(|inset| resolve_inset(inset, size));
 +            let shown_at = at - scroll;
 +            let mut shift = 0.0;
@@ -792,13 +857,16 @@ index 9d6799a..6b0fec6 100644
 +            }
 +            shift
 +        };
-+        taffy::Point { x: shift_along(0), y: shift_along(1) }
++        taffy::Point {
++            x: shift_along(0),
++            y: shift_along(1),
++        }
 +    }
 +
      /// Computes the Document-relative coordinates of the `Node`
      pub fn absolute_position(&self, x: f32, y: f32) -> crate::util::Point<f32> {
          let x = x + self.final_layout().location.x - self.scroll_offset().x as f32;
-@@ -1937,7 +2027,8 @@ impl Node {
+@@ -1937,7 +2045,8 @@ impl Node {
              for item in line.items() {
                  match item {
                      PositionedLayoutItem::GlyphRun(glyph_run) => {
@@ -808,7 +876,7 @@ index 9d6799a..6b0fec6 100644
                              continue;
                          }
                          let x0 = glyph_run.offset();
-@@ -1952,6 +2043,9 @@ impl Node {
+@@ -1952,6 +2061,9 @@ impl Node {
                          union(&mut line_rect, x0, y0, x1, y1);
                      }
                      PositionedLayoutItem::InlineBox(inline_box) => {
@@ -818,7 +886,7 @@ index 9d6799a..6b0fec6 100644
                          if !is_in_target(NodeId::from_u64(inline_box.id)) {
                              continue;
                          }
-@@ -2139,6 +2233,17 @@ impl Node {
+@@ -2139,6 +2251,17 @@ impl Node {
  
      /// Whether the node is a scroll container: its `overflow` is not `visible` or `clip` on
      /// at least one axis.
@@ -837,7 +905,7 @@ index 9d6799a..6b0fec6 100644
          self.primary_styles().is_some_and(|styles| {
              let box_style = styles.get_box();
 diff --git a/packages/blitz-dom/src/node/text.rs b/packages/blitz-dom/src/node/text.rs
-index 4baa73b..162377f 100644
+index 4baa73b..55320a3 100644
 --- a/packages/blitz-dom/src/node/text.rs
 +++ b/packages/blitz-dom/src/node/text.rs
 @@ -13,6 +13,15 @@ use std::range::Range;
@@ -873,7 +941,7 @@ index 4baa73b..162377f 100644
              scroll_offset: 0.0,
              content_box_subpixel_offset: taffy::Point::ZERO,
          }
-@@ -155,6 +167,21 @@ impl TextInputData {
+@@ -155,6 +167,31 @@ impl TextInputData {
              .extend_selection_to_point(point.x * scale, point.y * scale);
      }
  
@@ -886,9 +954,19 @@ index 4baa73b..162377f 100644
 +        placeholder: &str,
 +    ) {
 +        self.shows_placeholder = value.is_empty() && !placeholder.is_empty();
-+        self.set_text(font_ctx, layout_ctx, if self.shows_placeholder { placeholder } else { value });
++        self.set_text(
++            font_ctx,
++            layout_ctx,
++            if self.shows_placeholder {
++                placeholder
++            } else {
++                value
++            },
++        );
 +        if self.shows_placeholder {
-+            self.editor.driver(font_ctx, layout_ctx).move_to_text_start();
++            self.editor
++                .driver(font_ctx, layout_ctx)
++                .move_to_text_start();
 +        }
 +    }
 +
@@ -977,17 +1055,17 @@ index 594745a..ddf9b73 100644
              let _flags = doc.nodes[node_id].flags;
  
 diff --git a/packages/blitz-dom/src/resolved_style.rs b/packages/blitz-dom/src/resolved_style.rs
-index 4e62593..6d647f9 100644
+index 4e62593..e88257e 100644
 --- a/packages/blitz-dom/src/resolved_style.rs
 +++ b/packages/blitz-dom/src/resolved_style.rs
-@@ -18,6 +18,7 @@ use style::properties::{
-     parse_one_declaration_into,
- };
- use style::servo_arc::Arc as ServoArc;
+@@ -9,6 +9,7 @@
+ use crate::stylo::author_parser_context;
+ use cssparser::Parser;
+ use selectors::matching::QuirksMode;
 +use style::animation::AnimationState;
- use style::stylesheets::supports_rule::parse_condition_or_declaration;
- use style::stylesheets::{CssRuleType, Origin, OriginSet, UrlExtraData};
- use style::stylist::RegisterCustomPropertyResult;
+ use style::computed_values::box_sizing::T as BoxSizing;
+ use style::computed_values::position::T as Position;
+ use style::properties::declaration_block::{Importance, parse_style_attribute};
 @@ -43,7 +44,7 @@ fn format_px(px: f32) -> String {
  
  /// Resolve a computed inset value to CSS pixels against the given percentage
@@ -997,13 +1075,15 @@ index 4e62593..6d647f9 100644
      match val {
          GenericInset::LengthPercentage(lp) => Some(lp.resolve(CSSPixelLength::new(basis)).px()),
          _ => None,
-@@ -278,6 +279,24 @@ impl BaseDocument {
+@@ -278,6 +279,26 @@ impl BaseDocument {
          Some((css, removed_value))
      }
  
 +    /// The properties of a node that are in transition, and the values they end at.
 +    pub fn transition_ends(&self, node_id: NodeId) -> Vec<(String, String)> {
-+        let Some(node) = self.get_node(node_id) else { return Vec::new() };
++        let Some(node) = self.get_node(node_id) else {
++            return Vec::new();
++        };
 +        let key = style::animation::AnimationSetKey::new_for_non_pseudo(node.opaque());
 +        let sets = self.animations.sets.read();
 +        let running = sets.get(&key).into_iter().flat_map(|set| &set.transitions);
@@ -1023,7 +1103,7 @@ index 4e62593..6d647f9 100644
      /// `selector(:hover)`) or a bare declaration (e.g. `display: grid`), as
      /// used by the CSSOM `CSS.supports(conditionText)` API. Returns `false`
 diff --git a/packages/blitz-dom/src/stylo/animations.rs b/packages/blitz-dom/src/stylo/animations.rs
-index 9b6e75f..bf2eca7 100644
+index 9b6e75f..74a9918 100644
 --- a/packages/blitz-dom/src/stylo/animations.rs
 +++ b/packages/blitz-dom/src/stylo/animations.rs
 @@ -57,7 +57,7 @@ impl AnimationDriver {
@@ -1035,16 +1115,20 @@ index 9b6e75f..bf2eca7 100644
  
              // Drop animations belonging to nodes that are no longer in the
              // document. A removed element is never restyled, so it would never
-@@ -71,7 +71,7 @@ impl AnimationDriver {
+@@ -71,7 +71,11 @@ impl AnimationDriver {
              if !in_document {
                  // Removing an element cancels its animations and transitions
                  let animation_count = set.animations.len();
 -                SetEvents::new(key, timestamp, events).cancel_all(set, animation_count, now);
-+                SetEvents::new(key, node_id, timestamp, events).cancel_all(set, animation_count, now);
++                SetEvents::new(key, node_id, timestamp, events).cancel_all(
++                    set,
++                    animation_count,
++                    now,
++                );
                  set.animations.clear();
                  set.transitions.clear();
                  continue;
-@@ -80,14 +80,20 @@ impl AnimationDriver {
+@@ -80,14 +84,20 @@ impl AnimationDriver {
              // Finished `animation-fill-mode: forwards` animations stay in the set
              // but their values no longer change, so they don't need restyling.
              if set.needs_animation_ticks() {
@@ -1067,7 +1151,7 @@ index 9b6e75f..bf2eca7 100644
  
              for animation in set.animations.iter_mut() {
                  // Stylo doesn't use the start time of a paused animation. Keep it at what it
-@@ -142,7 +148,8 @@ impl AnimationDriver {
+@@ -142,7 +152,8 @@ impl AnimationDriver {
          } = self;
          let mut sets = document.animations.sets.write();
          for (key, set) in sets.iter_mut() {
@@ -1077,7 +1161,7 @@ index 9b6e75f..bf2eca7 100644
              let old_animation_count = animation_counts.get(key).copied().unwrap_or(0);
  
              // Drop the animations and transitions of elements which the traversal has just
-@@ -211,7 +218,7 @@ impl AnimationDriver {
+@@ -211,7 +222,7 @@ impl AnimationDriver {
              if sets.keys().any(|key| key.node == node) {
                  continue;
              }
@@ -1086,7 +1170,7 @@ index 9b6e75f..bf2eca7 100644
              if let Some(data) = document
                  .nodes
                  .get(node_id)
-@@ -251,7 +258,7 @@ impl AnimationDriver {
+@@ -251,7 +262,7 @@ impl AnimationDriver {
  /// Whether the element of an animation set is in the document and generates a box: it has
  /// styles (those in a `display: none` subtree don't), and they aren't `display: none`
  fn is_rendered(document: &BaseDocument, key: &AnimationSetKey) -> bool {
@@ -1095,7 +1179,7 @@ index 9b6e75f..bf2eca7 100644
      document.nodes.get(node_id).is_some_and(|node| {
          node.flags.is_in_document()
              && node
-@@ -295,14 +302,19 @@ struct SetEvents<'a> {
+@@ -295,14 +306,19 @@ struct SetEvents<'a> {
  }
  
  impl<'a> SetEvents<'a> {
@@ -1118,10 +1202,10 @@ index 9b6e75f..bf2eca7 100644
              timestamp,
              events,
 diff --git a/packages/blitz-dom/src/stylo/dom.rs b/packages/blitz-dom/src/stylo/dom.rs
-index 80bc140..ed040f2 100644
+index 80bc140..54d65a8 100644
 --- a/packages/blitz-dom/src/stylo/dom.rs
 +++ b/packages/blitz-dom/src/stylo/dom.rs
-@@ -291,14 +291,18 @@ impl selectors::Element for BlitzNode<'_> {
+@@ -291,14 +291,20 @@ impl selectors::Element for BlitzNode<'_> {
              NonTSPseudoClass::FocusWithin => {
                  self.element_state().contains(ElementState::FOCUS_WITHIN)
              }
@@ -1137,7 +1221,9 @@ index 80bc140..ed040f2 100644
              NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
 -            NonTSPseudoClass::PlaceholderShown => false,
 +            NonTSPseudoClass::PlaceholderShown => self.0.element_data().is_some_and(|e| {
-+                e.attr(local_name!("placeholder")).is_some_and(|p| !p.is_empty()) && e.attr(local_name!("value")).is_none_or(str::is_empty)
++                e.attr(local_name!("placeholder"))
++                    .is_some_and(|p| !p.is_empty())
++                    && e.attr(local_name!("value")).is_none_or(str::is_empty)
 +            }),
              NonTSPseudoClass::ReadWrite => false,
              NonTSPseudoClass::ReadOnly => false,
@@ -1176,10 +1262,10 @@ index 25b00b9..2f725c4 100644
                  node.set_has_snapshot(false);
              }
 diff --git a/packages/blitz-dom/src/text/parley/inline.rs b/packages/blitz-dom/src/text/parley/inline.rs
-index 8ad5d42..9be6df2 100644
+index 8ad5d42..9066cc6 100644
 --- a/packages/blitz-dom/src/text/parley/inline.rs
 +++ b/packages/blitz-dom/src/text/parley/inline.rs
-@@ -10,6 +10,31 @@ pub(crate) enum InlineLayoutBoxKind {
+@@ -10,6 +10,36 @@ pub(crate) enum InlineLayoutBoxKind {
      Absolute,
  }
  
@@ -1196,7 +1282,12 @@ index 8ad5d42..9be6df2 100644
 +    const END: u64 = 1 << 62;
 +
 +    pub fn id(self) -> u64 {
-+        self.node_id.as_u64() | if self.is_start { Self::START } else { Self::END }
++        self.node_id.as_u64()
++            | if self.is_start {
++                Self::START
++            } else {
++                Self::END
++            }
 +    }
 +
 +    pub fn of(id: u64) -> Option<Self> {
@@ -1278,10 +1369,10 @@ index d92a84a..0d8c67d 100644
  
      /// Remove the node with the given id, returning it if it was still live.
 diff --git a/packages/blitz-paint/src/filters.rs b/packages/blitz-paint/src/filters.rs
-index db9966f..3516805 100644
+index db9966f..6bed927 100644
 --- a/packages/blitz-paint/src/filters.rs
 +++ b/packages/blitz-paint/src/filters.rs
-@@ -1,24 +1,186 @@
+@@ -1,24 +1,205 @@
  use blitz_dom::util::ToColorColor as _;
 +use blitz_dom::{BaseDocument, ElementData, LocalName, Node};
  use style::color::AbsoluteColor;
@@ -1315,7 +1406,9 @@ index db9966f..3516805 100644
 +    }
      Some(Filter::linear_list(
 -        filters.iter().filter_map(convert_single_filter),
-+        filters.iter().filter_map(|filter| convert_single_filter(filter, scale as f32)),
++        filters
++            .iter()
++            .filter_map(|filter| convert_single_filter(filter, scale as f32)),
          bounds,
      ))
  }
@@ -1341,7 +1434,14 @@ index db9966f..3516805 100644
 +                    .and_then(|url| url.fragment())
 +                    .and_then(|id| dom.get_node(dom.get_element_by_id(id)?));
 +                let svg = element.and_then(|node| {
-+                    SvgFilter { dom, bounds, scale, source, results: HashMap::new() }.add_to(&graph, node)
++                    SvgFilter {
++                        dom,
++                        bounds,
++                        scale,
++                        source,
++                        results: HashMap::new(),
++                    }
++                    .add_to(&graph, node)
 +                });
 +                svg.map(|(with_it, id)| {
 +                    graph = with_it;
@@ -1349,7 +1449,11 @@ index db9966f..3516805 100644
 +                })
 +            }
 +            _ => convert_single_filter(filter, scale as f32).map(|effect| {
-+                graph.add_with_color_space(effect, FilterInputs::single(source), FilterColorSpace::Srgb)
++                graph.add_with_color_space(
++                    effect,
++                    FilterInputs::single(source),
++                    FilterColorSpace::Srgb,
++                )
 +            }),
 +        };
 +        last = added.or(last);
@@ -1374,7 +1478,9 @@ index db9966f..3516805 100644
 +        let mut last = None;
 +        for child in &filter.children {
 +            let node = self.dom.get_node(*child)?;
-+            let Some(element) = node.element_data() else { continue };
++            let Some(element) = node.element_data() else {
++                continue;
++            };
 +            let length = |name: &str, whole: f64, or: f64| {
 +                let value = text(element, name).and_then(|v| v.parse::<f64>().ok());
 +                value.map_or(or, |v| v * if in_boxes { whole } else { self.scale })
@@ -1388,7 +1494,10 @@ index db9966f..3516805 100644
 +                            self.bounds.x0 + length("x", width, 0.0),
 +                            self.bounds.y0 + length("y", height, 0.0),
 +                        ),
-+                        (length("width", width, width), length("height", height, height)),
++                        (
++                            length("width", width, width),
++                            length("height", height, height),
++                        ),
 +                    );
 +                    let mut scene = Scene::new();
 +                    let stretch = Affine::scale_non_uniform(
@@ -1396,7 +1505,8 @@ index db9966f..3516805 100644
 +                        place.height() / image.height as f64,
 +                    );
 +                    scene.draw_image(
-+                        crate::render::to_peniko_image(image, peniko::ImageQuality::Medium).as_ref(),
++                        crate::render::to_peniko_image(image, peniko::ImageQuality::Medium)
++                            .as_ref(),
 +                        Affine::translate(place.origin().to_vec2()) * stretch,
 +                    );
 +                    graph.add_with_subregion(
@@ -1507,7 +1617,7 @@ index f1c0a90..4036272 100644
      };
  
 diff --git a/packages/blitz-paint/src/render.rs b/packages/blitz-paint/src/render.rs
-index fa8956d..51a2012 100644
+index fa8956d..699ce64 100644
 --- a/packages/blitz-paint/src/render.rs
 +++ b/packages/blitz-paint/src/render.rs
 @@ -25,7 +25,9 @@ use blitz_dom::node::{
@@ -1565,16 +1675,15 @@ index fa8956d..51a2012 100644
              None,
              None,
              |scene| anyrender_svg::render_svg_tree(scene, tree, transform),
-@@ -433,7 +437,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
-                     TextPaintOptions {
+@@ -434,6 +438,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                          scale: self.scale,
                          brush_override: Some(Color::BLACK),
--                        hint: self.visual_zoom == 1.0,
-+                        hint: self.visual_zoom == 1.0, cut: None,
+                         hint: self.visual_zoom == 1.0,
++                        cut: None,
                      },
                      node.id,
                      &mut self.draw_text_context.borrow_mut(),
-@@ -624,8 +628,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -624,8 +629,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              None,
          );
  
@@ -1584,7 +1693,7 @@ index fa8956d..51a2012 100644
          let blend = convert_blend_mode(effects.mix_blend_mode);
          let isolate = styles.get_box().isolation == Isolation::Isolate;
          let blend_layer_pushed = self.layer_manager.maybe_push_layer(
-@@ -634,23 +637,41 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -634,23 +638,41 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              blend,
              if isolate { 1.0 - f32::EPSILON } else { 1.0 },
              Affine::IDENTITY,
@@ -1637,15 +1746,15 @@ index fa8956d..51a2012 100644
          // clip-path clip ayer
          self.layer_manager.maybe_with_layer(
              scene,
-@@ -670,10 +691,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -670,10 +692,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                  let unscrolled_transform = cx.transform;
  
                  let border_box = cx.frame.border_box_path().bounding_box();
 -                let filter = convert_filters(&effects.filter.0, border_box).map(Arc::new);
 -                let backdrop_filter =
 -                    convert_filters(&effects.backdrop_filter.0, border_box).map(Arc::new);
-+                let filter =
-+                    convert_filters(self.dom, &effects.filter.0, border_box, cx.scale).map(Arc::new);
++                let filter = convert_filters(self.dom, &effects.filter.0, border_box, cx.scale)
++                    .map(Arc::new);
  
 +                // What shows through the box is cut to its corners, and nothing else in it is.
 +                if let Some(backdrop) =
@@ -1665,7 +1774,7 @@ index fa8956d..51a2012 100644
                  // Adjust effect layer clip by filter expansion area
                  //
                  // Returns a rectangle centered at the origin representing how much the filter
-@@ -687,23 +722,27 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -687,23 +723,27 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                      .map(|f| f.expansion_rect())
                      .unwrap_or(Rect::ZERO);
  
@@ -1701,11 +1810,10 @@ index fa8956d..51a2012 100644
                      |scene| {
                          if paints_own_box {
                              cx.draw_background(scene);
-@@ -771,12 +810,110 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -771,12 +811,119 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              },
          );
  
-+
 +        self.layer_manager.maybe_with_layer(
 +            scene,
 +            has_clip_path,
@@ -1763,8 +1871,13 @@ index fa8956d..51a2012 100644
 +        }
 +        let mut add = |ids: &[NodeId]| {
 +            for id in ids {
-+                let Some(child) = self.dom.get_node(*id) else { continue };
-+                if matches!(child.data, NodeData::Element(_) | NodeData::AnonymousBlock(_)) {
++                let Some(child) = self.dom.get_node(*id) else {
++                    continue;
++                };
++                if matches!(
++                    child.data,
++                    NodeData::Element(_) | NodeData::AnonymousBlock(_)
++                ) {
 +                    weight = weight.saturating_add(self.weight(child));
 +                }
 +            }
@@ -1792,13 +1905,18 @@ index fa8956d..51a2012 100644
 +        }
 +        let transform = self.node_transform(node, parent_style_transform);
 +        let size = node.final_layout().size;
-+        let own = Rect::new(0.0, 0.0, size.width as f64 * self.scale, size.height as f64 * self.scale);
++        let own = Rect::new(
++            0.0,
++            0.0,
++            size.width as f64 * self.scale,
++            size.height as f64 * self.scale,
++        );
 +        let bbox = transform.transform_rect_bbox(node.scrollable_overflow().union(own));
 +        if !bbox.overlaps(clip_rect) {
 +            return true;
 +        }
 +        let id = node.id.as_u64();
-+        if scene.begin_group(id, node.paint_version.get(), parent_style_transform) {
++        if scene.begin_group(id, node.paint_version.get(), transform) {
 +            self.grouped.set(true);
 +            // All of it, as the next frame may show more.
 +            let everywhere = Rect::new(-1e7, -1e7, 1e7, 1e7);
@@ -1812,7 +1930,7 @@ index fa8956d..51a2012 100644
      fn render_node(
          &self,
          scene: &mut impl PaintScene,
-@@ -788,7 +925,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -788,7 +935,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
  
          match &node.data {
              NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
@@ -1823,7 +1941,7 @@ index fa8956d..51a2012 100644
              }
              NodeData::Text(TextNodeData { .. }) => {
                  // Text nodes should never be rendered directly
-@@ -847,6 +986,30 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -847,6 +996,40 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
      }
  }
  
@@ -1831,7 +1949,9 @@ index fa8956d..51a2012 100644
 +fn has_picture_mask(style: &ComputedValues) -> bool {
 +    use style::values::generics::image::GenericImage;
 +    let images = &style.get_svg().mask_image.0;
-+    images.iter().any(|image| matches!(image, GenericImage::Url(_)))
++    images
++        .iter()
++        .any(|image| matches!(image, GenericImage::Url(_)))
 +}
 +
 +/// Whether an inline element has anything to paint around its text.
@@ -1845,8 +1965,16 @@ index fa8956d..51a2012 100644
 +    border.border_top_width.0.to_f32_px() > 0.0
 +        || border.border_bottom_width.0.to_f32_px() > 0.0
 +        || border.border_left_width.0.to_f32_px() > 0.0
-+        || background.background_color.resolve_to_absolute(&current).as_srgb_color() != Color::TRANSPARENT
-+        || background.background_image.0.iter().any(|image| !matches!(image, style::values::generics::image::GenericImage::None))
++        || background
++            .background_color
++            .resolve_to_absolute(&current)
++            .as_srgb_color()
++            != Color::TRANSPARENT
++        || background
++            .background_image
++            .0
++            .iter()
++            .any(|image| !matches!(image, style::values::generics::image::GenericImage::None))
 +        || !style.get_effects().box_shadow.0.is_empty()
 +        || (outline.outline_width.0.to_f32_px() > 0.0 && !outline.outline_style.none_or_hidden())
 +}
@@ -1854,16 +1982,19 @@ index fa8956d..51a2012 100644
  fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
      match image_rendering {
          ImageRendering::Auto => peniko::ImageQuality::Medium,
-@@ -863,7 +1026,7 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height:
+@@ -863,7 +1046,10 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height:
  }
  
  /// Ensure that the `resized_image` field has a correctly sized image
 -fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> peniko::ImageBrush {
-+pub(crate) fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> peniko::ImageBrush {
++pub(crate) fn to_peniko_image(
++    image: &RasterImageData,
++    quality: peniko::ImageQuality,
++) -> peniko::ImageBrush {
      peniko::ImageBrush {
          image: ImageData {
              data: image.data.clone(),
-@@ -904,7 +1067,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
+@@ -904,7 +1090,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
      peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
  }
  
@@ -1872,7 +2003,7 @@ index fa8956d..51a2012 100644
      /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
      /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
      /// which scroll only programmatically). Thumbs appear on scroll and fade
-@@ -1051,15 +1214,18 @@ impl ElementCx<'_, '_> {
+@@ -1051,15 +1237,18 @@ impl ElementCx<'_, '_> {
              let transform =
                  self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
  
@@ -1885,11 +2016,11 @@ index fa8956d..51a2012 100644
 -                transform,
 -                self.node.id,
 -            );
-+
 +            let limit = blitz_dom::node::line_limit(&self.style)
 +                .filter(|limit| *limit < text_layout.layout.len());
 +            // Behind the text are the boxes of inline elements, and above it their outlines.
-+            let boxes = self.inline_boxes(text_layout.layout.lines().take(limit.unwrap_or(usize::MAX)));
++            let boxes =
++                self.inline_boxes(text_layout.layout.lines().take(limit.unwrap_or(usize::MAX)));
 +            for (node, layout) in &boxes {
 +                let cx = self.inline_cx(node, layout, transform);
 +                cx.draw_outset_box_shadow(scene);
@@ -1900,7 +2031,7 @@ index fa8956d..51a2012 100644
  
              // Render text selection highlight (if any) using cached selection ranges
              if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
-@@ -1072,22 +1238,139 @@ impl ElementCx<'_, '_> {
+@@ -1072,24 +1261,180 @@ impl ElementCx<'_, '_> {
                  );
              }
  
@@ -1933,12 +2064,20 @@ index fa8956d..51a2012 100644
 +            for (node, layout) in &boxes {
 +                self.inline_cx(node, layout, transform).draw_outline(scene);
 +            }
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// What paints an inline element's box on one line.
-+    fn inline_cx(&self, node: &'dom Node, layout: &Layout, transform: Affine) -> ElementCx<'dom, 'a> {
-+        let at = (layout.location.x as f64 * self.scale, layout.location.y as f64 * self.scale);
++    fn inline_cx(
++        &self,
++        node: &'dom Node,
++        layout: &Layout,
++        transform: Affine,
++    ) -> ElementCx<'dom, 'a> {
++        let at = (
++            layout.location.x as f64 * self.scale,
++            layout.location.y as f64 * self.scale,
++        );
 +        let place = transform * Affine::translate(at);
 +        self.context.element_cx(node, *layout, place, None)
 +    }
@@ -1953,11 +2092,14 @@ index fa8956d..51a2012 100644
 +            to: f32,
 +            ascent: f32,
 +            descent: f32,
-         }
++        }
 +        let tree = self.context.dom.tree();
 +        // What the lines are in. An anonymous block's contents have the element around it for a parent.
 +        let is_anonymous = self.node.is_anonymous();
-+        let around = [Some(self.node.id), self.node.parent.filter(|_| is_anonymous)];
++        let around = [
++            Some(self.node.id),
++            self.node.parent.filter(|_| is_anonymous),
++        ];
 +        let mut out = Vec::new();
 +        for line in lines {
 +            let mut pieces: Vec<(NodeId, Piece)> = Vec::new();
@@ -1967,7 +2109,12 @@ index fa8956d..51a2012 100644
 +                    parley::PositionedLayoutItem::GlyphRun(run) => {
 +                        let metrics = run.run().font_metrics();
 +                        let from = run.offset();
-+                        (run.style().brush.id, from, from + run.advance(), Some((metrics.ascent, metrics.descent)))
++                        (
++                            run.style().brush.id,
++                            from,
++                            from + run.advance(),
++                            Some((metrics.ascent, metrics.descent)),
++                        )
 +                    }
 +                    parley::PositionedLayoutItem::InlineBox(ibox) => {
 +                        let edge = SpanEdge::of(ibox.id);
@@ -1985,23 +2132,43 @@ index fa8956d..51a2012 100644
 +                    if let Some((_, piece)) = pieces.iter_mut().find(|p| p.0 == id) {
 +                        piece.from = piece.from.min(from);
 +                        piece.to = piece.to.max(to);
-+                        if let Some((ascent, descent)) = metrics.filter(|_| piece.ascent == 0.0 || id == innermost) {
++                        if let Some((ascent, descent)) =
++                            metrics.filter(|_| piece.ascent == 0.0 || id == innermost)
++                        {
 +                            (piece.ascent, piece.descent) = (ascent, descent);
 +                        }
 +                    } else if shows_inline_box(node) {
 +                        let (ascent, descent) = metrics.unwrap_or_default();
-+                        pieces.insert(first, (id, Piece { from, to, ascent, descent }));
++                        pieces.insert(
++                            first,
++                            (
++                                id,
++                                Piece {
++                                    from,
++                                    to,
++                                    ascent,
++                                    descent,
++                                },
++                            ),
++                        );
 +                    }
 +                }
 +            }
 +            let baseline = line.metrics().baseline;
 +            for (id, piece) in pieces {
 +                let node = &tree[id];
-+                let Some(style) = node.primary_styles() else { continue };
++                let Some(style) = node.primary_styles() else {
++                    continue;
++                };
 +                let scale = self.scale as f32;
 +                let edges = |side: [f32; 4]| {
 +                    let [left, right, top, bottom] = side;
-+                    taffy::Rect { left, right, top, bottom }
++                    taffy::Rect {
++                        left,
++                        right,
++                        top,
++                        bottom,
++                    }
 +                };
 +                let length = |v: &style::values::computed::NonNegativeLengthPercentage| {
 +                    v.0.to_length().map_or(0.0, |v| v.px())
@@ -2032,44 +2199,51 @@ index fa8956d..51a2012 100644
 +                let bottom = (baseline + piece.descent) / scale + padding.bottom + border.bottom;
 +                let mut layout = Layout::new();
 +                layout.location = taffy::Point { x: from, y: top };
-+                layout.size = taffy::Size { width: to - from, height: bottom - top };
++                layout.size = taffy::Size {
++                    width: to - from,
++                    height: bottom - top,
++                };
 +                (layout.padding, layout.border) = (padding, border);
 +                out.push((node, layout));
 +            }
 +        }
 +        out
-     }
- 
++    }
++
      fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
-@@ -1148,6 +1431,7 @@ impl ElementCx<'_, '_> {
+         // Render the text in text inputs
+         if let Some(input_data) = self.text_input {
+@@ -1148,6 +1493,10 @@ impl ElementCx<'_, '_> {
              }
  
              // Render text
-+            let placeholder = input_data.shows_placeholder.then(|| self.context.dom.placeholder_color(self.node.id)).flatten();
++            let placeholder = input_data
++                .shows_placeholder
++                .then(|| self.context.dom.placeholder_color(self.node.id))
++                .flatten();
              let mut draw_text_context = self.context.draw_text_context.borrow_mut();
              crate::text::stroke_text(
                  scene,
-@@ -1156,8 +1440,8 @@ impl ElementCx<'_, '_> {
+@@ -1156,8 +1505,9 @@ impl ElementCx<'_, '_> {
                  transform,
                  TextPaintOptions {
                      scale: self.scale,
 -                    brush_override: None,
--                    hint: self.visual_zoom == 1.0,
 +                    brush_override: placeholder.map(|c| c.as_srgb_color()),
-+                    hint: self.visual_zoom == 1.0, cut: None,
+                     hint: self.visual_zoom == 1.0,
++                    cut: None,
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1217,7 +1501,7 @@ impl ElementCx<'_, '_> {
-                 TextPaintOptions {
+@@ -1218,6 +1568,7 @@ impl ElementCx<'_, '_> {
                      scale: self.scale,
                      brush_override: None,
--                    hint: self.visual_zoom == 1.0,
-+                    hint: self.visual_zoom == 1.0, cut: None,
+                     hint: self.visual_zoom == 1.0,
++                    cut: None,
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1225,6 +1509,46 @@ impl ElementCx<'_, '_> {
+@@ -1225,6 +1576,56 @@ impl ElementCx<'_, '_> {
          }
      }
  
@@ -2089,20 +2263,30 @@ index fa8956d..51a2012 100644
 +            })
 +        };
 +        let mut clips = 0;
-+        let mut next = tree.get(child.node_id).and_then(|child| child.containing_block());
-+        while let Some(around) = next.filter(|id| *id != self.node.id).and_then(|id| tree.get(id)) {
++        let mut next = tree
++            .get(child.node_id)
++            .and_then(|child| child.containing_block());
++        while let Some(around) = next
++            .filter(|id| *id != self.node.id)
++            .and_then(|id| tree.get(id))
++        {
 +            next = around.containing_block();
-+            let Some(styles) = around.primary_styles() else { continue };
++            let Some(styles) = around.primary_styles() else {
++                continue;
++            };
 +            let axes = self.context.clipped_axes(around, &styles);
 +            if !axes.x && !axes.y || !around.is_element() {
 +                continue;
 +            }
 +            let position = hoisted_child_position(tree, self.node.id, around.id);
 +            let transform = self.context.node_transform(around, move_by(position));
-+            let cx = self.context.element_cx(around, *around.final_layout(), transform, None);
++            let cx = self
++                .context
++                .element_cx(around, *around.final_layout(), transform, None);
 +            let shape = overflow_clip_shape(&cx.frame, axes);
 +            let shown = transform.transform_rect_bbox(shape.bounding_box());
-+            clip_rect = clip_rect.intersect(shown - Vec2::new(self.context.initial_x, self.context.initial_y));
++            clip_rect = clip_rect
++                .intersect(shown - Vec2::new(self.context.initial_x, self.context.initial_y));
 +            scene.push_clip_layer(Fill::NonZero, transform, &shape);
 +            clips += 1;
 +        }
@@ -2116,7 +2300,7 @@ index fa8956d..51a2012 100644
      fn draw_children(
          &self,
          scene: &mut impl PaintScene,
-@@ -1234,18 +1558,8 @@ impl ElementCx<'_, '_> {
+@@ -1234,18 +1635,8 @@ impl ElementCx<'_, '_> {
          // Negative z_index hoisted nodes
  
          if let Some(hoisted) = &self.node.stacking_context {
@@ -2137,7 +2321,7 @@ index fa8956d..51a2012 100644
              }
          }
  
-@@ -1279,18 +1593,8 @@ impl ElementCx<'_, '_> {
+@@ -1279,18 +1670,8 @@ impl ElementCx<'_, '_> {
  
          // Positive z_index hoisted nodes
          if let Some(hoisted) = &self.node.stacking_context {
@@ -2159,7 +2343,7 @@ index fa8956d..51a2012 100644
          }
      }
 diff --git a/packages/blitz-paint/src/render/border.rs b/packages/blitz-paint/src/render/border.rs
-index aa1597d..0c6f017 100644
+index aa1597d..345a069 100644
 --- a/packages/blitz-paint/src/render/border.rs
 +++ b/packages/blitz-paint/src/render/border.rs
 @@ -155,6 +155,10 @@ struct BorderSide {
@@ -2173,27 +2357,44 @@ index aa1597d..0c6f017 100644
          let border = self.style.get_border();
          let current_color = self.style.clone_color();
          let side = |style: BorderStyle, color: &StyloColor| BorderSide {
-@@ -170,6 +174,45 @@ impl ElementCx<'_, '_> {
+@@ -170,6 +174,80 @@ impl ElementCx<'_, '_> {
          self.draw_border_frame(scene, &self.frame, sides);
      }
  
 +    /// Draws a border of one colour that lacks some sides as a box with another cut out of it, as long as
 +    /// the corners beside those sides are square. Says whether it did.
-+    fn draw_open_border(&self, scene: &mut impl PaintScene, frame: &CssBox, sides: [BorderSide; 4]) -> bool {
-+        let widths = [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left].map(|edge| frame.edge_width(edge));
++    fn draw_open_border(
++        &self,
++        scene: &mut impl PaintScene,
++        frame: &CssBox,
++        sides: [BorderSide; 4],
++    ) -> bool {
++        let widths =
++            [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left].map(|edge| frame.edge_width(edge));
 +        let shows: [bool; 4] =
 +            std::array::from_fn(|i| widths[i] > 0.0 && sides[i].color.components[3] > 0.0);
-+        let Some(first) = shows.iter().position(|shown| *shown) else { return true };
++        let Some(first) = shows.iter().position(|shown| *shown) else {
++            return true;
++        };
 +        let is_one = (0..4).all(|i| {
-+            !shows[i] || (sides[i].style == BorderStyle::Solid && sides[i].color == sides[first].color)
++            !shows[i]
++                || (sides[i].style == BorderStyle::Solid && sides[i].color == sides[first].color)
 +        });
 +        let radii = frame.border_radii;
-+        let corners = [radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left];
++        let corners = [
++            radii.top_left,
++            radii.top_right,
++            radii.bottom_right,
++            radii.bottom_left,
++        ];
 +        // Each corner is between the side of its number and the one before it.
 +        let is_simple = (0..4).all(|i| {
 +            let (a, b) = ((i + 3) % 4, i);
 +            corners[i] == Vec2::ZERO
-+                || (shows[a] && shows[b] && corners[i].x == corners[i].y && corners[i].x >= widths[a].max(widths[b]))
++                || (shows[a]
++                    && shows[b]
++                    && corners[i].x == corners[i].y
++                    && corners[i].x >= widths[a].max(widths[b]))
 +        });
 +        if !is_one || !is_simple || shows == [true; 4] {
 +            return false;
@@ -2202,16 +2403,34 @@ index aa1597d..0c6f017 100644
 +        const BEYOND: f64 = 4.0;
 +        let (mut outer, mut inner) = (frame.border_box, frame.border_box);
 +        let reach = |i: usize| if shows[i] { 0.0 } else { BEYOND };
-+        outer = Rect::new(outer.x0 - reach(3), outer.y0 - reach(0), outer.x1 + reach(1), outer.y1 + reach(2));
++        outer = Rect::new(
++            outer.x0 - reach(3),
++            outer.y0 - reach(0),
++            outer.x1 + reach(1),
++            outer.y1 + reach(2),
++        );
 +        let keep = |i: usize| if shows[i] { widths[i] } else { -BEYOND };
-+        inner = Rect::new(inner.x0 + keep(3), inner.y0 + keep(0), inner.x1 - keep(1), inner.y1 - keep(2));
-+        let outside = kurbo::RoundedRectRadii::new(corners[0].x, corners[1].x, corners[2].x, corners[3].x);
++        inner = Rect::new(
++            inner.x0 + keep(3),
++            inner.y0 + keep(0),
++            inner.x1 - keep(1),
++            inner.y1 - keep(2),
++        );
++        let outside =
++            kurbo::RoundedRectRadii::new(corners[0].x, corners[1].x, corners[2].x, corners[3].x);
 +        let within = |i: usize| (corners[i].x - widths[(i + 3) % 4].max(widths[i])).max(0.0);
 +        let inside = kurbo::RoundedRectRadii::new(within(0), within(1), within(2), within(3));
 +        let mut ring = kurbo::RoundedRect::from_rect(outer, outside).to_path(0.1);
 +        ring.extend(kurbo::RoundedRect::from_rect(inner, inside).to_path(0.1));
 +        scene.push_clip_layer(Fill::NonZero, self.transform, &frame.border_box);
-+        scene.fill(Fill::EvenOdd, self.transform, sides[first].color, None, &ring, AntiAliasing::Enabled);
++        scene.fill(
++            Fill::EvenOdd,
++            self.transform,
++            sides[first].color,
++            None,
++            &ring,
++            AntiAliasing::Enabled,
++        );
 +        scene.pop_layer();
 +        true
 +    }
@@ -2219,7 +2438,7 @@ index aa1597d..0c6f017 100644
      /// Draw the border region of `frame`, with `sides` giving the style and colour of
      /// its top, right, bottom and left edges. Paints both borders and outlines.
      fn draw_border_frame(
-@@ -256,6 +299,10 @@ impl ElementCx<'_, '_> {
+@@ -256,6 +334,10 @@ impl ElementCx<'_, '_> {
              }
          }
  
@@ -2230,7 +2449,7 @@ index aa1597d..0c6f017 100644
          // (colour, path) pairs to be filled. Several entries may share a colour;
          // they are grouped before filling so that adjacent same-coloured regions
          // are drawn together, avoiding anti-aliasing seams between them.
-@@ -267,7 +314,7 @@ impl ElementCx<'_, '_> {
+@@ -267,7 +349,7 @@ impl ElementCx<'_, '_> {
          let edges = [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left];
          for (edge, side) in edges.into_iter().zip(sides) {
              let color = side.color;
@@ -2295,7 +2514,7 @@ index 75581aa..4ccb3c0 100644
              GenericBasicShape::PathOrShape(path_or_shape) => match path_or_shape {
                  GenericPathOrShapeFunction::Path(path) => svg_path_to_bezpath(
 diff --git a/packages/blitz-paint/src/text/parley.rs b/packages/blitz-paint/src/text/parley.rs
-index cee691e..c0643d9 100644
+index cee691e..7d1f73e 100644
 --- a/packages/blitz-paint/src/text/parley.rs
 +++ b/packages/blitz-paint/src/text/parley.rs
 @@ -1,12 +1,11 @@
@@ -2416,16 +2635,15 @@ index cee691e..c0643d9 100644
          // Decorations accumulated for this line, keyed by decorating box, so each box is
          // painted once (spanning all its runs) using its own font — matching Firefox, which
          // draws one decoration per box rather than one stepped segment per differently-sized
-@@ -281,8 +232,16 @@ pub(crate) fn stroke_text<'a>(
+@@ -281,8 +232,15 @@ pub(crate) fn stroke_text<'a>(
          }
  
          // Pass 3: the glyphs themselves.
 -        for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
 -            draw_glyph_run(scene, &glyph_run, record.fill_color, transform, hint);
 +        let line_end = line.metrics().offset + line.metrics().advance;
-+        let cut = cut.filter(|cut| {
-+            cut.last == Some(index) || (cut.cuts_long && line_end > cut.width + 0.5)
-+        });
++        let cut = cut
++            .filter(|cut| cut.last == Some(index) || (cut.cuts_long && line_end > cut.width + 0.5));
 +        if let Some(cut) = cut {
 +            draw_cut_line(scene, &line, run_records, cut.width, transform, hint);
 +        } else {
@@ -2435,7 +2653,7 @@ index cee691e..c0643d9 100644
          }
  
          // Pass 4: decorations, on top of the glyphs.
-@@ -321,6 +280,55 @@ pub(crate) fn glyph_runs<'a, 'b>(
+@@ -321,6 +279,62 @@ pub(crate) fn glyph_runs<'a, 'b>(
      })
  }
  
@@ -2473,7 +2691,14 @@ index cee691e..c0643d9 100644
 +            y: run.baseline(),
 +            advance,
 +        });
-+        draw_glyphs(scene, &run, glyphs.into_iter(), record.fill_color, transform, hint);
++        draw_glyphs(
++            scene,
++            &run,
++            glyphs.into_iter(),
++            record.fill_color,
++            transform,
++            hint,
++        );
 +        return;
 +    }
 +}
@@ -2491,7 +2716,7 @@ index cee691e..c0643d9 100644
  /// Draw a glyph run's glyphs in a single colour.
  pub(crate) fn draw_glyph_run(
      scene: &mut impl PaintScene,
-@@ -328,6 +336,18 @@ pub(crate) fn draw_glyph_run(
+@@ -328,6 +342,18 @@ pub(crate) fn draw_glyph_run(
      color: Color,
      transform: Affine,
      hint: bool,
@@ -2510,7 +2735,7 @@ index cee691e..c0643d9 100644
  ) {
      let run = glyph_run.run();
      let font_size = run.font_size();
-@@ -367,7 +387,7 @@ pub(crate) fn draw_glyph_run(
+@@ -367,7 +393,7 @@ pub(crate) fn draw_glyph_run(
          1.0,
          transform,
          glyph_xform,
