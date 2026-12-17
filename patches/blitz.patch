@@ -759,7 +759,7 @@ index 0000000..72be452
 +    }
 +}
 diff --git a/packages/blitz-dom/src/mutator.rs b/packages/blitz-dom/src/mutator.rs
-index d43f905..6779c5f 100644
+index d43f905..0f0a182 100644
 --- a/packages/blitz-dom/src/mutator.rs
 +++ b/packages/blitz-dom/src/mutator.rs
 @@ -401,14 +401,20 @@ impl DocumentMutator<'_> {
@@ -787,7 +787,19 @@ index d43f905..6779c5f 100644
                      );
                      if self.doc.focus_node_id == Some(node_id) {
                          self.doc.focused_input_committed_value =
-@@ -551,12 +557,17 @@ impl DocumentMutator<'_> {
+@@ -496,8 +502,9 @@ impl DocumentMutator<'_> {
+         };
+ 
+         let removed_attr = element.attrs.remove(&name);
+-        let had_attr = removed_attr.is_some();
+-        if !had_attr {
++        // Properties set one at a time make a style without an attribute.
++        let has_style = name.expanded() == nsname!("style") && element.style_attribute.is_some();
++        if removed_attr.is_none() && !has_style {
+             return;
+         }
+         if matches!(name.expanded(), nsname!("required") | nsname!("type")) {
+@@ -551,12 +558,17 @@ impl DocumentMutator<'_> {
  
          // Update text input value
          if name.local == local_name!("value") {
@@ -806,7 +818,7 @@ index d43f905..6779c5f 100644
                      );
                      if self.doc.focus_node_id == Some(node_id) {
                          self.doc.focused_input_committed_value =
-@@ -635,6 +646,9 @@ impl DocumentMutator<'_> {
+@@ -635,6 +647,9 @@ impl DocumentMutator<'_> {
      /// Remove the node from it's parent but don't drop it
      pub fn remove_node(&mut self, node_id: NodeId) {
          let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
@@ -816,7 +828,7 @@ index d43f905..6779c5f 100644
          // Process the subtree *before* severing the parent link so that
          // interaction state referencing removed nodes can retarget to the
          // nearest surviving ancestor.
-@@ -672,6 +686,9 @@ impl DocumentMutator<'_> {
+@@ -672,6 +687,9 @@ impl DocumentMutator<'_> {
          on_drop: &mut dyn FnMut(NodeId),
      ) -> Option<Node> {
          let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
@@ -826,7 +838,7 @@ index d43f905..6779c5f 100644
          self.process_removed_subtree(node_id);
  
          let node = self.doc.drop_node_ignoring_parent_with(node_id, on_drop);
-@@ -700,8 +717,14 @@ impl DocumentMutator<'_> {
+@@ -700,8 +718,14 @@ impl DocumentMutator<'_> {
      }
  
      pub fn remove_and_drop_all_children(&mut self, node_id: NodeId) {
@@ -842,7 +854,7 @@ index d43f905..6779c5f 100644
          let children = mem::take(&mut parent.children);
          self.mutations_occurred |= parent_is_in_doc && !children.is_empty();
  
-@@ -916,8 +939,11 @@ impl DocumentMutator<'_> {
+@@ -916,8 +940,11 @@ impl DocumentMutator<'_> {
                  focus_within_old_chain = Some(self.doc.maybe_node_element_ancestors(child.parent));
              }
  
@@ -855,7 +867,7 @@ index d43f905..6779c5f 100644
              self.mutations_occurred |= child_was_in_doc;
              let Some(old_parent_id) = child.parent.take() else {
                  continue;
-@@ -980,6 +1006,13 @@ impl DocumentMutator<'_> {
+@@ -980,6 +1007,13 @@ impl DocumentMutator<'_> {
              }
          }
  
@@ -869,7 +881,7 @@ index d43f905..6779c5f 100644
          // Transfer :focus-within from the old ancestor chain to the new one (the
          // shared prefix stays). If the subtree left the document, the focus was
          // cleared with it and only the old chain needs the state removed.
-@@ -1321,6 +1354,16 @@ impl<'doc> DocumentMutator<'doc> {
+@@ -1321,6 +1355,16 @@ impl<'doc> DocumentMutator<'doc> {
                  node.set_has_snapshot(false);
              }
  
@@ -886,7 +898,7 @@ index d43f905..6779c5f 100644
              // If the node has an "id" attribute remove it from the ID map.
              if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
                  doc.remove_from_id_map(&id_attr, node_id);
-@@ -1551,6 +1594,9 @@ impl<'doc> DocumentMutator<'doc> {
+@@ -1551,6 +1595,9 @@ impl<'doc> DocumentMutator<'doc> {
                      custom_paint_source_id,
                  });
                  node.element_data_mut().unwrap().special_data = canvas_data;
