@@ -1,5 +1,5 @@
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..5487883 100644
+index 7cf4f49..4989cd9 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
 @@ -284,6 +284,10 @@ pub struct BaseDocument {
@@ -13,15 +13,17 @@ index 7cf4f49..5487883 100644
      /// The time the document was created, on the embedder's clock
      pub(crate) time_origin: Timestamp,
      /// The time of the current frame, set by [`resolve_frame`](Self::resolve_frame)
-@@ -385,6 +389,7 @@ pub struct BaseDocument {
+@@ -385,6 +389,9 @@ pub struct BaseDocument {
      // TODO: collapse animating state into a bitflags
      /// Whether there are active CSS animations/transitions (so we should re-render every frame)
      pub(crate) has_active_animations: bool,
 +    pub(crate) motions: HashMap<NodeId, crate::Motion>,
++    /// Nodes which changed while they had no styles, so that there is no snapshot of them
++    pub(crate) changed_before_styled: Vec<NodeId>,
      /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
      pub(crate) has_canvas: bool,
      /// Whether there are subdocuments that are animating (so we should re-render every frame)
-@@ -394,6 +399,10 @@ pub struct BaseDocument {
+@@ -394,6 +401,10 @@ pub struct BaseDocument {
      /// May contain multiple nodes for the same id: `get_element_by_id`
      /// returns the first in tree order.
      pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
@@ -32,7 +34,7 @@ index 7cf4f49..5487883 100644
      /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
      pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
      /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
-@@ -560,6 +569,7 @@ impl BaseDocument {
+@@ -560,6 +571,7 @@ impl BaseDocument {
              animations: DocumentAnimationSet::default(),
              snapshots,
              nodes_to_id,
@@ -40,7 +42,7 @@ index 7cf4f49..5487883 100644
              viewport_initialized: viewport.window_size != (0, 0),
              viewport,
              media_type,
-@@ -567,6 +577,8 @@ impl BaseDocument {
+@@ -567,6 +579,8 @@ impl BaseDocument {
              flags: DocumentFlags::empty(),
              style_threading: config.style_threading,
              incremental_layout: config.incremental.unwrap_or(true),
@@ -49,15 +51,16 @@ index 7cf4f49..5487883 100644
              time_origin: config.time_origin,
              frame_time: config.time_origin,
              subdocument_depth: config.subdocument_depth,
-@@ -591,6 +603,7 @@ impl BaseDocument {
+@@ -591,6 +605,8 @@ impl BaseDocument {
              active_node_id: None,
              mousedown_node_id: None,
              has_active_animations: false,
 +            motions: HashMap::new(),
++            changed_before_styled: Vec::new(),
              subdoc_is_animating: false,
              has_canvas: false,
              sub_document_nodes: HashSet::new(),
-@@ -1493,7 +1506,46 @@ impl BaseDocument {
+@@ -1493,7 +1509,46 @@ impl BaseDocument {
          // HTML raw text and XML CDATA must retain literal entity spellings.
          let css = self.nodes[target_id].text_content();
          let sheet = self.make_stylesheet(&css, Origin::Author);
@@ -105,7 +108,15 @@ index 7cf4f49..5487883 100644
      }
  
      pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-@@ -2836,6 +2888,7 @@ impl BaseDocument {
+@@ -1849,6 +1904,7 @@ impl BaseDocument {
+         // makes Stylo's invalidation unwrap its (absent) primary style and panic.
+         let has_been_styled = node.primary_styles().is_some();
+         if !has_been_styled {
++            self.note_change_without_styles(node_id);
+             return;
+         }
+ 
+@@ -2836,6 +2892,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -113,7 +124,7 @@ index 7cf4f49..5487883 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -3228,6 +3281,31 @@ impl BaseDocument {
+@@ -3228,6 +3285,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -145,7 +156,7 @@ index 7cf4f49..5487883 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3272,7 +3350,7 @@ impl BaseDocument {
+@@ -3272,7 +3354,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };
@@ -745,7 +756,7 @@ index 0000000..72be452
 +    }
 +}
 diff --git a/packages/blitz-dom/src/mutator.rs b/packages/blitz-dom/src/mutator.rs
-index d43f905..96a933e 100644
+index d43f905..6779c5f 100644
 --- a/packages/blitz-dom/src/mutator.rs
 +++ b/packages/blitz-dom/src/mutator.rs
 @@ -401,14 +401,20 @@ impl DocumentMutator<'_> {
@@ -792,7 +803,70 @@ index d43f905..96a933e 100644
                      );
                      if self.doc.focus_node_id == Some(node_id) {
                          self.doc.focused_input_committed_value =
-@@ -1321,6 +1332,16 @@ impl<'doc> DocumentMutator<'doc> {
+@@ -635,6 +646,9 @@ impl DocumentMutator<'_> {
+     /// Remove the node from it's parent but don't drop it
+     pub fn remove_node(&mut self, node_id: NodeId) {
+         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
++        if node_is_in_document {
++            self.doc.invalidate_relative_selectors_for_removal(node_id);
++        }
+         // Process the subtree *before* severing the parent link so that
+         // interaction state referencing removed nodes can retarget to the
+         // nearest surviving ancestor.
+@@ -672,6 +686,9 @@ impl DocumentMutator<'_> {
+         on_drop: &mut dyn FnMut(NodeId),
+     ) -> Option<Node> {
+         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
++        if node_is_in_document {
++            self.doc.invalidate_relative_selectors_for_removal(node_id);
++        }
+         self.process_removed_subtree(node_id);
+ 
+         let node = self.doc.drop_node_ignoring_parent_with(node_id, on_drop);
+@@ -700,8 +717,14 @@ impl DocumentMutator<'_> {
+     }
+ 
+     pub fn remove_and_drop_all_children(&mut self, node_id: NodeId) {
++        let parent_is_in_doc = self.doc.nodes[node_id].flags.is_in_document();
++        if parent_is_in_doc {
++            for child_id in &self.doc.nodes[node_id].children {
++                self.doc
++                    .invalidate_relative_selectors_for_removal(*child_id);
++            }
++        }
+         let parent = &mut self.doc.nodes[node_id];
+-        let parent_is_in_doc = parent.flags.is_in_document();
+         let children = mem::take(&mut parent.children);
+         self.mutations_occurred |= parent_is_in_doc && !children.is_empty();
+ 
+@@ -916,8 +939,11 @@ impl DocumentMutator<'_> {
+                 focus_within_old_chain = Some(self.doc.maybe_node_element_ancestors(child.parent));
+             }
+ 
+-            let child = &mut self.doc.nodes[child_id];
+             let child_was_in_doc = child.flags.is_in_document();
++            if child_was_in_doc {
++                self.doc.invalidate_relative_selectors_for_removal(child_id);
++            }
++            let child = &mut self.doc.nodes[child_id];
+             self.mutations_occurred |= child_was_in_doc;
+             let Some(old_parent_id) = child.parent.take() else {
+                 continue;
+@@ -980,6 +1006,13 @@ impl DocumentMutator<'_> {
+             }
+         }
+ 
++        if new_parent_is_in_document {
++            for child_id in child_ids {
++                self.doc
++                    .invalidate_relative_selectors_for_insertion(*child_id);
++            }
++        }
++
+         // Transfer :focus-within from the old ancestor chain to the new one (the
+         // shared prefix stays). If the subtree left the document, the focus was
+         // cleared with it and only the old chain needs the state removed.
+@@ -1321,6 +1354,16 @@ impl<'doc> DocumentMutator<'doc> {
                  node.set_has_snapshot(false);
              }
  
@@ -809,7 +883,7 @@ index d43f905..96a933e 100644
              // If the node has an "id" attribute remove it from the ID map.
              if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
                  doc.remove_from_id_map(&id_attr, node_id);
-@@ -1551,6 +1572,9 @@ impl<'doc> DocumentMutator<'doc> {
+@@ -1551,6 +1594,9 @@ impl<'doc> DocumentMutator<'doc> {
                      custom_paint_source_id,
                  });
                  node.element_data_mut().unwrap().special_data = canvas_data;
@@ -1424,7 +1498,7 @@ index 9b6e75f..74a9918 100644
              timestamp,
              events,
 diff --git a/packages/blitz-dom/src/stylo/dom.rs b/packages/blitz-dom/src/stylo/dom.rs
-index 80bc140..54d65a8 100644
+index 80bc140..5396ad0 100644
 --- a/packages/blitz-dom/src/stylo/dom.rs
 +++ b/packages/blitz-dom/src/stylo/dom.rs
 @@ -291,14 +291,20 @@ impl selectors::Element for BlitzNode<'_> {
@@ -1450,11 +1524,39 @@ index 80bc140..54d65a8 100644
              NonTSPseudoClass::ReadWrite => false,
              NonTSPseudoClass::ReadOnly => false,
              NonTSPseudoClass::MozTableBorderNonzero => false,
+@@ -720,7 +726,6 @@ impl<'a> TElement for BlitzNode<'a> {
+     where
+         F: FnMut(&AtomIdent),
+     {
+-        todo!()
+     }
+ 
+     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
+diff --git a/packages/blitz-dom/src/stylo/mod.rs b/packages/blitz-dom/src/stylo/mod.rs
+index 0557b59..841ad51 100644
+--- a/packages/blitz-dom/src/stylo/mod.rs
++++ b/packages/blitz-dom/src/stylo/mod.rs
+@@ -6,6 +6,7 @@ mod device;
+ mod dom;
+ mod prefs;
+ mod presentational_hints;
++mod relative_selectors;
+ #[cfg(feature = "svg")]
+ mod svg_attrs;
+ mod traversal;
 diff --git a/packages/blitz-dom/src/stylo/prefs.rs b/packages/blitz-dom/src/stylo/prefs.rs
-index 0f56ac3..61ecb5b 100644
+index 0f56ac3..d012b34 100644
 --- a/packages/blitz-dom/src/stylo/prefs.rs
 +++ b/packages/blitz-dom/src/stylo/prefs.rs
-@@ -30,6 +30,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -14,6 +14,7 @@ pub(crate) fn init_stylo_prefs() {
+         style_config::set_pref!("layout.css.tree-counting-functions.enabled", true);
+         style_config::set_pref!("layout.css.progress-function.enabled", true);
+         style_config::set_pref!("layout.css.font-variations.enabled", true);
++        style_config::set_pref!("layout.css.has-selector.enabled", true);
+         style_config::set_pref!("layout.css.text-indent-keywords.enabled", true);
+         style_config::set_pref!("layout.css.word-break.break-word.enabled", true);
+         #[cfg(feature = "writing-mode")]
+@@ -30,6 +31,7 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.corner-shape.enabled", true);
          style_config::set_pref!("layout.css.counters.enabled", true);
          style_config::set_pref!("layout.css.font-size-adjust.enabled", true);
@@ -1462,7 +1564,7 @@ index 0f56ac3..61ecb5b 100644
          style_config::set_pref!("layout.css.forced-color-adjust.enabled", true);
          style_config::set_pref!("layout.css.masking.enabled", true);
          style_config::set_pref!("layout.css.math-properties.enabled", true);
-@@ -38,6 +39,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -38,6 +40,7 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.scroll-behavior.enabled", true);
          style_config::set_pref!("layout.css.scrollbar-styling.enabled", true);
          style_config::set_pref!("layout.css.text-decoration-inset.enabled", true);
@@ -1470,11 +1572,243 @@ index 0f56ac3..61ecb5b 100644
          style_config::set_pref!("layout.css.text-overflow.enabled", true);
          style_config::set_pref!("layout.css.text-underline-position.enabled", true);
          style_config::set_pref!("layout.css.transform-box.enabled", true);
+diff --git a/packages/blitz-dom/src/stylo/relative_selectors.rs b/packages/blitz-dom/src/stylo/relative_selectors.rs
+new file mode 100644
+index 0000000..d713bc2
+--- /dev/null
++++ b/packages/blitz-dom/src/stylo/relative_selectors.rs
+@@ -0,0 +1,205 @@
++//! Finding the elements whose `:has()` selectors depend on what changed, for them to be restyled.
++
++use blitz_traits::node_id::NodeId;
++use selectors::Element;
++use selectors::matching::ElementSelectorFlags;
++use style::dom::TElement;
++use style::invalidation::element::element_wrapper::{ElementSnapshot, ElementWrapper, Snapshots};
++use style::invalidation::element::invalidator::{InvalidationResult, SiblingTraversalMap};
++use style::invalidation::element::relative_selector::{
++    DomMutationOperation, RelativeSelectorInvalidator,
++};
++use style::values::AtomIdent;
++
++use super::dom::BlitzNode;
++use crate::BaseDocument;
++
++impl BaseDocument {
++    fn has_relative_selectors(&self) -> bool {
++        let mut origins = self.stylist.iter_origins();
++        origins.any(|(data, _)| data.relative_invalidation_map_attributes().used)
++    }
++
++    /// For the attributes and states which changed since the last style traversal
++    pub(super) fn invalidate_relative_selectors_for_snapshots(&self) {
++        if self.snapshots.is_empty() || !self.has_relative_selectors() {
++            return;
++        }
++        let snapshots = Snapshots::new(&self.snapshots);
++        for opaque in self.snapshots.keys() {
++            let Some(node) = self.nodes.get(self.nodes.id_from_opaque(*opaque)) else {
++                continue;
++            };
++            let element = BlitzNode(node);
++            if !node.has_snapshot() || element.relative_selector_search_direction().is_empty() {
++                continue;
++            }
++            let wrapper = ElementWrapper::new(element, &snapshots);
++            let Some(before) = wrapper.snapshot() else {
++                continue;
++            };
++            let changed_states = wrapper.state_changes();
++            let invalidator = RelativeSelectorInvalidator {
++                element,
++                quirks_mode: self.stylist.quirks_mode(),
++                snapshots: Some(&snapshots),
++                invalidated,
++                sibling_traversal_map: SiblingTraversalMap::default(),
++            };
++            invalidator.invalidate_relative_selectors_for_this(
++                &self.stylist,
++                |element, scope, data, quirks_mode, collector| {
++                    let map = data.relative_selector_invalidation_map();
++                    let mut dependencies = Vec::new();
++                    if before.has_attrs() {
++                        for id in [before.id_attr(), element.id()].into_iter().flatten() {
++                            dependencies.extend(map.id_to_selector.get(id, quirks_mode));
++                        }
++                        let mut add_class = |class: &AtomIdent| {
++                            dependencies.extend(map.class_to_selector.get(class, quirks_mode));
++                        };
++                        before.each_class(&mut add_class);
++                        element.each_class(&mut add_class);
++                        before.each_attr_changed(|name| {
++                            dependencies.extend(map.other_attribute_affecting_selectors.get(name));
++                        });
++                    }
++                    for dependency in dependencies.into_iter().flatten() {
++                        collector.add_dependency(dependency, *element, scope);
++                    }
++                    map.state_affecting_selectors.lookup_with_additional(
++                        *element,
++                        quirks_mode,
++                        None,
++                        &[],
++                        changed_states,
++                        |dependency| {
++                            if dependency.state.intersects(changed_states) {
++                                collector.add_dependency(&dependency.dep, *element, scope);
++                            }
++                            true
++                        },
++                    );
++                },
++            );
++        }
++    }
++
++    /// For a node which is about to change, and again before the next style traversal
++    pub(crate) fn note_change_without_styles(&mut self, node_id: NodeId) {
++        let is_in_document = self.nodes[node_id].flags.is_in_document();
++        if is_in_document && self.has_relative_selectors() {
++            self.invalidate_relative_selectors_for_change(node_id);
++            self.changed_before_styled.push(node_id);
++        }
++    }
++
++    pub(super) fn invalidate_relative_selectors_for_change(&self, node_id: NodeId) {
++        let Some((element, searched)) = self.searched_element(node_id) else {
++            return;
++        };
++        let operation = DomMutationOperation::Insert;
++        let (previous, next) = (
++            element.prev_sibling_element(),
++            element.next_sibling_element(),
++        );
++        self.invalidate_relative_selectors(element, previous, next, (false, searched), operation);
++    }
++
++    /// For a node which has just been inserted
++    pub(crate) fn invalidate_relative_selectors_for_insertion(&self, node_id: NodeId) {
++        self.invalidate_relative_selectors_around(node_id, DomMutationOperation::Insert);
++    }
++
++    /// For a node which is about to be removed
++    pub(crate) fn invalidate_relative_selectors_for_removal(&self, node_id: NodeId) {
++        self.invalidate_relative_selectors_around(node_id, DomMutationOperation::Remove);
++    }
++
++    /// The element of a node where relative selectors look for a match, and which way they get to it
++    fn searched_element(&self, node_id: NodeId) -> Option<(BlitzNode<'_>, ElementSelectorFlags)> {
++        let node = &self.nodes[node_id];
++        if !node.is_element() || !self.has_relative_selectors() {
++            return None;
++        }
++        let element = BlitzNode(node);
++        let directions = |of: Option<BlitzNode>, kept| {
++            of.map_or(ElementSelectorFlags::empty(), |of| {
++                of.relative_selector_search_direction() & kept
++            })
++        };
++        let searched = directions(
++            element.parent_element(),
++            ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR,
++        ) | directions(
++            element.prev_sibling_element(),
++            ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING,
++        );
++        (!searched.is_empty()).then_some((element, searched))
++    }
++
++    fn invalidate_relative_selectors_around(
++        &self,
++        node_id: NodeId,
++        operation: DomMutationOperation,
++    ) {
++        let Some((element, searched)) = self.searched_element(node_id) else {
++            return;
++        };
++        let (previous, next) = (
++            element.prev_sibling_element(),
++            element.next_sibling_element(),
++        );
++        self.invalidate_relative_selectors(element, previous, next, (true, searched), operation);
++        // Those beside it, as they are to each other without it
++        let alone = (false, ElementSelectorFlags::empty());
++        if let Some(previous) = previous {
++            let before = previous.prev_sibling_element();
++            let operation = DomMutationOperation::SideEffectPrevSibling;
++            self.invalidate_relative_selectors(previous, before, next, alone, operation);
++        }
++        if let Some(next) = next {
++            let after = next.next_sibling_element();
++            let operation = DomMutationOperation::SideEffectNextSibling;
++            self.invalidate_relative_selectors(next, previous, after, alone, operation);
++        }
++    }
++
++    fn invalidate_relative_selectors<'a>(
++        &'a self,
++        element: BlitzNode<'a>,
++        previous: Option<BlitzNode<'a>>,
++        next: Option<BlitzNode<'a>>,
++        (has_subtree, searched): (bool, ElementSelectorFlags),
++        operation: DomMutationOperation,
++    ) {
++        RelativeSelectorInvalidator {
++            element,
++            quirks_mode: self.stylist.quirks_mode(),
++            snapshots: None,
++            invalidated,
++            sibling_traversal_map: SiblingTraversalMap::new(element, previous, next),
++        }
++        .invalidate_relative_selectors_for_dom_mutation(
++            has_subtree,
++            &self.stylist,
++            searched,
++            operation,
++        );
++    }
++}
++/// Has the style traversal visit an element that was given restyle hints.
++fn invalidated(element: BlitzNode<'_>, result: &InvalidationResult) {
++    if result.has_invalidated_descendants() {
++        element.0.set_dirty_descendants();
++    }
++    if result.has_invalidated_siblings_or_sibling_descendants()
++        && let Some(parent) = element.parent_element()
++    {
++        for sibling in std::iter::successors(Some(element), |e| e.next_sibling_element()) {
++            sibling.0.set_dirty_descendants();
++        }
++        parent.0.set_dirty_descendants();
++    }
++    element.mark_ancestors_dirty();
++}
 diff --git a/packages/blitz-dom/src/stylo/traversal.rs b/packages/blitz-dom/src/stylo/traversal.rs
-index 25b00b9..2f725c4 100644
+index 25b00b9..3fa67f7 100644
 --- a/packages/blitz-dom/src/stylo/traversal.rs
 +++ b/packages/blitz-dom/src/stylo/traversal.rs
-@@ -98,7 +98,7 @@ impl crate::document::BaseDocument {
+@@ -38,6 +38,7 @@ impl crate::document::BaseDocument {
+     pub fn resolve_stylist(&mut self, now: f64) {
+         style::thread_state::enter(ThreadState::LAYOUT);
+ 
++        let changed_before_styled = std::mem::take(&mut self.changed_before_styled);
+         let guard = &self.guard;
+         let guards = StylesheetGuards {
+             author: &guard.read(),
+@@ -49,6 +50,12 @@ impl crate::document::BaseDocument {
+         self.stylist
+             .flush(&guards)
+             .process_style(root, Some(&self.snapshots));
++        self.invalidate_relative_selectors_for_snapshots();
++        for node_id in changed_before_styled {
++            if self.nodes.contains_key(node_id) {
++                self.invalidate_relative_selectors_for_change(node_id);
++            }
++        }
+ 
+         let mut animation_driver = AnimationDriver::new(now, self.frame_time);
+         animation_driver.advance(&self.animations, &mut self.nodes);
+@@ -98,7 +105,7 @@ impl crate::document::BaseDocument {
              .extend(nodes_needing_style_image_flush);
  
          for opaque in self.snapshots.keys() {
