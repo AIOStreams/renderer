@@ -1,0 +1,616 @@
+diff --git a/src/color_convert.rs b/src/color_convert.rs
+index 34974de..42a6596 100644
+--- a/src/color_convert.rs
++++ b/src/color_convert.rs
+@@ -65,9 +65,9 @@ use crate::decoder::ColorConvert16Ptr;
+ pub(crate) mod avx;
+ #[cfg(not(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))))]
+ mod avx;
+-#[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++#[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+ pub(crate) mod neon64;
+-#[cfg(not(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon"))))]
++#[cfg(not(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))))]
+ mod neon64;
+ mod scalar;
+ 
+@@ -96,7 +96,7 @@ pub(crate) fn choose_ycbcr_to_rgb_row_func(
+             _ => None
+         };
+     }
+-    #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++    #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+     if options.use_neon() {
+         use crate::color_convert::neon64::{ycbcr_to_rgb_row_neon, ycbcr_to_rgba_row_neon};
+         return match type_need {
+@@ -146,7 +146,7 @@ pub fn choose_ycbcr_to_rgb_convert_func(
+             };
+         }
+     }
+-    #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++    #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+     {
+         if options.use_neon() {
+             use crate::color_convert::neon64::{
+@@ -402,7 +402,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++    #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+     fn neon_bgr_and_bgra_match_scalar() {
+         use crate::color_convert::neon64::{ycbcr_to_bgr_neon, ycbcr_to_bgra_neon};
+ 
+@@ -436,7 +436,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++    #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+     fn neon_row_and_fused_converters_match_scalar() {
+         use crate::color_convert::neon64::{ycbcr_h1v2_pair_neon, ycbcr_h2v2_pair_neon};
+         use crate::upsampler::{choose_hv_samp_function, choose_v_samp_function};
+@@ -767,7 +767,7 @@ mod tests {
+     #[test]
+     #[cfg(not(any(
+         all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")),
+-        all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon"))
++        all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))
+     )))]
+     fn no_simd_build_dispatches_bgr_and_bgra_to_scalar() {
+         let options = DecoderOptions::default();
+@@ -807,14 +807,14 @@ mod tests {
+                 all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+             ))]
+             let expect_simd = enabled.use_avx2();
+-            #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++            #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+             let expect_simd = enabled.use_neon();
+             #[cfg(not(any(
+                 all(
+                     feature = "x86",
+                     all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+                 ),
+-                all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon"))
++                all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))
+             )))]
+             let expect_simd = false;
+             assert_eq!(
+diff --git a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
+index a4e7148..60fbe29 100644
+--- a/src/color_convert/neon64.rs
++++ b/src/color_convert/neon64.rs
+@@ -9,8 +9,8 @@
+ //! Aarch64 color conversion routines
+ //! NEON is mandatory on aarch64.
+ 
+-#![cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
+-use core::arch::aarch64::{
++#![cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
++use crate::neon_arch::{
+     int16x8_t, uint8x16_t, uint8x16x3_t, uint8x16x4_t, vaddq_s16, vcombine_s16, vcreate_s16,
+     vdupq_n_s16, vdupq_n_u8, vget_low_s16, vld1q_s16, vmlal_high_laneq_s16, vmlal_laneq_s16,
+     vmull_high_laneq_s16, vmull_laneq_s16, vqmovun_high_s16, vqmovun_s16, vqrdmulhq_laneq_s16,
+@@ -278,7 +278,7 @@ pub unsafe fn ycbcr_h1v2_pair_neon<const CHANNELS: usize, const SWAP_RB: bool>(
+     cr_in: &[i16], cr_near: &[i16], cr_far: &[i16],
+     out_top: &mut [u8], out_bot: Option<&mut [u8]>, width: usize
+ ) {
+-    use core::arch::aarch64::{vrshrq_n_s16, vshrq_n_s16};
++    use crate::neon_arch::{vrshrq_n_s16, vshrq_n_s16};
+ 
+     assert!(
+         width >= 16
+@@ -425,7 +425,7 @@ pub unsafe fn ycbcr_h2v2_pair_neon<const CHANNELS: usize, const SWAP_RB: bool>(
+     cr_in: &[i16], cr_near: &[i16], cr_far: &[i16],
+     out_top: &mut [u8], out_bot: Option<&mut [u8]>, width: usize
+ ) {
+-    use core::arch::aarch64::{vdupq_laneq_s16, vextq_s16, vshrq_n_s16, vzip1q_s16, vzip2q_s16};
++    use crate::neon_arch::{vdupq_laneq_s16, vextq_s16, vshrq_n_s16, vzip1q_s16, vzip2q_s16};
+ 
+     let chroma_w = width / 2;
+     assert!(
+diff --git a/src/idct.rs b/src/idct.rs
+index d8418d7..83e062d 100644
+--- a/src/idct.rs
++++ b/src/idct.rs
+@@ -69,7 +69,7 @@ pub fn choose_idct_func(options: &DecoderOptions) -> IDCTPtr {
+             };
+         }
+     }
+-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++    #[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+     #[cfg(feature = "neon")]
+     {
+         if options.use_neon() {
+@@ -104,7 +104,7 @@ pub fn choose_idct_4x4_func(options: &DecoderOptions) -> IDCTPtr {
+             };
+         }
+     }
+-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++    #[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+     #[cfg(feature = "neon")]
+     {
+         if options.use_neon() {
+@@ -131,7 +131,7 @@ pub fn choose_idct_1x1_func(options: &DecoderOptions) -> IDCTPtr {
+             };
+         }
+     }
+-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++    #[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+     #[cfg(feature = "neon")]
+     {
+         if options.use_neon() {
+diff --git a/src/idct/neon.rs b/src/idct/neon.rs
+index b4470bc..1ce72b3 100644
+--- a/src/idct/neon.rs
++++ b/src/idct/neon.rs
+@@ -6,10 +6,10 @@
+  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
+  */
+ 
+-#![cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++#![cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+ #![cfg(feature = "neon")]
+ 
+-use core::arch::aarch64::*;
++use crate::neon_arch::*;
+ 
+ use super::{CONST_BITS, OUTPUT_SHIFT, PASS1_ROUND, PASS1_SHIFT, SCALE_BITS};
+ use crate::unsafe_utils::{transpose, YmmRegister};
+diff --git a/src/lib.rs b/src/lib.rs
+index 645addb..a866f80 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -331,6 +331,10 @@
+ #![cfg_attr(not(any(feature = "x86", feature = "neon")), forbid(unsafe_code))]
+ #![cfg_attr(not(feature = "std"), no_std)]
+ #![cfg_attr(feature = "portable_simd", feature(portable_simd))]
++#![cfg_attr(
++    all(feature = "neon", target_arch = "arm"),
++    feature(stdarch_arm_neon_intrinsics, arm_target_feature)
++)]
+ #![macro_use]
+ extern crate alloc;
+ extern crate core;
+@@ -368,6 +372,7 @@ mod marker;
+ mod mcu;
+ mod mcu_prog;
+ mod misc;
++mod neon_arch;
+ #[cfg(test)]
+ mod recovery_tests;
+ mod scaled;
+diff --git a/src/mcu.rs b/src/mcu.rs
+index 6547cf2..0a1ee23 100644
+--- a/src/mcu.rs
++++ b/src/mcu.rs
+@@ -1459,7 +1459,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+         // most cache lines anyways even if we did a partial write with the exact length of the
+         // coefficient data which was written into `tmp`.
+         let mut prev_len: u16 = 64;
+-        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++        #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+         let use_neon = self.options.use_neon();
+         #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
+         let use_avx2 = self.options.use_avx2();
+@@ -1626,7 +1626,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+                     let stride = blk.stride;
+ 
+                     if len <= 1 {
+-                        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++                        #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+                         if use_neon {
+                             // SAFETY: use_neon checks CPU support above.
+                             unsafe {
+@@ -1647,7 +1647,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+                         }
+                         (self.idct_1x1_func)(tmp, idct_pos, stride);
+                     } else if len <= 10 {
+-                        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++                        #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+                         if use_neon {
+                             // SAFETY: use_neon checks CPU support above.
+                             unsafe {
+@@ -1668,7 +1668,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+                         }
+                         (self.idct_4x4_func)(tmp, idct_pos, stride);
+                     } else {
+-                        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++                        #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+                         if use_neon {
+                             // SAFETY: use_neon checks CPU support above.
+                             unsafe {
+@@ -1875,7 +1875,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+                             let stride = component.width_stride;
+ 
+                             if len <= 1 {
+-                                #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++                                #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+                                 if use_neon {
+                                     // SAFETY: use_neon checks CPU support above.
+                                     unsafe {
+@@ -1896,7 +1896,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+                                 }
+                                 (self.idct_1x1_func)(tmp, idct_pos, stride);
+                             } else if len <= 10 {
+-                                #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++                                #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+                                 if use_neon {
+                                     // SAFETY: use_neon checks CPU support above.
+                                     unsafe {
+@@ -1917,7 +1917,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+                                 }
+                                 (self.idct_4x4_func)(tmp, idct_pos, stride);
+                             } else {
+-                                #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++                                #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+                                 if use_neon {
+                                     // SAFETY: use_neon checks CPU support above.
+                                     unsafe {
+@@ -2576,16 +2576,16 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+         let comps = &mut self.components[..];
+ 
+         #[cfg(any(
+-            all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")),
++            all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")),
+             all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))
+         ))]
+         let out_cs = self.options.jpeg_get_out_colorspace();
+         #[cfg(any(
+-            all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")),
++            all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")),
+             all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))
+         ))]
+         let use_fused_h1v2 = {
+-            #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++            #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+             {
+                 self.options.use_neon()
+             }
+@@ -2595,7 +2595,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+             }
+         };
+         #[cfg(any(
+-            all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")),
++            all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")),
+             all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))
+         ))]
+         if self.is_interleaved
+@@ -2620,7 +2620,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+             && comps[1].raw_coeff.len() == 8 * padded_width
+             && comps[2].raw_coeff.len() == 8 * padded_width
+         {
+-            #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++            #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+             use crate::color_convert::neon64::ycbcr_h1v2_pair_neon as ycbcr_h1v2_pair;
+             #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
+             use crate::color_convert::avx::ycbcr_h1v2_pair_avx2 as ycbcr_h1v2_pair;
+@@ -2729,7 +2729,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
+             return Ok(());
+         }
+ 
+-        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++        #[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+         if self.is_interleaved
+             && self.options.use_neon()
+             && self.input_colorspace == ColorSpace::YCbCr
+diff --git a/src/neon_arch.rs b/src/neon_arch.rs
+new file mode 100644
+index 0000000..ae25479
+--- /dev/null
++++ b/src/neon_arch.rs
+@@ -0,0 +1,151 @@
++/*
++ * Copyright (c) 2023.
++ *
++ * This software is free software;
++ *
++ * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
++ */
++
++//! The NEON intrinsics, with ARMv7 forms of those only AArch64 has.
++#![cfg(all(
++    feature = "neon",
++    any(target_arch = "aarch64", target_arch = "arm"),
++    target_feature = "neon"
++))]
++
++#[cfg(target_arch = "aarch64")]
++pub use core::arch::aarch64::*;
++
++#[cfg(target_arch = "arm")]
++pub use self::armv7::*;
++
++#[cfg(target_arch = "arm")]
++#[allow(unused_unsafe)]
++mod armv7 {
++    pub use core::arch::arm::*;
++
++    #[inline(always)]
++    pub fn vmaxvq_u32(a: uint32x4_t) -> u32 {
++        unsafe {
++            let pairs = vpmax_u32(vget_low_u32(a), vget_high_u32(a));
++            vget_lane_u32::<0>(vpmax_u32(pairs, pairs))
++        }
++    }
++
++    #[inline(always)]
++    pub fn vtrn1q_s64(a: int64x2_t, b: int64x2_t) -> int64x2_t {
++        unsafe { vcombine_s64(vget_low_s64(a), vget_low_s64(b)) }
++    }
++
++    #[inline(always)]
++    pub fn vtrn2q_s64(a: int64x2_t, b: int64x2_t) -> int64x2_t {
++        unsafe { vcombine_s64(vget_high_s64(a), vget_high_s64(b)) }
++    }
++
++    #[inline(always)]
++    pub fn vtrn1q_s32(a: int32x4_t, b: int32x4_t) -> int32x4_t {
++        unsafe { vtrnq_s32(a, b).0 }
++    }
++
++    #[inline(always)]
++    pub fn vtrn2q_s32(a: int32x4_t, b: int32x4_t) -> int32x4_t {
++        unsafe { vtrnq_s32(a, b).1 }
++    }
++
++    #[inline(always)]
++    pub fn vtrn1q_s16(a: int16x8_t, b: int16x8_t) -> int16x8_t {
++        unsafe { vtrnq_s16(a, b).0 }
++    }
++
++    #[inline(always)]
++    pub fn vtrn2q_s16(a: int16x8_t, b: int16x8_t) -> int16x8_t {
++        unsafe { vtrnq_s16(a, b).1 }
++    }
++
++    #[inline(always)]
++    pub fn vzip1q_s16(a: int16x8_t, b: int16x8_t) -> int16x8_t {
++        unsafe { vzipq_s16(a, b).0 }
++    }
++
++    #[inline(always)]
++    pub fn vzip2q_s16(a: int16x8_t, b: int16x8_t) -> int16x8_t {
++        unsafe { vzipq_s16(a, b).1 }
++    }
++
++    #[inline(always)]
++    pub fn vzip1_u8(a: uint8x8_t, b: uint8x8_t) -> uint8x8_t {
++        unsafe { vzip_u8(a, b).0 }
++    }
++
++    #[inline(always)]
++    pub fn vzip2_u8(a: uint8x8_t, b: uint8x8_t) -> uint8x8_t {
++        unsafe { vzip_u8(a, b).1 }
++    }
++
++    #[inline(always)]
++    pub fn vzip1_u16(a: uint16x4_t, b: uint16x4_t) -> uint16x4_t {
++        unsafe { vzip_u16(a, b).0 }
++    }
++
++    #[inline(always)]
++    pub fn vzip2_u16(a: uint16x4_t, b: uint16x4_t) -> uint16x4_t {
++        unsafe { vzip_u16(a, b).1 }
++    }
++
++    #[inline(always)]
++    pub fn vzip1_u32(a: uint32x2_t, b: uint32x2_t) -> uint32x2_t {
++        unsafe { vzip_u32(a, b).0 }
++    }
++
++    #[inline(always)]
++    pub fn vzip2_u32(a: uint32x2_t, b: uint32x2_t) -> uint32x2_t {
++        unsafe { vzip_u32(a, b).1 }
++    }
++
++    #[inline(always)]
++    pub fn vdupq_laneq_s16<const N: i32>(a: int16x8_t) -> int16x8_t {
++        unsafe { vdupq_n_s16(vgetq_lane_s16::<N>(a)) }
++    }
++
++    #[inline(always)]
++    pub fn vmull_laneq_s16<const LANE: i32>(a: int16x4_t, b: int16x8_t) -> int32x4_t {
++        unsafe { vmull_s16(a, vdup_n_s16(vgetq_lane_s16::<LANE>(b))) }
++    }
++
++    #[inline(always)]
++    pub fn vmlal_laneq_s16<const LANE: i32>(a: int32x4_t, b: int16x4_t, c: int16x8_t) -> int32x4_t {
++        unsafe { vmlal_s16(a, b, vdup_n_s16(vgetq_lane_s16::<LANE>(c))) }
++    }
++
++    #[inline(always)]
++    pub fn vmull_high_laneq_s16<const LANE: i32>(a: int16x8_t, b: int16x8_t) -> int32x4_t {
++        unsafe { vmull_laneq_s16::<LANE>(vget_high_s16(a), b) }
++    }
++
++    #[inline(always)]
++    pub fn vmlal_high_laneq_s16<const LANE: i32>(
++        a: int32x4_t, b: int16x8_t, c: int16x8_t
++    ) -> int32x4_t {
++        unsafe { vmlal_laneq_s16::<LANE>(a, vget_high_s16(b), c) }
++    }
++
++    #[inline(always)]
++    pub fn vqrdmulhq_laneq_s16<const LANE: i32>(a: int16x8_t, b: int16x8_t) -> int16x8_t {
++        unsafe { vqrdmulhq_s16(a, vdupq_n_s16(vgetq_lane_s16::<LANE>(b))) }
++    }
++
++    #[inline(always)]
++    pub fn vmovn_high_s32(a: int16x4_t, b: int32x4_t) -> int16x8_t {
++        unsafe { vcombine_s16(a, vmovn_s32(b)) }
++    }
++
++    #[inline(always)]
++    pub fn vrshrn_high_n_s32<const N: i32>(a: int16x4_t, b: int32x4_t) -> int16x8_t {
++        unsafe { vcombine_s16(a, vrshrn_n_s32::<N>(b)) }
++    }
++
++    #[inline(always)]
++    pub fn vqmovun_high_s16(a: uint8x8_t, b: int16x8_t) -> uint8x16_t {
++        unsafe { vcombine_u8(a, vqmovun_s16(b)) }
++    }
++}
+diff --git a/src/unsafe_utils.rs b/src/unsafe_utils.rs
+index 13be8f1..095eb70 100644
+--- a/src/unsafe_utils.rs
++++ b/src/unsafe_utils.rs
+@@ -1,4 +1,4 @@
+ #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
+ pub use crate::unsafe_utils_avx2::*;
+-#[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
++#[cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+ pub use crate::unsafe_utils_neon::*;
+diff --git a/src/unsafe_utils_neon.rs b/src/unsafe_utils_neon.rs
+index 06bc482..5cd7712 100644
+--- a/src/unsafe_utils_neon.rs
++++ b/src/unsafe_utils_neon.rs
+@@ -6,13 +6,12 @@
+  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
+  */
+ 
+-#![cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
+-// TODO can this be extended to armv7
++#![cfg(all(feature = "neon", all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon")))]
+ 
+ //! This module provides unsafe ways to do some things
+ #![allow(clippy::wildcard_imports)]
+ 
+-use core::arch::aarch64::*;
++use crate::neon_arch::*;
+ use core::ops::{Add, AddAssign, BitOr, BitOrAssign, Mul, MulAssign, Sub};
+ 
+ pub type VecType = int32x4x2_t;
+diff --git a/src/upsampler.rs b/src/upsampler.rs
+index 97b8038..2b3a32f 100644
+--- a/src/upsampler.rs
++++ b/src/upsampler.rs
+@@ -90,7 +90,7 @@ use crate::components::UpSampler;
+ #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
+ #[cfg(feature = "x86")]
+ mod avx2;
+-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++#[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+ #[cfg(feature = "neon")]
+ mod neon;
+ #[cfg(feature = "portable_simd")]
+@@ -108,7 +108,7 @@ pub fn choose_horizontal_samp_function(options: &DecoderOptions) -> UpSampler {
+             unsafe { avx2::upsample_horizontal_avx2(a, b, c, d, e) }
+         };
+     }
+-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++    #[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+     #[cfg(feature = "neon")]
+     if options.use_neon() {
+         return |a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
+@@ -131,7 +131,7 @@ pub fn choose_hv_samp_function(options: &DecoderOptions) -> UpSampler {
+             unsafe { avx2::upsample_hv_avx2(a, b, c, d, e) }
+         };
+     }
+-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++    #[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+     #[cfg(feature = "neon")]
+     if options.use_neon() {
+         return |a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
+@@ -154,7 +154,7 @@ pub fn choose_v_samp_function(options: &DecoderOptions) -> UpSampler {
+             unsafe { avx2::upsample_vertical_avx2(a, b, c, d, e) }
+         };
+     }
+-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++    #[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+     #[cfg(feature = "neon")]
+     if options.use_neon() {
+         return |a: &[i16], b: &[i16], c: &[i16], d: &mut [i16], e: &mut [i16]| {
+@@ -409,7 +409,7 @@ mod tests {
+         }
+     }
+ 
+-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++    #[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+     #[cfg(feature = "neon")]
+     #[cfg(target_feature = "neon")]
+     mod neon_impl {
+diff --git a/src/upsampler/neon.rs b/src/upsampler/neon.rs
+index 49cd8a6..d75b891 100644
+--- a/src/upsampler/neon.rs
++++ b/src/upsampler/neon.rs
+@@ -6,13 +6,13 @@
+  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
+  */
+ 
+-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+-use core::arch::aarch64::{
++#[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
++use crate::neon_arch::{
+     int16x8_t, vaddq_s16, vdupq_n_s16, vextq_s16, vld1q_s16, vrshrq_n_s16, vshlq_n_s16,
+     vshrq_n_s16, vst1q_s16, vzip1q_s16, vzip2q_s16
+ };
+ 
+-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++#[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+ #[target_feature(enable = "neon")]
+ pub unsafe fn upsample_horizontal_neon(
+     input: &[i16], _in_near: &[i16], _in_far: &[i16], _scratch: &mut [i16], output: &mut [i16]
+@@ -20,7 +20,7 @@ pub unsafe fn upsample_horizontal_neon(
+     unsafe { upsample_horizontal_filtered::<2, 1, 2>(input, output) }
+ }
+ 
+-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++#[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+ #[inline(always)]
+ unsafe fn upsample_horizontal_8<const SHIFT: i32>(
+     in_ptr: *const i16, out_ptr: *mut i16, v_even_bias: int16x8_t, v_odd_bias: int16x8_t
+@@ -42,7 +42,7 @@ unsafe fn upsample_horizontal_8<const SHIFT: i32>(
+     }
+ }
+ 
+-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++#[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+ #[target_feature(enable = "neon")]
+ unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const ODD: i16>(
+     input: &[i16], output: &mut [i16]
+@@ -109,7 +109,7 @@ unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const
+     output[output.len() - 1] = (4 * input[len - 1] + ODD) >> SHIFT;
+ }
+ 
+-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++#[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+ #[target_feature(enable = "neon")]
+ pub unsafe fn upsample_vertical_neon(
+     input: &[i16], in_near: &[i16], in_far: &[i16], _scratch: &mut [i16], output: &mut [i16]
+@@ -117,7 +117,7 @@ pub unsafe fn upsample_vertical_neon(
+     unsafe { upsample_vertical_filtered::<true>(input, in_near, in_far, output) }
+ }
+ 
+-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++#[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+ #[inline(always)]
+ unsafe fn upsample_vertical_8<const ROUND: bool>(
+     in_ptr: *const i16, near_ptr: *const i16, far_ptr: *const i16, top_ptr: *mut i16,
+@@ -147,7 +147,7 @@ unsafe fn upsample_vertical_8<const ROUND: bool>(
+     }
+ }
+ 
+-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++#[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+ #[target_feature(enable = "neon")]
+ unsafe fn upsample_vertical_filtered<const ROUND: bool>(
+     input: &[i16], in_near: &[i16], in_far: &[i16], output: &mut [i16]
+@@ -215,7 +215,7 @@ unsafe fn upsample_vertical_filtered<const ROUND: bool>(
+     }
+ }
+ 
+-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++#[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+ #[inline(always)]
+ unsafe fn upsample_hv_8(
+     in_ptr: *const i16, near_ptr: *const i16, far_ptr: *const i16,
+@@ -261,7 +261,7 @@ unsafe fn upsample_hv_8(
+     }
+ }
+ 
+-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++#[cfg(all(any(target_arch = "aarch64", target_arch = "arm"), target_feature = "neon"))]
+ #[target_feature(enable = "neon")]
+ pub unsafe fn upsample_hv_neon(
+     input: &[i16], in_near: &[i16], in_far: &[i16], scratch_space: &mut [i16], output: &mut [i16]

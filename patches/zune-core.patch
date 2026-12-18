@@ -1,0 +1,13 @@
+diff --git a/src/options/decoder.rs b/src/options/decoder.rs
+index ec2cfc0..edddc5d 100644
+--- a/src/options/decoder.rs
++++ b/src/options/decoder.rs
+@@ -709,7 +709,7 @@ impl DecoderOptions {
+             return false;
+         }
+ 
+-        #[cfg(target_arch = "aarch64")]
++        #[cfg(any(target_arch = "aarch64", all(target_arch = "arm", target_feature = "neon")))]
+         {
+             // aarch64 implies neon on a compliant cpu
+             // but for real prod should do something better here

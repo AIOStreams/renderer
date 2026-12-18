@@ -15,8 +15,12 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const MIN_API = 24;
 const TARGETS = {
   'arm64-v8a': { rust: 'aarch64-linux-android', clang: 'aarch64-linux-android' },
-  // The one named armv7 has no NEON.
-  'armeabi-v7a': { rust: 'thumbv7neon-linux-androideabi', clang: 'armv7a-linux-androideabi' },
+  // The one named armv7 has no NEON, whose intrinsics the zune crates' JPEG decoding uses and stable Rust holds back.
+  'armeabi-v7a': {
+    rust: 'thumbv7neon-linux-androideabi',
+    clang: 'armv7a-linux-androideabi',
+    env: { RUSTC_BOOTSTRAP: 'zune_core,zune_jpeg' },
+  },
   x86_64: { rust: 'x86_64-linux-android', clang: 'x86_64-linux-android' },
 };
 const [isWindows, isMac] = [process.platform === 'win32', process.platform === 'darwin'];
@@ -46,9 +50,10 @@ function run(command, args, cwd = root, env = {}) {
 
 run('npm run --silent build', [], join(root, 'dom'));
 for (const abi of abis) {
-  const { rust, clang } = TARGETS[abi];
+  const { rust, clang, env: own } = TARGETS[abi];
   const cc = join(bin, `${clang}${MIN_API}-clang${script}`);
   const env = {
+    ...own,
     [`CARGO_TARGET_${rust.toUpperCase().replaceAll('-', '_')}_LINKER`]: cc,
     [`CC_${rust}`]: cc,
     [`CXX_${rust}`]: join(bin, `${clang}${MIN_API}-clang++${script}`),

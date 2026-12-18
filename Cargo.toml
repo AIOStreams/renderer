@@ -58,6 +58,8 @@ stylo_static_prefs = { path = "sources/stylo/stylo_static_prefs" }
 stylo_traits = { path = "sources/stylo/style_traits" }
 to_shmem = { path = "sources/stylo/to_shmem" }
 to_shmem_derive = { path = "sources/stylo/to_shmem_derive" }
+zune-core = { path = "sources/zune-core" }
+zune-jpeg = { path = "sources/zune-jpeg" }
 
 [profile.release]
 lto = "fat"
