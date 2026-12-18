@@ -54,9 +54,11 @@ for target in "$@"; do
         arm_use_neon=true
         use_sysroot=true
         target_sysroot=\"${SYSROOT:?linux-arm takes SYSROOT}\"
-        cc_wrapper=\"$here/emulated-tls.sh\"
+        cc_wrapper=\"$work/emulated-tls.sh\"
         use_glib=false
       "
+      # GN splits the wrapper's path at spaces, which a checkout's path may have.
+      cp "$here/emulated-tls.sh" "$work/"
       # Chromium names the hard-float triple, whose libraries an armel sysroot doesn't have.
       sed -i 's/--target=arm-linux-gnueabihf/--target=arm-linux-gnueabi/' build/config/compiler/BUILD.gn
       # And the Rust target, which for soft floats Rust has under another name.
