@@ -95,6 +95,8 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
         user_agent: text(start.user_agent),
         language: text(start.language),
         cache: PathBuf::from(text(start.cache)),
+        // The TVs give all their apps together under a gigabyte.
+        picture_cache_bytes: 48 << 20,
         data: PathBuf::from(text(start.data)),
         is_see_through: true,
         flags: String::new(),

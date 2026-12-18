@@ -1,8 +1,13 @@
 use super::copies::Copies;
+use crate::trace::section;
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
-use image::{DynamicImage, RgbaImage};
+use image::{DynamicImage, RgbImage, RgbaImage};
 use paint::Pixels;
 use std::path::Path;
+use zune_core::bytestream::ZCursor;
+use zune_core::colorspace::ColorSpace;
+use zune_core::options::{DecoderOptions, JpegScale};
+use zune_jpeg::JpegDecoder;
 
 /// A picture at about the size it is drawn at. Copies of much larger ones are kept beside them.
 pub fn decode(
@@ -15,14 +20,20 @@ pub fn decode(
     let wanted = width.next_multiple_of(64).max(64);
     let height = (height as u64 * wanted as u64 / width.max(1) as u64).max(1) as u32;
     let copy = path.with_added_extension(wanted.to_string());
-    let open = |path: &Path| image::load_from_memory(&std::fs::read(path).ok()?).ok();
-    let mut picture = open(&copy).or_else(|| open(path))?;
-    let whole = picture.width();
-    if whole as f32 > wanted as f32 * 1.2 {
-        picture = shrink(&picture, (wanted, height));
-        if whole > wanted * 3 / 2 {
-            copies.keep(copy, &picture);
-        }
+    let open = |path: &Path| {
+        let file = std::fs::read(path).ok()?;
+        jpeg_at_least(&file, (wanted, height)).or_else(|| {
+            let picture = image::load_from_memory(&file).ok()?;
+            let whole = picture.width();
+            Some((picture, whole))
+        })
+    };
+    let (mut picture, whole) = section(c"read picture", || open(&copy).or_else(|| open(path)))?;
+    if picture.width() as f32 > wanted as f32 * 1.2 {
+        picture = section(c"shrink", || shrink(&picture, (wanted, height)));
+    }
+    if whole > wanted * 3 / 2 {
+        copies.keep(copy, &picture);
     }
     if blur > 0.0 {
         // A blurred picture has no detail to lose, and a small one blurs in no time.
@@ -39,6 +50,40 @@ pub fn decode(
         rgba: rgba.into_raw(),
         opaque,
     })
+}
+
+/// At the smallest of its eighths that is still at least `size`, with its whole width.
+fn jpeg_at_least(file: &[u8], (width, height): (u32, u32)) -> Option<(DynamicImage, u32)> {
+    if !file.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .set_max_width(1 << 15)
+        .set_max_height(1 << 15);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(file), options);
+    decoder.decode_headers().ok()?;
+    let (whole, _) = decoder.dimensions()?;
+    let scale = [
+        JpegScale::Eighth,
+        JpegScale::Quarter,
+        JpegScale::ThreeEighths,
+        JpegScale::Half,
+        JpegScale::FiveEighths,
+        JpegScale::ThreeQuarters,
+        JpegScale::SevenEighths,
+    ]
+    .into_iter()
+    .find(|&scale| {
+        decoder
+            .scaled_dimensions(scale)
+            .is_some_and(|(w, h)| w as u32 >= width && h as u32 >= height)
+    });
+    decoder.set_options(options.jpeg_set_scale(scale));
+    let pixels = decoder.decode().ok()?;
+    let (w, h) = decoder.output_dimensions()?;
+    let picture = RgbImage::from_raw(w as u32, h as u32, pixels)?;
+    Some((DynamicImage::ImageRgb8(picture), whole as u32))
 }
 
 fn shrink(picture: &DynamicImage, (width, height): (u32, u32)) -> DynamicImage {

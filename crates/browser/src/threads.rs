@@ -1,5 +1,8 @@
 /// For what a frame waits for.
 pub const DISPLAY: i32 = -8;
+pub const NORMAL: i32 = 0;
+/// For what may come a frame or more late.
+pub const PICTURES: i32 = 4;
 /// For what nobody waits for.
 pub const BACKGROUND: i32 = 10;
 

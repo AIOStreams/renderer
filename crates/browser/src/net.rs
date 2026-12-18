@@ -1,3 +1,4 @@
+use crate::threads::set_priority;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,12 +28,13 @@ type Job = Box<dyn FnOnce() + Send>;
 pub struct Pool(Sender<Job>);
 
 impl Pool {
-    pub fn new(name: &str, threads: usize) -> Self {
+    pub fn new(name: &str, threads: usize, priority: i32) -> Self {
         let (to, from) = channel::<Job>();
         let from = Arc::new(Mutex::new(from));
         for _ in 0..threads {
             let from = from.clone();
             let work = move || {
+                set_priority(priority);
                 loop {
                     let Ok(job) = from.lock().unwrap().recv() else {
                         return;

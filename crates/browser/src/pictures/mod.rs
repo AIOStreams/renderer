@@ -2,6 +2,8 @@ mod copies;
 mod decode;
 
 use crate::net::{Client, Pool, Request};
+use crate::threads::PICTURES;
+use crate::trace::section;
 use copies::Copies;
 use decode::decode;
 use document::Picture;
@@ -14,8 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-/// What fetched pictures may take on disk, checked as the app starts.
-const DISK_BUDGET: u64 = 256 << 20;
 const UNUSED_BUDGET: usize = 32 << 20;
 const FOLDER: &str = "pictures";
 
@@ -104,19 +104,19 @@ fn name_for(of: impl Hash) -> String {
 }
 
 impl Pictures {
-    pub fn new(cache: &Path, client: Client) -> Self {
+    pub fn new(cache: &Path, disk_budget: u64, client: Client) -> Self {
         let pictures = Self {
             store: Default::default(),
             cache: Arc::new(cache.into()),
             client,
-            fetches: Pool::new("pictures", 4),
-            decodes: Pool::new("decoder", 2),
+            fetches: Pool::new("pictures", 4, PICTURES),
+            decodes: Pool::new("decoder", 2, PICTURES),
             copies: Copies::new(),
             canvases: Default::default(),
         };
         let folder = cache.join(FOLDER);
         let _ = std::fs::create_dir_all(&folder);
-        pictures.decodes.run(move || prune(&folder));
+        pictures.decodes.run(move || prune(&folder, disk_budget));
         pictures
     }
 
@@ -140,11 +140,13 @@ impl Pictures {
             .into_iter()
             .find_map(|name| Some((std::fs::read(self.cache.join(&name)).ok()?, name)));
         let found = kept.or_else(|| {
-            let answer = self.client.send(&Request {
-                method: "GET".into(),
-                url,
-                headers: "accept: image/webp,image/png,image/jpeg,*/*;q=0.5\n".into(),
-                body: Vec::new(),
+            let answer = section(c"download", || {
+                self.client.send(&Request {
+                    method: "GET".into(),
+                    url,
+                    headers: "accept: image/webp,image/png,image/jpeg,*/*;q=0.5\n".into(),
+                    body: Vec::new(),
+                })
             });
             let answer = answer
                 .ok()
@@ -245,7 +247,8 @@ impl Pictures {
         let (store, copies) = (self.store.clone(), self.copies.clone());
         self.decodes.run(move || {
             // Without pixels it would be asked for on every frame.
-            let pixels = decode(&path, size, blur, &copies).unwrap_or_else(|| Pixels::clear(size));
+            let decoded = section(c"decode", || decode(&path, size, blur, &copies));
+            let pixels = decoded.unwrap_or_else(|| Pixels::clear(size));
             store.lock().unwrap().keep(key, blur.to_bits(), pixels);
             done();
         });
@@ -303,7 +306,7 @@ fn size_of_file(file: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Deletes the oldest files past the budget.
-fn prune(folder: &Path) {
+fn prune(folder: &Path, budget: u64) {
     let mut files: Vec<(SystemTime, u64, PathBuf)> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -316,7 +319,7 @@ fn prune(folder: &Path) {
     files.sort();
     let mut held: u64 = files.iter().map(|f| f.1).sum();
     for (_, size, path) in files {
-        if held <= DISK_BUDGET {
+        if held <= budget {
             return;
         }
         held -= size;

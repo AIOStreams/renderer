@@ -256,6 +256,8 @@ dependencies = [
  "tokio-tungstenite",
  "ureq",
  "url",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

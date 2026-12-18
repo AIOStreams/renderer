@@ -3,6 +3,7 @@ use crate::net::{Client, Pool};
 use crate::pictures::Pictures;
 use crate::saved::{self, Job};
 use crate::sockets::{News, Sockets};
+use crate::threads::NORMAL;
 use crate::trace::section;
 use crate::{
     App, Files, Handle, Key, Message, PointerInput, PointerKind, Setup, Wheel, Window, calls,
@@ -124,7 +125,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
     }
     let app: Rc<dyn App> = setup.app.into();
     let client = Client::new(&setup.user_agent);
-    let pictures = Pictures::new(&setup.cache, client.clone());
+    let pictures = Pictures::new(&setup.cache, setup.picture_cache_bytes, client.clone());
     let resources = Arc::new(PageResources {
         files: setup.files.clone(),
         pictures: pictures.clone(),
@@ -166,7 +167,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             files: setup.files.clone(),
             app: app.clone(),
             client: client.clone(),
-            requests: Pool::new("requests", 6),
+            requests: Pool::new("requests", 6, NORMAL),
             pictures: pictures.clone(),
             sockets: Sockets::new(move |id, what| tell_of_socket(&news, id, what)),
             saved: saved::start(setup.data.join("saved.db")),

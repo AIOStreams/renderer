@@ -88,6 +88,7 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
             user_agent: text(env, user_agent),
             language: text(env, language),
             cache: PathBuf::from(text(env, cache)),
+            picture_cache_bytes: 256 << 20,
             data: PathBuf::from(text(env, data)),
             is_see_through,
             flags: flags(),

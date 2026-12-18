@@ -96,6 +96,7 @@ mod run {
                     .into(),
             language,
             cache: data.join("cache"),
+            picture_cache_bytes: 64 << 20,
             data,
             is_see_through: true,
             flags: String::new(),

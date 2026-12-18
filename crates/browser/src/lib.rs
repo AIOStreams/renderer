@@ -80,6 +80,8 @@ pub struct Setup {
     pub language: String,
     /// Where pictures and compiled scripts are kept, which can be emptied, and what the page saves.
     pub cache: PathBuf,
+    /// Checked as the app starts.
+    pub picture_cache_bytes: u64,
     pub data: PathBuf,
     pub is_see_through: bool,
     /// For the JavaScript engine.
