@@ -22,6 +22,7 @@ pub struct Tv {
     size: (u32, u32),
     refresh_rate: f32,
     wants_keyboard: Arc<AtomicBool>,
+    is_lgs_sdl: bool,
 }
 
 /// Ends `Tv::run`, from any thread.
@@ -93,6 +94,9 @@ impl Tv {
             if window.is_null() {
                 return Err(sdl::error());
             }
+            let mut version = sdl::Version::default();
+            sdl::SDL_GetVersion(&mut version);
+            ::log::info!("SDL {}.{}.{}", version.major, version.minor, version.patch);
             Ok(Self {
                 window,
                 size: (mode.w as u32, mode.h as u32),
@@ -102,6 +106,8 @@ impl Tv {
                     60.0
                 },
                 wants_keyboard: Arc::default(),
+                // sdl2-compat counts from 2.30.
+                is_lgs_sdl: (version.major, version.minor) == (2, 0),
             })
         }
     }
@@ -135,7 +141,7 @@ impl Tv {
             match event.kind {
                 sdl::QUIT => break,
                 sdl::KEYDOWN | sdl::KEYUP => {
-                    let key = unsafe { event.get::<sdl::KeyboardEvent>() };
+                    let key = &event.key(self.is_lgs_sdl);
                     if key.scancode == CURSOR_HIDE {
                         page.pointer(mouse.input(Phase::Leave));
                         continue;

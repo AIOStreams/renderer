@@ -56,20 +56,34 @@ impl Event {
     pub unsafe fn get<T>(&self) -> &T {
         unsafe { &*(self as *const Self).cast() }
     }
+
+    /// LG's own SDL puts a field of its own before the key's state, which `sdl2-compat` on newer TVs doesn't.
+    pub fn key(&self, is_lgs: bool) -> KeyboardEvent {
+        let rest = &self.rest[if is_lgs { 4 } else { 0 }..];
+        let int =
+            |at: usize| i32::from_ne_bytes([rest[at], rest[at + 1], rest[at + 2], rest[at + 3]]);
+        KeyboardEvent {
+            kind: self.kind,
+            repeat: rest[9],
+            scancode: int(12),
+            sym: int(16),
+        }
+    }
+}
+
+pub struct KeyboardEvent {
+    pub kind: u32,
+    pub repeat: u8,
+    pub scancode: i32,
+    pub sym: i32,
 }
 
 #[repr(C)]
-pub struct KeyboardEvent {
-    pub kind: u32,
-    pub timestamp: u32,
-    pub window: u32,
-    pub state: u8,
-    pub repeat: u8,
-    padding: [u8; 2],
-    pub scancode: i32,
-    pub sym: i32,
-    pub modifiers: u16,
-    unused: u32,
+#[derive(Default)]
+pub struct Version {
+    pub major: u8,
+    pub minor: u8,
+    pub patch: u8,
 }
 
 #[repr(C)]
@@ -123,6 +137,7 @@ unsafe extern "C" {
     pub fn SDL_SetHint(name: *const c_char, value: *const c_char) -> c_int;
     pub fn SDL_Init(flags: u32) -> c_int;
     pub fn SDL_Quit();
+    pub fn SDL_GetVersion(version: *mut Version);
     pub fn SDL_GetError() -> *const c_char;
     pub fn SDL_GL_SetAttribute(attribute: c_int, value: c_int) -> c_int;
     pub fn SDL_GetCurrentDisplayMode(display: c_int, mode: *mut DisplayMode) -> c_int;
