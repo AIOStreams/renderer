@@ -11,7 +11,7 @@ name = "renderer"
 path = "src/main.rs"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-browser.workspace = true
+browser = { workspace = true, features = ["system-fonts"] }
 emutls.workspace = true
 glow.workspace = true
 log.workspace = true

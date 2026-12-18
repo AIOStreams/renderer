@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 inspect = ["browser/inspect"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-browser.workspace = true
+browser = { workspace = true, features = ["system-fonts"] }
 emutls.workspace = true
 egl.workspace = true
 log.workspace = true

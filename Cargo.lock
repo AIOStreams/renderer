@@ -556,6 +556,7 @@ dependencies = [
  "blitz-paint",
  "blitz-traits",
  "data-url",
+ "fontique",
  "kurbo",
  "parley",
  "stylo",
