@@ -10,6 +10,9 @@ publish.workspace = true
 name = "renderer"
 crate-type = ["cdylib"]
 
+[features]
+inspect = ["browser/inspect"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 browser.workspace = true
 emutls.workspace = true
