@@ -59,6 +59,8 @@ pub struct FrameStats {
     pub paint_ms: f64,
     pub place_ms: f64,
     pub submit_ms: f64,
+    pub upload_ms: f64,
+    pub clear_ms: f64,
     pub quads: usize,
     pub draws: usize,
     pub overdraw: f64,
@@ -212,8 +214,11 @@ impl Painter {
         self.backdrop = frame.backdrop.unwrap_or(empty).map(|v| v as f32 / 255.0);
         unsafe {
             self.upload_quads(&frame.vertices);
+            stats.upload_ms = started.elapsed().as_secs_f64() * 1e3;
             stats.redrawn = self.draw_cuts(&frame) + self.draw_behind(&frame);
+            let clearing = Instant::now();
             self.clear_screen(width, height);
+            stats.clear_ms = clearing.elapsed().as_secs_f64() * 1e3;
             self.draw_batches(screen(width, height), &frame.batches, &frame);
             if let Some(quad) = hole {
                 self.clear_quad(screen(width, height), quad);
@@ -228,6 +233,26 @@ impl Painter {
         self.recording = Some(recording);
         Some(stats)
     }
+
+    /// The screen as last drawn, as RGBA from its bottom row up.
+    pub fn read_screen(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let (width, height) = self.recording.as_ref()?.size;
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            self.gl.read_pixels(
+                0,
+                0,
+                width as i32,
+                height as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut pixels)),
+            );
+        }
+        Some((width, height, pixels))
+    }
+
     fn held(&self) -> usize {
         self.pictures.values().map(|p| p.bytes).sum()
     }

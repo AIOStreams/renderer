@@ -19,6 +19,22 @@ enum Order {
     Detach(Sender<()>),
     /// With when the clock of its motions began.
     Show(Box<Recording>, Instant),
+    #[cfg(feature = "inspect")]
+    Capture(Sender<Option<Captured>>),
+}
+
+#[cfg(feature = "inspect")]
+pub type Captured = (u32, u32, Vec<u8>);
+
+#[cfg(feature = "inspect")]
+static ORDERS: Mutex<Option<Sender<Order>>> = Mutex::new(None);
+
+#[cfg(feature = "inspect")]
+pub fn capture() -> Option<std::sync::mpsc::Receiver<Option<Captured>>> {
+    let (done, captured) = channel();
+    let orders = ORDERS.lock().unwrap();
+    orders.as_ref()?.send(Order::Capture(done)).ok()?;
+    Some(captured)
 }
 
 pub struct Display {
@@ -50,7 +66,13 @@ impl Display {
             began: Instant::now(),
             page,
             stats: stats.clone(),
+            #[cfg(feature = "inspect")]
+            capture: None,
         };
+        #[cfg(feature = "inspect")]
+        {
+            *ORDERS.lock().unwrap() = Some(to.clone());
+        }
         let thread = std::thread::Builder::new()
             .name("display".into())
             .spawn(move || shown.run(&from));
@@ -114,6 +136,8 @@ struct Shown {
     began: Instant,
     page: Handle,
     stats: Arc<Mutex<FrameStats>>,
+    #[cfg(feature = "inspect")]
+    capture: Option<Sender<Option<Captured>>>,
 }
 
 impl Shown {
@@ -177,6 +201,11 @@ impl Shown {
                     self.page.tell(Message::Shown(now));
                 }
             }
+            #[cfg(feature = "inspect")]
+            Order::Capture(done) => {
+                self.capture = Some(done);
+                self.is_due = true;
+            }
         }
     }
 
@@ -203,7 +232,28 @@ impl Shown {
         let now = now.unwrap_or_else(|| self.pace.next(elapsed, 0.0));
         if let Some(stats) = section(c"draw", || painter.draw(now)) {
             (self.is_due, self.is_moving) = (false, stats.is_moving);
+            #[cfg(feature = "inspect")]
+            if crate::trace::recording::is_on() {
+                crate::trace::recording::count(
+                    "frame",
+                    &[
+                        ("place", stats.place_ms),
+                        ("submit", stats.submit_ms),
+                        ("upload", stats.upload_ms),
+                        ("clear", stats.clear_ms),
+                        ("draws", stats.draws as f64),
+                        ("quads", stats.quads as f64),
+                        ("overdraw", stats.overdraw),
+                        ("redrawn", stats.redrawn as f64),
+                        ("pictures", stats.pictures as f64),
+                    ],
+                );
+            }
             *self.stats.lock().unwrap() = stats;
+            #[cfg(feature = "inspect")]
+            if let Some(done) = self.capture.take() {
+                let _ = done.send(painter.read_screen());
+            }
             section(c"swap", || self.screen.swap());
         }
     }

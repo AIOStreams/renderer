@@ -138,6 +138,22 @@ pub const ALL: &[(&str, Handler)] = &[
     ("stats", |p, c| {
         c.give_text(&format!("{:?}, heap {:?} MB", p.stats, p.script.heap()))
     }),
+    #[cfg(feature = "inspect")]
+    ("trace", |_, c| match c.text(0) {
+        "stop" => c.give_text(&crate::trace::recording::stop()),
+        order => crate::trace::recording::start(order == "calls"),
+    }),
+    #[cfg(feature = "inspect")]
+    ("press", |p, c| {
+        for is_down in [true, false] {
+            p.handle.key(crate::Key {
+                name: c.text(0).into(),
+                code: c.number(1) as u32,
+                is_down,
+                repeats: 0,
+            });
+        }
+    }),
 ];
 
 pub extern "C" fn handle(call: *mut RawCall, op: c_int) {
