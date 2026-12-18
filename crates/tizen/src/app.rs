@@ -1,0 +1,121 @@
+//! What the .NET host calls, all on the thread that runs Ecore's main loop.
+use crate::Tv;
+use browser::{App, Field, Folder, Handle, Setup};
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::Arc;
+
+/// `kind` 0 for a message, 1 for a link to open, 2 for a failure, 3 for the text field that has focus (`text`, its
+/// kind in `extra`, `flag` set when it asks for the keyboard) and 4 for none.
+pub type Tell = extern "C" fn(kind: c_int, text: *const c_char, extra: *const c_char, flag: c_int);
+
+struct Host(Tell);
+
+impl Host {
+    fn tell(&self, kind: c_int, text: &str, extra: Option<&str>, flag: bool) {
+        let text = CString::new(text).unwrap_or_default();
+        let extra = extra.and_then(|e| CString::new(e).ok());
+        let extra = extra.as_ref().map_or(null(), |e| e.as_ptr());
+        (self.0)(kind, text.as_ptr(), extra, flag as c_int);
+    }
+}
+
+impl App for Host {
+    fn on_message(&self, text: &str) {
+        self.tell(0, text, None, false);
+    }
+
+    fn on_link(&self, url: &str) {
+        self.tell(1, url, None, false);
+    }
+
+    fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool) {
+        match field {
+            Some(field) => self.tell(3, field.text, Some(field.kind), shows_keyboard),
+            None => self.tell(4, "", None, false),
+        }
+    }
+
+    fn on_failed(&self, reason: &str) {
+        self.tell(2, reason, None, false);
+    }
+}
+
+pub struct Running {
+    tv: Tv,
+    page: Handle,
+}
+
+#[repr(C)]
+pub struct Start {
+    folder: *const c_char,
+    address: *const c_char,
+    start_script: *const c_char,
+    port: *const c_char,
+    user_agent: *const c_char,
+    language: *const c_char,
+    cache: *const c_char,
+    data: *const c_char,
+    log: *const c_char,
+}
+
+fn text(from: *const c_char) -> String {
+    if from.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(from) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Null when there is no window, after telling why.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Running {
+    crate::start_logging(Some(PathBuf::from(text(start.log))));
+    let mut tv = match Tv::open() {
+        Ok(tv) => tv,
+        Err(e) => {
+            Host(tell).tell(2, &e, None, false);
+            return null_mut();
+        }
+    };
+    let size = tv.size();
+    let page = browser::start(Setup {
+        files: Arc::new(Folder(PathBuf::from(text(start.folder)))),
+        app: Box::new(Host(tell)),
+        screen: tv.screen(),
+        size,
+        // A TV draws its menus at 1920 by 1080, a CSS pixel being 1.5 of those.
+        scale: size.1 as f32 / 720.0,
+        pointer: tv.pointer(),
+        address: text(start.address),
+        start_script: text(start.start_script),
+        port: text(start.port),
+        user_agent: text(start.user_agent),
+        language: text(start.language),
+        cache: PathBuf::from(text(start.cache)),
+        data: PathBuf::from(text(start.data)),
+        is_see_through: true,
+        flags: String::new(),
+    });
+    tv.show(page.clone());
+    Box::into_raw(Box::new(Running { tv, page }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_post(running: &Running, message: *const c_char) {
+    running.page.post(text(message));
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_type(running: &Running, value: *const c_char) {
+    running.page.type_text(text(value));
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_stop(running: *mut Running) {
+    let Running { tv, page } = *unsafe { Box::from_raw(running) };
+    drop(tv);
+    page.stop();
+}

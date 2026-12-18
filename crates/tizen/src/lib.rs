@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 //! A .NET app hosts the library and runs Ecore's main loop, as the TVs refuse packages of native code alone.
+extern crate emutls;
+
+mod app;
 mod dlog;
 mod ecore;
 mod keys;

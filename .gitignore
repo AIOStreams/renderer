@@ -8,3 +8,5 @@ local.properties
 /dom/dist/
 /android/src/main/jniLibs/
 /android/src/main/assets/
+/tizen/bin/
+/tizen/obj/

@@ -1,12 +1,17 @@
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use std::ffi::{CString, c_char, c_int};
+use std::fs::File;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 #[link(name = "dlog")]
 unsafe extern "C" {
     fn dlog_print(priority: c_int, tag: *const c_char, format: *const c_char, ...) -> c_int;
 }
 
-struct Dlog;
+/// Also to a file, as a retail TV shows its log to nobody.
+struct Dlog(Option<Mutex<File>>);
 
 impl Log for Dlog {
     fn enabled(&self, metadata: &Metadata) -> bool {
@@ -22,7 +27,13 @@ impl Log for Dlog {
             Level::Warn => 5,
             _ => 4,
         };
-        let text = CString::new(record.args().to_string()).unwrap_or_default();
+        let line = record.args().to_string();
+        if let Some(file) = &self.0
+            && let Ok(mut file) = file.lock()
+        {
+            let _ = writeln!(file, "{} {line}", record.level());
+        }
+        let text = CString::new(line).unwrap_or_default();
         unsafe {
             dlog_print(
                 priority,
@@ -36,8 +47,11 @@ impl Log for Dlog {
     fn flush(&self) {}
 }
 
-pub fn start_logging() {
-    if log::set_logger(&Dlog).is_ok() {
+pub fn start_logging(file: Option<PathBuf>) {
+    static LOGGER: OnceLock<Dlog> = OnceLock::new();
+    let logger =
+        LOGGER.get_or_init(|| Dlog(file.and_then(|f| File::create(f).ok()).map(Mutex::new)));
+    if log::set_logger(logger).is_ok() {
         log::set_max_level(LevelFilter::Info);
     }
     std::panic::set_hook(Box::new(|info| log::error!("{info}")));

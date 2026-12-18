@@ -31,6 +31,13 @@ unsafe extern "C" {
     fn eglGetError() -> i32;
 }
 
+// EGL 1.4 needn't give core OpenGL functions. A TV's host loads its OpenGL library with the others first.
+#[cfg(target_os = "linux")]
+#[link(name = "dl")]
+unsafe extern "C" {
+    fn dlsym(handle: Ptr, name: *const c_char) -> Ptr;
+}
+
 const ALPHA_SIZE: i32 = 0x3021;
 const BLUE_SIZE: i32 = 0x3022;
 const GREEN_SIZE: i32 = 0x3023;
@@ -161,7 +168,14 @@ impl Screen for Egl {
         unsafe {
             glow::Context::from_loader_function(|name| {
                 let name = CString::new(name).unwrap();
-                eglGetProcAddress(name.as_ptr()).cast_const()
+                let found = eglGetProcAddress(name.as_ptr());
+                #[cfg(target_os = "linux")]
+                let found = if found.is_null() {
+                    dlsym(null_mut(), name.as_ptr())
+                } else {
+                    found
+                };
+                found.cast_const()
             })
         }
     }
