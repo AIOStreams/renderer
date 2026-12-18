@@ -2,9 +2,10 @@
 
 Shows a web app without a browser. Its scripts run in V8 against a DOM written for this, its CSS and layout go through [Blitz](https://github.com/DioxusLabs/blitz), which is made of Servo's Stylo, Taffy and Parley, and OpenGL ES 3 draws the result.
 
-It is made for the Android TV app of [AIOStreams](https://github.com/Viren070/AIOStreams), whose web app the system's WebView otherwise shows. Cheap TVs have slow processors and little memory, and a WebView spends much of both on things this one app never uses. It isn't a general browser: it runs one page, from files the app ships, and has the parts of the web platform that page needs.
+It is made for the TV apps of [AIOStreams](https://github.com/Viren070/AIOStreams): on Android, where the system's WebView would otherwise show its web app, and on Samsung (Tizen) and LG (webOS) TVs. Cheap TVs have slow processors and little memory, and a browser engine spends much of both on things this one app never uses. It isn't a general browser: it runs one page, from files the app ships, and has the parts of the web platform that page needs.
 
 - [In an Android app](#in-an-android-app)
+- [On Samsung and LG TVs](#on-samsung-and-lg-tvs)
 - [What a page can use](#what-a-page-can-use)
 - [How it works](#how-it-works)
 - [Building](#building)
@@ -37,18 +38,28 @@ The page and the app talk as they would through a WebView's message listener: th
 
 The page is drawn over the window, and whatever it leaves clear shows the window beneath, such as a video. `view.cut` leaves a hole in a page that isn't clear there.
 
-Keys from a remote or a keyboard go to the page, apart from Back, volume and the media keys. Text fields open the system's keyboard. There is no touch input.
+Keys from a remote or a keyboard go to the page, apart from Back, volume and the media keys, and touch, a mouse and its wheel go to it as pointer events. Text fields open the system's keyboard.
+
+## On Samsung and LG TVs
+
+Both are 32-bit ARM with an old glibc, so their builds target `targets/armv7-tv-linux-gnueabi.json`: soft-float calls, glibc 2.17 and emulated thread-locals.
+
+On Samsung TVs, `crates/tizen` builds `librenderer.so` and `tizen/` is the .NET library an app hosts it with, as the TVs take no package of native code alone. `Renderer.Open` shows the page in a window of its own over the whole screen, with the remote's keys, and passes messages as on Android. TVs that refuse to load a library from an app's own files get it through a loader in `tizen/Elf.cs`.
+
+On LG TVs, `crates/webos` builds `renderer`, a program an app's `appinfo.json` names as its `main`. It shows `web/index.html` from beside it with SDL-webOS, and gives the page's start script the TV's service bus, the window media plays in and an address on 127.0.0.1 for `data:` ones, by the messages `src/main.rs` lists.
 
 ## What a page can use
 
-Most of what a React app built for current browsers calls: the DOM with events, focus, selectors and mutation, resize and intersection observers, `fetch`, WebSockets, `localStorage`, a simple IndexedDB, hash routing, timers, animations, `element.animate`, pictures, inline SVG, and a 2D canvas for reading and writing pixels. CSS is as complete as Blitz has it.
+Most of what a React app built for current browsers calls: the DOM with events, focus, selectors and mutation, pointer events, resize and intersection observers, `fetch`, WebSockets, `localStorage`, a simple IndexedDB, hash routing, timers, animations, `element.animate`, pictures, inline SVG, and a 2D canvas for reading and writing pixels. CSS is as complete as Blitz has it, with `:has()`, `anchor()`, and container queries by size and style.
+
+Where it is built with libass, which the TVs are, and Android with `--libass`, a canvas's `libass` context draws ASS subtitles over a video the app plays.
 
 What it lacks:
 
 - Blend modes, conic gradients, and filters other than blurs, shadows and those that change how strong colours are
 - Opacity for a group as a whole: each thing in it is see-through by itself, so what lies under another shows through
 - Workers, modules, WebAssembly, frames, and audio or video elements
-- File pickers, touch, text selection and accessibility
+- Shadow roots, file pickers, text selection and accessibility
 
 `console` messages and errors go to the log.
 
@@ -64,16 +75,24 @@ Pictures never enter JavaScript. The page has their names and sizes, and one is 
 
 Everything becomes quads in a few draw calls, with rounded corners, borders, shadows, clips and fading edges computed in the shader. What covers much of the screen gets a program with only what it needs. Slow TVs have the least bandwidth for offscreen buffers, so only two things use them: what shows through an element with a `backdrop-filter`, and masks that are more than a gradient. Both are drawn before the screen is, and kept for as long as nothing in them changes.
 
+Subtitles are rendered by libass on a thread of their own, ahead of the video's clock, and drawn from an atlas of their glyphs' masks, or blended into a texture by the processor.
+
 | Folder | What it holds |
 | --- | --- |
 | `dom/` | The DOM and window, in TypeScript |
 | `crates/browser` | The page's thread, and what its scripts can ask for natively |
 | `crates/document` | The page as Blitz sees it: edits, selectors, styles and positions |
-| `crates/paint` | Drawing with OpenGL ES, and the textures for glyphs, gradients and pictures |
+| `crates/paint` | Drawing with OpenGL ES, and the textures for glyphs, gradients, pictures and subtitles |
 | `crates/script` | The interface to the JavaScript engine |
+| `crates/ass`, `crates/subtitles` | libass, and the subtitles it renders ahead of a video |
+| `crates/egl` | The EGL screen of the Android and Samsung libraries |
 | `crates/android`, `android/` | The Android library, in Rust and Kotlin |
+| `crates/tizen`, `tizen/` | The Samsung library, in Rust, and its .NET side |
+| `crates/webos` | The LG program |
+| `crates/emutls` | Emulated thread-locals for the TVs' glibc |
+| `targets/` | The TVs' target |
 | `v8/` | V8's version, its build and `script.h` for it |
-| `patches/` | Changes to Blitz, AnyRender, Stylo and zune-jpeg that aren't in them yet |
+| `patches/` | Changes to Blitz, AnyRender, Stylo, zune-core and zune-jpeg that aren't in them yet |
 
 ## Building
 
@@ -82,7 +101,7 @@ It takes [Rust](https://rustup.rs) with the Android targets, Node 22 or later, t
 ```sh
 rustup target add aarch64-linux-android thumbv7neon-linux-androideabi x86_64-linux-android
 npm install --prefix dom
-node scripts/sources.mjs      # fetches Blitz, AnyRender, Stylo and zune-jpeg and applies the patches
+node scripts/sources.mjs      # fetches Blitz, AnyRender, Stylo, zune-core and zune-jpeg and applies the patches
 node scripts/android.mjs      # the native libraries, for all processors or those it is given
 cd android && ./gradlew assembleRelease
 ```
@@ -102,10 +121,17 @@ adb forward tcp:21480 tcp:21480
 printf 'document.activeElement.outerHTML\0' | nc localhost 21480
 ```
 
+The TVs' builds take Linux, Rust nightly with `rust-src`, and [zig](https://ziglang.org) as their C compiler. They need V8 for `linux-arm` in `v8/prebuilt/linux-arm`, which the V8 workflow builds when asked for that target, and libass from the `linux-softfp` platform of [AIOStreams/libs](https://github.com/AIOStreams/libs), unpacked into `libass/prebuilt/linux-arm`. The LG program also links SDL2, from a folder given to the linker in `RUSTFLAGS`.
+
+```sh
+scripts/tv.sh tizen      # target/armv7-tv-linux-gnueabi/release/librenderer.so
+RUSTFLAGS="-L native=<folder with libSDL2.so>" scripts/tv.sh webos   # .../release/renderer
+```
+
 ## Releases
 
-A tag `v*` builds `renderer.aar` and publishes it with a `SHA256SUMS`. For a new V8, change `v8/version.txt`, run the V8 workflow, which publishes `v8-<version>`, and put its hash in `v8/SHA256SUMS`.
+A tag `v*` builds `renderer.aar` and publishes it with a `SHA256SUMS`. For a new V8, change `v8/version.txt`, run the V8 workflow, which publishes `v8-<version>`, and put its hash in `v8/SHA256SUMS`. The TVs' builds aren't released yet.
 
 ## Licence
 
-AGPL-3.0-only. The library contains V8 (BSD-3-Clause), Blitz and AnyRender (MIT or Apache-2.0) and Stylo (MPL-2.0), among others.
+AGPL-3.0-only. The library contains V8 (BSD-3-Clause), Blitz and AnyRender (MIT or Apache-2.0) and Stylo (MPL-2.0), and on TVs libass (ISC), among others.
