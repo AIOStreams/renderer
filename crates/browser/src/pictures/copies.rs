@@ -36,7 +36,7 @@ fn save_all(from: &Receiver<(PathBuf, DynamicImage)>) {
     }
 }
 
-fn encode(picture: DynamicImage) -> Option<Vec<u8>> {
+pub fn encode(picture: DynamicImage) -> Option<Vec<u8>> {
     let mut file = Vec::new();
     if picture.color().has_alpha() {
         picture

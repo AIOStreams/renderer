@@ -125,7 +125,12 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
     }
     let app: Rc<dyn App> = setup.app.into();
     let client = Client::new(&setup.user_agent);
-    let pictures = Pictures::new(&setup.cache, setup.picture_cache_bytes, client.clone());
+    let pictures = Pictures::new(
+        &setup.cache,
+        setup.picture_cache_bytes,
+        setup.size,
+        client.clone(),
+    );
     let resources = Arc::new(PageResources {
         files: setup.files.clone(),
         pictures: pictures.clone(),

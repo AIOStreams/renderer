@@ -5,7 +5,7 @@ use crate::net::{Client, Pool, Request};
 use crate::threads::PICTURES;
 use crate::trace::section;
 use copies::Copies;
-use decode::decode;
+use decode::{decode, fit};
 use document::Picture;
 use image::{DynamicImage, ImageReader, RgbaImage};
 use paint::Pixels;
@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 const UNUSED_BUDGET: usize = 32 << 20;
+/// Past this, a downloaded file is worth decoding once more to store it smaller.
+const LARGE_FILE: usize = 600 << 10;
 const FOLDER: &str = "pictures";
 
 /// A picture the page can show, by the name the renderer has for it.
@@ -95,6 +97,8 @@ pub struct Pictures {
     decodes: Pool,
     copies: Copies,
     canvases: Arc<Mutex<HashMap<u32, String>>>,
+    /// In device pixels, as nothing is drawn larger.
+    screen: (u32, u32),
 }
 
 fn name_for(of: impl Hash) -> String {
@@ -104,7 +108,7 @@ fn name_for(of: impl Hash) -> String {
 }
 
 impl Pictures {
-    pub fn new(cache: &Path, disk_budget: u64, client: Client) -> Self {
+    pub fn new(cache: &Path, disk_budget: u64, screen: (u32, u32), client: Client) -> Self {
         let pictures = Self {
             store: Default::default(),
             cache: Arc::new(cache.into()),
@@ -113,6 +117,7 @@ impl Pictures {
             decodes: Pool::new("decoder", 2, PICTURES),
             copies: Copies::new(),
             canvases: Default::default(),
+            screen,
         };
         let folder = cache.join(FOLDER);
         let _ = std::fs::create_dir_all(&folder);
@@ -151,8 +156,7 @@ impl Pictures {
             let answer = answer
                 .ok()
                 .filter(|r| r.status == 200 && !r.body.is_empty())?;
-            let name = self.write(name, &answer.body)?;
-            Some((answer.body, name))
+            self.write(name, answer.body)
         });
         let (file, name) = found?;
         self.know(name, &file)
@@ -162,17 +166,22 @@ impl Pictures {
     pub fn take_file(&self, file: Vec<u8>, done: impl FnOnce(Option<Loaded>) + Send + 'static) {
         let this = self.clone();
         self.fetches.run(move || {
-            let name = this.write(name_for(&file), &file);
-            done(name.and_then(|name| this.know(name, &file)));
+            let written = this.write(name_for(&file), file);
+            done(written.and_then(|(file, name)| this.know(name, &file)));
         });
     }
 
-    fn write(&self, name: String, file: &[u8]) -> Option<String> {
+    /// Kept as it is stored, which may be smaller.
+    fn write(&self, name: String, file: Vec<u8>) -> Option<(Vec<u8>, String)> {
         let head = String::from_utf8_lossy(&file[..file.len().min(300)]);
         let is_svg = head.contains("<svg") || head.starts_with("<?xml");
         let name = if is_svg { format!("{name}.svg") } else { name };
-        std::fs::write(self.cache.join(&name), file).ok()?;
-        Some(name)
+        let file = match !is_svg && file.len() > LARGE_FILE {
+            true => section(c"fit", || fit(&file, self.screen)).unwrap_or(file),
+            false => file,
+        };
+        std::fs::write(self.cache.join(&name), &file).ok()?;
+        Some((file, name))
     }
 
     fn know(&self, name: String, file: &[u8]) -> Option<Loaded> {

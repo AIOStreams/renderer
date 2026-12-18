@@ -20,14 +20,7 @@ pub fn decode(
     let wanted = width.next_multiple_of(64).max(64);
     let height = (height as u64 * wanted as u64 / width.max(1) as u64).max(1) as u32;
     let copy = path.with_added_extension(wanted.to_string());
-    let open = |path: &Path| {
-        let file = std::fs::read(path).ok()?;
-        jpeg_at_least(&file, (wanted, height)).or_else(|| {
-            let picture = image::load_from_memory(&file).ok()?;
-            let whole = picture.width();
-            Some((picture, whole))
-        })
-    };
+    let open = |path: &Path| open_at_least(&std::fs::read(path).ok()?, (wanted, height));
     let (mut picture, whole) = section(c"read picture", || open(&copy).or_else(|| open(path)))?;
     if picture.width() as f32 > wanted as f32 * 1.2 {
         picture = section(c"shrink", || shrink(&picture, (wanted, height)));
@@ -49,6 +42,33 @@ pub fn decode(
         height: rgba.height(),
         rgba: rgba.into_raw(),
         opaque,
+    })
+}
+
+/// Re-encoded no larger than just covers `screen`, where that makes the file smaller.
+pub fn fit(file: &[u8], screen: (u32, u32)) -> Option<Vec<u8>> {
+    let (width, height) = super::size_of_file(file)?;
+    let scale = (screen.0 as f32 / width as f32)
+        .max(screen.1 as f32 / height as f32)
+        .min(1.0);
+    let size = (
+        (width as f32 * scale).ceil() as u32,
+        (height as f32 * scale).ceil() as u32,
+    );
+    let (mut picture, _) = open_at_least(file, size)?;
+    if picture.width() > size.0 {
+        picture = shrink(&picture, size);
+    }
+    let smaller = super::copies::encode(picture)?;
+    (smaller.len() < file.len()).then_some(smaller)
+}
+
+/// With its whole width.
+fn open_at_least(file: &[u8], size: (u32, u32)) -> Option<(DynamicImage, u32)> {
+    jpeg_at_least(file, size).or_else(|| {
+        let picture = image::load_from_memory(file).ok()?;
+        let whole = picture.width();
+        Some((picture, whole))
     })
 }
 
