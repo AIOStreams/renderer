@@ -3,7 +3,7 @@
 #
 # Builds libscript.so, V8 with script.h as its only interface, for Android, and with linux-arm for the TVs.
 # Runs on x64 Linux, where arm needs 32-bit libraries (libc6-i386 and lib32gcc-s1 on Debian and Ubuntu).
-# linux-arm takes SYSROOT, a softfp sysroot with glibc no newer than the oldest TV's.
+# linux-arm takes SYSROOT (see sysroot.sh), and is built on its own.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,9 +19,11 @@ if [ ! -d "$work/depot_tools" ]; then
   "$work/depot_tools/ensure_bootstrap"
 fi
 
+os=android
+[ "$*" = linux-arm ] && os=linux
 mkdir -p "$work/src"
 cd "$work/src"
-if [ "$(cat version.txt 2>/dev/null)" != "$version" ]; then
+if [ "$(cat version.txt 2>/dev/null)" != "$version-$os" ]; then
   cat > .gclient <<EOF
 solutions = [{
   "name": "v8",
@@ -29,11 +31,11 @@ solutions = [{
   "deps_file": "DEPS",
   "managed": False,
 }]
-target_os = ["android"]
+target_os = ["$os"]
 target_cpu = ["arm", "arm64", "x64"]
 EOF
   gclient sync --no-history --shallow -D
-  echo "$version" > version.txt
+  echo "$version-$os" > version.txt
 fi
 
 cd v8
@@ -52,7 +54,10 @@ for target in "$@"; do
         arm_use_neon=true
         use_sysroot=true
         sysroot=\"${SYSROOT:?linux-arm takes SYSROOT}\"
-      " ;;
+        cc_wrapper=\"$here/emulated-tls.sh\"
+      "
+      # Chromium names the hard-float triple, whose libraries an armel sysroot doesn't have.
+      sed -i 's/--target=arm-linux-gnueabihf/--target=arm-linux-gnueabi/' build/config/compiler/BUILD.gn ;;
     *)
       platform="
         target_os=\"android\"
@@ -78,4 +83,8 @@ for target in "$@"; do
   ninja -C "out/$target" ${JOBS:+-j "$JOBS"} renderer:script
   mkdir -p "$out/${abis[$target]}"
   cp "out/$target/libscript.so" "$out/${abis[$target]}/"
+  if [ "$target" = linux-arm ]; then
+    ! readelf -lW "out/$target/libscript.so" | grep -q ' TLS ' || { echo "libscript.so has thread-local storage" >&2; exit 1; }
+    readelf -VW "out/$target/libscript.so" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+  fi
 done

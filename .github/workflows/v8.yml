@@ -2,6 +2,10 @@ name: V8
 
 on:
   workflow_dispatch:
+    inputs:
+      targets:
+        description: Processors, as JSON. linux-arm builds alone and is kept as an artifact.
+        default: '["arm64", "arm", "x64"]'
 
 permissions:
   contents: write
@@ -13,13 +17,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cpu: [arm64, arm, x64]
+        cpu: ${{ fromJSON(inputs.targets) }}
     steps:
       - uses: actions/checkout@v4
       - name: Make room
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
       - name: 32-bit libraries
         run: sudo apt-get update && sudo apt-get install -y libc6-i386 lib32gcc-s1
+      - name: Sysroot
+        if: matrix.cpu == 'linux-arm'
+        run: |
+          sudo apt-get install -y debootstrap
+          sudo bash v8/sysroot.sh "$RUNNER_TEMP/sysroot"
+          echo "SYSROOT=$RUNNER_TEMP/sysroot" >> "$GITHUB_ENV"
       - run: bash v8/build.sh "$RUNNER_TEMP/v8" out ${{ matrix.cpu }}
       - uses: actions/upload-artifact@v4
         with:
@@ -28,6 +38,7 @@ jobs:
 
   release:
     needs: build
+    if: ${{ !contains(inputs.targets, 'linux-arm') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
