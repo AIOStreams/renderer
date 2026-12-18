@@ -56,10 +56,13 @@ for target in "$@"; do
         target_sysroot=\"${SYSROOT:?linux-arm takes SYSROOT}\"
         cc_wrapper=\"$here/emulated-tls.sh\"
         use_glib=false
-        enable_rust=false
       "
       # Chromium names the hard-float triple, whose libraries an armel sysroot doesn't have.
-      sed -i 's/--target=arm-linux-gnueabihf/--target=arm-linux-gnueabi/' build/config/compiler/BUILD.gn ;;
+      sed -i 's/--target=arm-linux-gnueabihf/--target=arm-linux-gnueabi/' build/config/compiler/BUILD.gn
+      # And the Rust target, which for soft floats Rust has under another name.
+      sed -i 's/"thumbv7neon-unknown-linux-gnueabi" + float_suffix/"armv7-unknown-linux-gnueabi" + float_suffix/' build/config/rust.gni
+      grep -qx armv7-unknown-linux-gnueabi build/rust/known-target-triples.txt ||
+        echo armv7-unknown-linux-gnueabi >> build/rust/known-target-triples.txt ;;
 
     *)
       platform="
