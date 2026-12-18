@@ -121,6 +121,8 @@ export function setUpWindow(userAgent: string, language: string): void {
     CSSStyleDeclaration,
     Document,
     DocumentFragment,
+    // No element has one.
+    ShadowRoot: class ShadowRoot extends DocumentFragment {},
     DOMException,
     DOMRect,
     DOMRectReadOnly,
