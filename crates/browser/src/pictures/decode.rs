@@ -1,7 +1,7 @@
 use super::copies::Copies;
 use crate::trace::section;
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
-use image::{DynamicImage, RgbImage, RgbaImage};
+use image::{DynamicImage, RgbaImage};
 use paint::Pixels;
 use std::path::Path;
 use zune_core::bytestream::ZCursor;
@@ -21,22 +21,26 @@ pub fn decode(
     let height = (height as u64 * wanted as u64 / width.max(1) as u64).max(1) as u32;
     let copy = path.with_added_extension(wanted.to_string());
     let open = |path: &Path| open_at_least(&std::fs::read(path).ok()?, (wanted, height));
-    let (mut picture, whole) = section(c"read picture", || open(&copy).or_else(|| open(path)))?;
+    let Opened {
+        mut picture,
+        whole,
+        opaque,
+    } = section(c"read picture", || open(&copy).or_else(|| open(path)))?;
     if picture.width() as f32 > wanted as f32 * 1.2 {
-        picture = section(c"shrink", || shrink(&picture, (wanted, height)));
+        picture = section(c"shrink", || shrink(&picture, (wanted, height), opaque));
     }
     if whole > wanted * 3 / 2 {
-        copies.keep(copy, &picture);
+        copies.keep(copy, &picture, opaque);
     }
     if blur > 0.0 {
         // A blurred picture has no detail to lose, and a small one blurs in no time.
         let less = (blur / 2.0).max(1.0);
         let size = [wanted, height].map(|v| ((v as f32 / less) as u32).max(1));
-        picture = shrink(&picture, size.into()).fast_blur(blur / less);
+        picture = shrink(&picture, size.into(), opaque).fast_blur(blur / less);
     }
-    let has_alpha = picture.color().has_alpha();
+    let opaque = opaque || !picture.color().has_alpha();
     let mut rgba = picture.into_rgba8();
-    let opaque = !has_alpha || premultiply(&mut rgba);
+    let opaque = opaque || premultiply(&mut rgba);
     Some(Pixels {
         width: rgba.width(),
         height: rgba.height(),
@@ -55,30 +59,45 @@ pub fn fit(file: &[u8], screen: (u32, u32)) -> Option<Vec<u8>> {
         (width as f32 * scale).ceil() as u32,
         (height as f32 * scale).ceil() as u32,
     );
-    let (mut picture, _) = open_at_least(file, size)?;
+    let Opened {
+        mut picture,
+        opaque,
+        ..
+    } = open_at_least(file, size)?;
     if picture.width() > size.0 {
-        picture = shrink(&picture, size);
+        picture = shrink(&picture, size, opaque);
     }
-    let smaller = super::copies::encode(picture)?;
+    let smaller = super::copies::encode(picture, opaque)?;
     (smaller.len() < file.len()).then_some(smaller)
 }
 
-/// With its whole width.
-fn open_at_least(file: &[u8], size: (u32, u32)) -> Option<(DynamicImage, u32)> {
+struct Opened {
+    picture: DynamicImage,
+    /// Its whole width.
+    whole: u32,
+    /// JPEGs come out with an alpha channel, as what is drawn needs one.
+    opaque: bool,
+}
+
+fn open_at_least(file: &[u8], size: (u32, u32)) -> Option<Opened> {
     jpeg_at_least(file, size).or_else(|| {
         let picture = image::load_from_memory(file).ok()?;
         let whole = picture.width();
-        Some((picture, whole))
+        Some(Opened {
+            picture,
+            whole,
+            opaque: false,
+        })
     })
 }
 
-/// At the smallest of its eighths that is still at least `size`, with its whole width.
-fn jpeg_at_least(file: &[u8], (width, height): (u32, u32)) -> Option<(DynamicImage, u32)> {
+/// At the smallest of its eighths that is still at least `size`.
+fn jpeg_at_least(file: &[u8], (width, height): (u32, u32)) -> Option<Opened> {
     if !file.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
     let options = DecoderOptions::default()
-        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
         .set_max_width(1 << 15)
         .set_max_height(1 << 15);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(file), options);
@@ -102,13 +121,19 @@ fn jpeg_at_least(file: &[u8], (width, height): (u32, u32)) -> Option<(DynamicIma
     decoder.set_options(options.jpeg_set_scale(scale));
     let pixels = decoder.decode().ok()?;
     let (w, h) = decoder.output_dimensions()?;
-    let picture = RgbImage::from_raw(w as u32, h as u32, pixels)?;
-    Some((DynamicImage::ImageRgb8(picture), whole as u32))
+    let picture = RgbaImage::from_raw(w as u32, h as u32, pixels)?;
+    Some(Opened {
+        picture: DynamicImage::ImageRgba8(picture),
+        whole: whole as u32,
+        opaque: true,
+    })
 }
 
-fn shrink(picture: &DynamicImage, (width, height): (u32, u32)) -> DynamicImage {
+fn shrink(picture: &DynamicImage, (width, height): (u32, u32), opaque: bool) -> DynamicImage {
     let mut small = DynamicImage::new(width, height, picture.color());
-    let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Hamming));
+    let how = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(FilterType::Hamming))
+        .use_alpha(!opaque);
     match Resizer::new().resize(picture, &mut small, &how) {
         Ok(()) => small,
         Err(_) => picture.thumbnail_exact(width, height),
