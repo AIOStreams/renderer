@@ -73,7 +73,9 @@ fn text(from: *const c_char) -> String {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Running {
     crate::start_logging(Some(PathBuf::from(text(start.log))));
-    let mut tv = match Tv::open() {
+    // The TV's compositor halves the frame rate of a see-through window.
+    let is_see_through = false;
+    let mut tv = match Tv::open(is_see_through) {
         Ok(tv) => tv,
         Err(e) => {
             Host(tell).tell(2, &e, None, false);
@@ -98,7 +100,7 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
         // The TVs give all their apps together under a gigabyte.
         picture_cache_bytes: 48 << 20,
         data: PathBuf::from(text(start.data)),
-        is_see_through: true,
+        is_see_through,
         flags: String::new(),
     });
     tv.show(page.clone());

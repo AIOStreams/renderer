@@ -35,7 +35,7 @@ struct Keys {
 
 impl Tv {
     /// On the thread that runs Ecore's main loop.
-    pub fn open() -> Result<Self, String> {
+    pub fn open(is_see_through: bool) -> Result<Self, String> {
         unsafe {
             if ecore::ecore_wl2_init() <= 0 {
                 return Err("no Wayland".into());
@@ -48,7 +48,7 @@ impl Tv {
             ecore::ecore_wl2_display_screen_size_get(display, &mut w, &mut h);
             let window = ecore::ecore_wl2_window_new(display, null_mut(), 0, 0, w, h);
             // The video plays beneath it, through the page's hole.
-            ecore::ecore_wl2_window_alpha_set(window, 1);
+            ecore::ecore_wl2_window_alpha_set(window, is_see_through as u8);
             ecore::ecore_wl2_window_show(window);
             let surface = ecore::ecore_wl2_window_surface_get(window);
             let egl_window = ecore::wl_egl_window_create(surface, w, h);
