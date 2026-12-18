@@ -53,7 +53,7 @@ for target in "$@"; do
         arm_float_abi=\"softfp\"
         arm_use_neon=true
         use_sysroot=true
-        sysroot=\"${SYSROOT:?linux-arm takes SYSROOT}\"
+        target_sysroot=\"${SYSROOT:?linux-arm takes SYSROOT}\"
         cc_wrapper=\"$here/emulated-tls.sh\"
         use_glib=false
       "
