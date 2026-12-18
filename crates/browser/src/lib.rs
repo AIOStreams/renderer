@@ -136,6 +136,7 @@ enum Message {
     Wheel(Wheel),
     Post(String),
     Cut(Option<Hole>),
+    SeeThrough(bool),
     Type(String),
     /// What another thread has for the page with this number.
     Answer(u32, Answer),
@@ -190,6 +191,11 @@ impl Handle {
     /// Cuts a hole in what the page draws, or fills it in again.
     pub fn cut(&self, hole: Option<Hole>) {
         self.tell(Message::Cut(hole));
+    }
+
+    /// Whether what the page leaves unpainted shows what is beneath.
+    pub fn see_through(&self, is_see_through: bool) {
+        self.tell(Message::SeeThrough(is_see_through));
     }
 
     /// What a keyboard made of the focused field's text.

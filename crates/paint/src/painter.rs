@@ -160,6 +160,10 @@ impl Painter {
         }
     }
 
+    pub fn set_see_through(&mut self, is_see_through: bool) {
+        self.is_see_through = is_see_through;
+    }
+
     /// Takes a recording to draw from now on. None may be left out, as each has only what changed since
     /// the last in the textures they share. `now` is when it is first drawn.
     pub fn take(&mut self, recording: Recording, now: f64) {

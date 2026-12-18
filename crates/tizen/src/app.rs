@@ -118,6 +118,12 @@ pub unsafe extern "C" fn renderer_type(running: &Running, value: *const c_char) 
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_see_through(running: &mut Running, is_see_through: c_int) {
+    running.tv.set_see_through(is_see_through != 0);
+    running.page.see_through(is_see_through != 0);
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_focus(running: &mut Running) {
     running.tv.focus();
 }

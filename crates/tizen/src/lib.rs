@@ -103,6 +103,10 @@ impl Tv {
         self.keys = Some(keys);
     }
 
+    pub fn set_see_through(&mut self, is_see_through: bool) {
+        unsafe { ecore::ecore_wl2_window_alpha_set(self.window, is_see_through as u8) };
+    }
+
     /// The TV doesn't give the keys back when another window of the app closes, and that window took their releases.
     pub fn focus(&mut self) {
         if let Some(keys) = &mut self.keys {

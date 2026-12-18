@@ -319,6 +319,7 @@ impl Running {
                 view.hole = hole;
                 self.script.call(c"hostWake", &[]);
             }
+            Message::SeeThrough(is_see_through) => view.display.see_through(is_see_through),
             Message::Type(text) => drop(self.script.call(c"hostType", &[Arg::Text(&text)])),
             Message::Answer(page, answer) if page == self.number => {
                 section(c"answer", || answer(self.script))

@@ -20,6 +20,7 @@ enum Order {
     Detach(Sender<()>),
     /// With when the clock of its motions began.
     Show(Box<Recording>, Instant),
+    SeeThrough(bool),
     #[cfg(feature = "inspect")]
     Capture(Sender<Option<Captured>>),
 }
@@ -108,6 +109,10 @@ impl Display {
     /// give another.
     pub fn show(&self, recording: Recording, began: Instant) {
         self.order(Order::Show(Box::new(recording), began));
+    }
+
+    pub fn see_through(&self, is_see_through: bool) {
+        self.order(Order::SeeThrough(is_see_through));
     }
 
     /// Of the last frame.
@@ -204,6 +209,13 @@ impl Shown {
                     painter.take(*recording, now);
                     self.page.tell(Message::Shown(now));
                 }
+            }
+            Order::SeeThrough(is_see_through) => {
+                self.is_see_through = is_see_through;
+                if let Some(painter) = &mut self.painter {
+                    painter.set_see_through(is_see_through);
+                }
+                self.is_due = true;
             }
             #[cfg(feature = "inspect")]
             Order::Capture(done) => {

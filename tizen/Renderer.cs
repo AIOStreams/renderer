@@ -33,6 +33,7 @@ namespace Renderer.Tizen
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr StartPage(ref Start start, Tell tell);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Send(IntPtr running, byte[] text);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Stop(IntPtr running);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Toggle(IntPtr running, int on);
 
         [StructLayout(LayoutKind.Sequential)]
         struct Start
@@ -61,6 +62,7 @@ namespace Renderer.Tizen
         readonly Tell tell;
         readonly Send post, type;
         readonly Stop stop, focus;
+        readonly Toggle seeThrough;
         IntPtr running;
 
         Renderer(string libraries, Page page, Action<string> doing)
@@ -84,6 +86,7 @@ namespace Renderer.Tizen
             type = Function<Send>("renderer_type");
             stop = Function<Stop>("renderer_stop");
             focus = Function<Stop>("renderer_focus");
+            seeThrough = Function<Toggle>("renderer_see_through");
 
             tell = OnTell;
             var texts = new List<IntPtr>();
@@ -178,6 +181,9 @@ namespace Renderer.Tizen
 
         /// <summary>Gives the keys back to the page after a window of ours had them.</summary>
         public void Focus() => focus(running);
+
+        /// <summary>Whether what the page leaves unpainted shows the app's windows beneath.</summary>
+        public void SeeThrough(bool on) => seeThrough(running, on ? 1 : 0);
 
         public void Dispose()
         {
