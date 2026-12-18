@@ -57,7 +57,10 @@ for target in "$@"; do
         cc_wrapper=\"$here/emulated-tls.sh\"
       "
       # Chromium names the hard-float triple, whose libraries an armel sysroot doesn't have.
-      sed -i 's/--target=arm-linux-gnueabihf/--target=arm-linux-gnueabi/' build/config/compiler/BUILD.gn ;;
+      sed -i 's/--target=arm-linux-gnueabihf/--target=arm-linux-gnueabi/' build/config/compiler/BUILD.gn
+      # The Rust name of that, though no Rust is built here.
+      grep -qx thumbv7neon-unknown-linux-gnueabi build/rust/known-target-triples.txt ||
+        echo thumbv7neon-unknown-linux-gnueabi >> build/rust/known-target-triples.txt ;;
     *)
       platform="
         target_os=\"android\"
