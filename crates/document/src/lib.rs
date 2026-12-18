@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 
 /// Times closer than this many ms are the same.
 const SAME: f64 = 1e-3;
+/// In ms.
+const FRAME: f64 = 16.0;
 
 /// The numbers every document starts with.
 pub const ROOT: u32 = 1;
@@ -314,9 +316,10 @@ impl Document {
     }
 
     /// Lets what scripts read next have moved on, as it has on the screen, but by the same time until this
-    /// is called again.
+    /// is called again. A clock left standing over a frame catches up too, or a transition that a change
+    /// starts would begin in the past and be over by its first frame.
     pub fn let_time_pass(&mut self) {
-        self.is_late = !self.doc.motions().is_empty();
+        self.is_late = !self.doc.motions().is_empty() || self.elapsed() - self.now > FRAME;
     }
 
     fn elapsed(&self) -> f64 {
