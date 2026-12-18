@@ -1,0 +1,11 @@
+[package]
+name = "egl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+browser.workspace = true
+glow.workspace = true

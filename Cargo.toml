@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/android", "crates/browser", "crates/document", "crates/paint", "crates/script"]
+members = ["crates/android", "crates/browser", "crates/document", "crates/egl", "crates/paint", "crates/script", "crates/tizen", "crates/webos"]
 exclude = ["sources"]
 
 [workspace.package]
@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 browser = { path = "crates/browser" }
+egl = { path = "crates/egl" }
 document = { path = "crates/document" }
 paint = { path = "crates/paint" }
 script = { path = "crates/script" }

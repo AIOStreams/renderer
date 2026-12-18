@@ -1,3 +1,4 @@
+#![cfg(any(target_os = "android", target_os = "linux"))]
 use browser::{Screen, Window};
 use std::ffi::{CString, c_char, c_void};
 use std::ptr::null_mut;
@@ -30,11 +31,6 @@ unsafe extern "C" {
     fn eglGetError() -> i32;
 }
 
-#[link(name = "android")]
-unsafe extern "C" {
-    fn ANativeWindow_release(window: Ptr);
-}
-
 const ALPHA_SIZE: i32 = 0x3021;
 const BLUE_SIZE: i32 = 0x3022;
 const GREEN_SIZE: i32 = 0x3023;
@@ -47,6 +43,8 @@ const CONTEXT_CLIENT_VERSION: i32 = 0x3098;
 const NONE: i32 = 0x3038;
 
 pub struct Egl {
+    native_display: Ptr,
+    release: Option<unsafe fn(Ptr)>,
     display: Ptr,
     config: Ptr,
     context: Ptr,
@@ -56,9 +54,12 @@ pub struct Egl {
 
 unsafe impl Send for Egl {}
 
-impl Default for Egl {
-    fn default() -> Self {
+impl Egl {
+    /// `native_display` null for the platform's own. `release` lets go of a window no longer drawn on.
+    pub fn new(native_display: *mut c_void, release: Option<unsafe fn(*mut c_void)>) -> Self {
         Self {
+            native_display,
+            release,
             display: null_mut(),
             config: null_mut(),
             context: null_mut(),
@@ -66,25 +67,10 @@ impl Default for Egl {
             window: null_mut(),
         }
     }
-}
 
-impl Drop for Egl {
-    fn drop(&mut self) {
-        self.detach();
-        if !self.context.is_null() {
-            unsafe { eglDestroyContext(self.display, self.context) };
-        }
-    }
-}
-
-fn failed(what: &str) -> String {
-    format!("{what}: {:#x}", unsafe { eglGetError() })
-}
-
-impl Egl {
     fn create(&mut self) -> Result<(), String> {
         unsafe {
-            let display = eglGetDisplay(null_mut());
+            let display = eglGetDisplay(self.native_display);
             if eglInitialize(display, null_mut(), null_mut()) == 0 {
                 return Err(failed("no display"));
             }
@@ -119,6 +105,19 @@ impl Egl {
     }
 }
 
+impl Drop for Egl {
+    fn drop(&mut self) {
+        self.detach();
+        if !self.context.is_null() {
+            unsafe { eglDestroyContext(self.display, self.context) };
+        }
+    }
+}
+
+fn failed(what: &str) -> String {
+    format!("{what}: {:#x}", unsafe { eglGetError() })
+}
+
 impl Screen for Egl {
     fn attach(&mut self, Window { native, .. }: Window) -> Result<(), String> {
         self.detach();
@@ -146,7 +145,9 @@ impl Screen for Egl {
                 self.surface = null_mut();
             }
             if !self.window.is_null() {
-                ANativeWindow_release(self.window);
+                if let Some(release) = self.release {
+                    release(self.window);
+                }
                 self.window = null_mut();
             }
         }

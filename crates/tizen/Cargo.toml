@@ -1,0 +1,12 @@
+[package]
+name = "tizen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+browser.workspace = true
+egl.workspace = true
+log.workspace = true

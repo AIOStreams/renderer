@@ -1,7 +1,6 @@
 #![cfg(target_os = "android")]
 //! What `Renderer.kt` calls, and the calls back into it.
 mod assets;
-mod egl;
 mod jni;
 mod logcat;
 
@@ -19,6 +18,11 @@ use std::sync::Arc;
 #[link(name = "android")]
 unsafe extern "C" {
     fn ANativeWindow_fromSurface(env: *mut JNIEnv, surface: jobject) -> *mut c_void;
+    fn ANativeWindow_release(window: *mut c_void);
+}
+
+unsafe fn release(window: *mut c_void) {
+    unsafe { ANativeWindow_release(window) };
 }
 
 impl App for Listener {
@@ -70,7 +74,7 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
                 Listener::new(env, this),
             )),
             app: Box::new(Listener::new(env, this)),
-            screen: Box::new(Egl::default()),
+            screen: Box::new(Egl::new(std::ptr::null_mut(), Some(release))),
             size: (width as u32, height as u32),
             scale,
             pointer: match pointer {

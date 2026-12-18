@@ -2,6 +2,7 @@
 //! and [`App`], and drives it through the [`Handle`] that [`start`] gives.
 mod calls;
 mod display;
+mod folder;
 #[cfg(feature = "inspect")]
 mod inspect;
 mod net;
@@ -13,6 +14,7 @@ mod threads;
 mod trace;
 
 pub use document::{Phase, Pointer};
+pub use folder::Folder;
 pub use paint::Hole;
 use script::Script;
 use std::ffi::c_void;

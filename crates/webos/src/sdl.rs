@@ -1,0 +1,154 @@
+use std::ffi::{c_char, c_int, c_void};
+
+pub type Window = *mut c_void;
+pub type Context = *mut c_void;
+
+pub const INIT_VIDEO: u32 = 0x20;
+pub const WINDOW_FULLSCREEN: u32 = 0x1;
+pub const WINDOW_OPENGL: u32 = 0x2;
+pub const WINDOWPOS_UNDEFINED: c_int = 0x1FFF_0000;
+
+pub const GL_RED_SIZE: c_int = 0;
+pub const GL_GREEN_SIZE: c_int = 1;
+pub const GL_BLUE_SIZE: c_int = 2;
+pub const GL_ALPHA_SIZE: c_int = 3;
+pub const GL_DEPTH_SIZE: c_int = 6;
+pub const GL_STENCIL_SIZE: c_int = 7;
+pub const GL_CONTEXT_MAJOR_VERSION: c_int = 17;
+pub const GL_CONTEXT_MINOR_VERSION: c_int = 18;
+pub const GL_CONTEXT_PROFILE_MASK: c_int = 21;
+pub const GL_CONTEXT_PROFILE_ES: c_int = 4;
+
+pub const QUIT: u32 = 0x100;
+pub const KEYDOWN: u32 = 0x300;
+pub const KEYUP: u32 = 0x301;
+pub const TEXTINPUT: u32 = 0x303;
+pub const MOUSEMOTION: u32 = 0x400;
+pub const MOUSEBUTTONDOWN: u32 = 0x401;
+pub const MOUSEBUTTONUP: u32 = 0x402;
+pub const MOUSEWHEEL: u32 = 0x403;
+pub const USEREVENT: u32 = 0x8000;
+
+#[repr(C)]
+pub struct DisplayMode {
+    pub format: u32,
+    pub w: c_int,
+    pub h: c_int,
+    pub refresh_rate: c_int,
+    pub driver_data: *mut c_void,
+}
+
+#[repr(C, align(8))]
+pub struct Event {
+    pub kind: u32,
+    rest: [u8; 52],
+}
+
+impl Event {
+    pub fn new(kind: u32) -> Self {
+        Self {
+            kind,
+            rest: [0; 52],
+        }
+    }
+
+    /// As the struct of its kind, which starts with the same fields.
+    pub unsafe fn get<T>(&self) -> &T {
+        unsafe { &*(self as *const Self).cast() }
+    }
+}
+
+#[repr(C)]
+pub struct KeyboardEvent {
+    pub kind: u32,
+    pub timestamp: u32,
+    pub window: u32,
+    pub state: u8,
+    pub repeat: u8,
+    padding: [u8; 2],
+    pub scancode: i32,
+    pub sym: i32,
+    pub modifiers: u16,
+    unused: u32,
+}
+
+#[repr(C)]
+pub struct TextInputEvent {
+    pub kind: u32,
+    pub timestamp: u32,
+    pub window: u32,
+    pub text: [c_char; 32],
+}
+
+#[repr(C)]
+pub struct MouseMotionEvent {
+    pub kind: u32,
+    pub timestamp: u32,
+    pub window: u32,
+    pub which: u32,
+    pub state: u32,
+    pub x: i32,
+    pub y: i32,
+    pub x_moved: i32,
+    pub y_moved: i32,
+}
+
+#[repr(C)]
+pub struct MouseButtonEvent {
+    pub kind: u32,
+    pub timestamp: u32,
+    pub window: u32,
+    pub which: u32,
+    pub button: u8,
+    pub state: u8,
+    pub clicks: u8,
+    padding: u8,
+    pub x: i32,
+    pub y: i32,
+}
+
+#[repr(C)]
+pub struct MouseWheelEvent {
+    pub kind: u32,
+    pub timestamp: u32,
+    pub window: u32,
+    pub which: u32,
+    pub x: i32,
+    pub y: i32,
+    pub direction: u32,
+}
+
+#[link(name = "SDL2")]
+unsafe extern "C" {
+    pub fn SDL_SetHint(name: *const c_char, value: *const c_char) -> c_int;
+    pub fn SDL_Init(flags: u32) -> c_int;
+    pub fn SDL_Quit();
+    pub fn SDL_GetError() -> *const c_char;
+    pub fn SDL_GL_SetAttribute(attribute: c_int, value: c_int) -> c_int;
+    pub fn SDL_GetCurrentDisplayMode(display: c_int, mode: *mut DisplayMode) -> c_int;
+    pub fn SDL_CreateWindow(
+        title: *const c_char,
+        x: c_int,
+        y: c_int,
+        w: c_int,
+        h: c_int,
+        flags: u32,
+    ) -> Window;
+    pub fn SDL_DestroyWindow(window: Window);
+    pub fn SDL_GL_CreateContext(window: Window) -> Context;
+    pub fn SDL_GL_DeleteContext(context: Context);
+    pub fn SDL_GL_MakeCurrent(window: Window, context: Context) -> c_int;
+    pub fn SDL_GL_SetSwapInterval(interval: c_int) -> c_int;
+    pub fn SDL_GL_SwapWindow(window: Window);
+    pub fn SDL_GL_GetProcAddress(name: *const c_char) -> *mut c_void;
+    pub fn SDL_WaitEvent(event: *mut Event) -> c_int;
+    pub fn SDL_PushEvent(event: *mut Event) -> c_int;
+    pub fn SDL_StartTextInput();
+    pub fn SDL_StopTextInput();
+}
+
+pub fn error() -> String {
+    unsafe { std::ffi::CStr::from_ptr(SDL_GetError()) }
+        .to_string_lossy()
+        .into_owned()
+}

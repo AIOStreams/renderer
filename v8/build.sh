@@ -1,8 +1,9 @@
 #!/bin/bash
 # build.sh <folder for V8's source, about 12 GB> <output folder> [processor...]
 #
-# Builds libscript.so, V8 with script.h as its only interface, for Android. Runs on x64 Linux, where
-# arm needs 32-bit libraries (libc6-i386 and lib32gcc-s1 on Debian and Ubuntu).
+# Builds libscript.so, V8 with script.h as its only interface, for Android, and with linux-arm for the TVs.
+# Runs on x64 Linux, where arm needs 32-bit libraries (libc6-i386 and lib32gcc-s1 on Debian and Ubuntu).
+# linux-arm takes SYSROOT, a softfp sysroot with glibc no newer than the oldest TV's.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -40,12 +41,27 @@ rm -rf renderer
 mkdir renderer
 cp "$here"/{BUILD.gn,exports.txt,script.cc} "$here/../crates/script/include/script.h" renderer/
 
-declare -A abis=([arm64]=arm64-v8a [arm]=armeabi-v7a [x64]=x86_64)
-for cpu in "$@"; do
-  gn gen "out/$cpu" --root-target=//renderer:script --args="
-    target_os=\"android\"
-    target_cpu=\"$cpu\"
-    default_min_sdk_version=24
+declare -A abis=([arm64]=arm64-v8a [arm]=armeabi-v7a [x64]=x86_64 [linux-arm]=linux-arm)
+for target in "$@"; do
+  case "$target" in
+    linux-arm)
+      platform="
+        target_os=\"linux\"
+        target_cpu=\"arm\"
+        arm_float_abi=\"softfp\"
+        arm_use_neon=true
+        use_sysroot=true
+        sysroot=\"${SYSROOT:?linux-arm takes SYSROOT}\"
+      " ;;
+    *)
+      platform="
+        target_os=\"android\"
+        target_cpu=\"$target\"
+        default_min_sdk_version=24
+      " ;;
+  esac
+  gn gen "out/$target" --root-target=//renderer:script --args="
+    $platform
     is_debug=false
     is_official_build=true
     chrome_pgo_phase=0
@@ -59,7 +75,7 @@ for cpu in "$@"; do
     v8_enable_webassembly=false
     v8_use_external_startup_data=false
   "
-  ninja -C "out/$cpu" ${JOBS:+-j "$JOBS"} renderer:script
-  mkdir -p "$out/${abis[$cpu]}"
-  cp "out/$cpu/libscript.so" "$out/${abis[$cpu]}/"
+  ninja -C "out/$target" ${JOBS:+-j "$JOBS"} renderer:script
+  mkdir -p "$out/${abis[$target]}"
+  cp "out/$target/libscript.so" "$out/${abis[$target]}/"
 done
