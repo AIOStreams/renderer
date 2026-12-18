@@ -2,15 +2,20 @@
 //! screen, which does no more than that sort needs.
 use crate::drawing::{FILL, MASK, PICTURE, Quad, SHADOW, UNCLIPPED, Vertex};
 use crate::frame::Batch;
-use crate::gl::program;
+use crate::gl::{kept_program, program};
 use crate::tint::Tint;
 use glow::HasContext;
 use std::collections::{HashMap, HashSet};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 const VERTEX: &str = include_str!("shaders/quad.vert");
 const SHARED: &str = include_str!("shaders/shared.frag");
 const QUADS: &str = include_str!("shaders/quad.frag");
 const GLASS: &str = include_str!("shaders/glass.frag");
+/// Beside the programs in the cache, the sorts made before, a line each.
+const SORTS: &str = "sorts";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Sort {
@@ -69,6 +74,66 @@ impl Sort {
         is_filled && !self.has_edge && !self.is_clipped && self.masks == 0 && !self.is_cut
     }
 
+    fn line(&self) -> String {
+        let flags = [
+            self.is_plain,
+            self.has_edge,
+            self.is_round,
+            self.is_clipped,
+            self.is_cut,
+            self.is_blurred,
+            self.is_covered,
+            self.is_tinted,
+            self.is_paired,
+        ];
+        let flags: Vec<String> = flags.iter().map(|&f| (f as u8).to_string()).collect();
+        format!(
+            "{} {} {} {}",
+            self.kind,
+            self.masks,
+            self.side,
+            flags.join(" ")
+        )
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let parts: Vec<i16> = line
+            .split(' ')
+            .map(|p| p.parse().ok())
+            .collect::<Option<_>>()?;
+        let [kind, masks, side, flags @ ..] = parts.as_slice() else {
+            return None;
+        };
+        let &[
+            plain,
+            edge,
+            round,
+            clipped,
+            cut,
+            blurred,
+            covered,
+            tinted,
+            paired,
+        ] = flags
+        else {
+            return None;
+        };
+        Some(Self {
+            kind: *kind as u8,
+            is_plain: plain != 0,
+            has_edge: edge != 0,
+            is_round: round != 0,
+            is_clipped: clipped != 0,
+            masks: *masks as u8,
+            is_cut: cut != 0,
+            side: *side as i8,
+            is_blurred: blurred != 0,
+            is_covered: covered != 0,
+            is_tinted: tinted != 0,
+            is_paired: paired != 0,
+        })
+    }
+
     fn defines(&self) -> String {
         format!(
             "#define SORTED\n#define KIND {}\n#define PLAIN {}\n#define EDGED {}\n#define ROUND {}\n\
@@ -104,11 +169,24 @@ pub struct Program {
 }
 
 impl Program {
-    unsafe fn new(gl: &glow::Context, defines: &str, fragment: &str) -> Result<Self, String> {
+    unsafe fn new(
+        gl: &glow::Context,
+        defines: &str,
+        fragment: &str,
+        cache: Option<&Path>,
+    ) -> Result<Self, String> {
+        let source = format!("#version 300 es\n{defines}{SHARED}{fragment}");
+        unsafe { Ok(Self::located(gl, program(gl, VERTEX, &source, cache)?)) }
+    }
+
+    unsafe fn kept(gl: &glow::Context, defines: &str, cache: &Path) -> Option<Self> {
+        let source = format!("#version 300 es\n{defines}{SHARED}{QUADS}");
+        unsafe { Some(Self::located(gl, kept_program(gl, VERTEX, &source, cache)?)) }
+    }
+
+    unsafe fn located(gl: &glow::Context, program: glow::Program) -> Self {
         unsafe {
-            let source = format!("#version 300 es\n{defines}{SHARED}{fragment}");
-            let program = program(gl, VERTEX, &source)?;
-            Ok(Self {
+            Self {
                 view: gl.get_uniform_location(program, "uView"),
                 mask: gl.get_uniform_location(program, "uMask"),
                 masks: gl.get_uniform_location(program, "uMasks"),
@@ -119,7 +197,7 @@ impl Program {
                 is_tinted: gl.get_uniform_location(program, "uIsTinted"),
                 from_upper: gl.get_uniform_location(program, "uFromUpper"),
                 program,
-            })
+            }
         }
     }
 }
@@ -130,18 +208,34 @@ pub struct Programs {
     sorted: HashMap<Sort, Option<Program>>,
     /// Asked for and not made yet.
     wanted: HashSet<Sort>,
+    cache: Option<PathBuf>,
 }
 
 impl Programs {
-    pub unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
-        Ok(unsafe {
+    pub unsafe fn new(gl: &glow::Context, cache: Option<PathBuf>) -> Result<Self, String> {
+        if let Some(cache) = &cache {
+            let _ = std::fs::create_dir_all(cache);
+        }
+        let folder = cache.as_deref();
+        let mut programs = unsafe {
             Self {
-                any: Program::new(gl, "", QUADS)?,
-                glass: Program::new(gl, "", GLASS)?,
+                any: Program::new(gl, "", QUADS, folder)?,
+                glass: Program::new(gl, "", GLASS, folder)?,
                 sorted: HashMap::new(),
                 wanted: HashSet::new(),
+                cache: cache.clone(),
             }
-        })
+        };
+        let made =
+            cache.and_then(|cache| Some((std::fs::read_to_string(cache.join(SORTS)).ok()?, cache)));
+        if let Some((list, cache)) = made {
+            for sort in list.lines().filter_map(Sort::parse) {
+                if let Some(program) = unsafe { Program::kept(gl, &sort.defines(), &cache) } {
+                    programs.sorted.insert(sort, Some(program));
+                }
+            }
+        }
+        Ok(programs)
     }
 
     pub fn of(&mut self, batch: &Batch) -> &Program {
@@ -173,9 +267,18 @@ impl Programs {
             return false;
         };
         self.wanted.remove(&sort);
-        let made = unsafe { Program::new(gl, &sort.defines(), QUADS) };
-        if let Err(reason) = &made {
-            log::warn!("no program for {sort:?}: {reason}");
+        let made = unsafe { Program::new(gl, &sort.defines(), QUADS, self.cache.as_deref()) };
+        match &made {
+            Err(reason) => log::warn!("no program for {sort:?}: {reason}"),
+            Ok(_) => {
+                if let Some(cache) = &self.cache {
+                    let list = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(cache.join(SORTS));
+                    let _ = list.and_then(|mut list| writeln!(list, "{}", sort.line()));
+                }
+            }
         }
         self.sorted.insert(sort, made.ok());
         true

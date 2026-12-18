@@ -1,6 +1,7 @@
 use crate::gl::{program, texture};
 use glow::HasContext;
 use kurbo::Rect;
+use std::path::Path;
 
 const VERTEX: &str = include_str!("shaders/blur.vert");
 const FRAGMENT: &str = include_str!("shaders/blur.frag");
@@ -80,9 +81,9 @@ pub struct Offscreen {
 }
 
 impl Offscreen {
-    pub fn new(gl: &glow::Context) -> Result<Self, String> {
+    pub fn new(gl: &glow::Context, cache: Option<&Path>) -> Result<Self, String> {
         unsafe {
-            let program = program(gl, VERTEX, FRAGMENT)?;
+            let program = program(gl, VERTEX, FRAGMENT, cache)?;
             let find = |name| gl.get_uniform_location(program, name);
             Ok(Self {
                 drawn: find("uDrawn"),

@@ -9,6 +9,7 @@ use crate::tint::Tint;
 use crate::{atlas, ramps};
 use glow::HasContext;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Instant;
 
 /// What pictures may take on the GPU before some are let go.
@@ -114,10 +115,15 @@ pub struct Painter {
 }
 
 impl Painter {
-    /// `is_see_through` leaves what isn't painted clear, for what is beneath.
-    pub fn new(gl: glow::Context, is_see_through: bool) -> Result<Self, String> {
+    /// `is_see_through` leaves what isn't painted clear, for what is beneath. `cache` keeps compiled programs.
+    pub fn new(
+        gl: glow::Context,
+        is_see_through: bool,
+        cache: Option<PathBuf>,
+    ) -> Result<Self, String> {
         unsafe {
-            let programs = Programs::new(&gl)?;
+            let folder = cache.clone();
+            let programs = Programs::new(&gl, cache)?;
             let indices = gl.create_buffer()?;
             let mut arrays = Vec::with_capacity(BUFFERS);
             for _ in 0..BUFFERS {
@@ -140,8 +146,8 @@ impl Painter {
                 ramps,
                 blank,
                 pictures: HashMap::new(),
-                behind: Offscreen::new(&gl)?,
-                cuts: Offscreen::new(&gl)?,
+                behind: Offscreen::new(&gl, folder.as_deref())?,
+                cuts: Offscreen::new(&gl, folder.as_deref())?,
                 recording: None,
                 late: 0.0,
                 frame: Frame::default(),

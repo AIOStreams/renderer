@@ -1,4 +1,5 @@
-use glow::{HasContext, PixelUnpackData};
+use glow::{HasContext, PixelUnpackData, ProgramBinary};
+use std::path::Path;
 
 /// The texture units that the shaders' samplers stay on.
 const UNITS: [(&str, i32); 6] = [
@@ -14,8 +15,12 @@ pub unsafe fn program(
     gl: &glow::Context,
     vertex: &str,
     fragment: &str,
+    cache: Option<&Path>,
 ) -> Result<glow::Program, String> {
     unsafe {
+        if let Some(kept) = cache.and_then(|cache| kept_program(gl, vertex, fragment, cache)) {
+            return Ok(kept);
+        }
         let program = gl.create_program()?;
         for (kind, source) in [
             (glow::VERTEX_SHADER, vertex),
@@ -29,15 +34,66 @@ pub unsafe fn program(
             }
             gl.attach_shader(program, shader);
         }
+        gl.program_binary_retrievable_hint(program, cache.is_some());
         gl.link_program(program);
         if !gl.get_program_link_status(program) {
             return Err(gl.get_program_info_log(program));
         }
+        if let Some(cache) = cache
+            && let Some(binary) = gl.get_program_binary(program)
+        {
+            let mut file = binary.format.to_le_bytes().to_vec();
+            file.extend(binary.buffer);
+            let _ = std::fs::write(cache.join(key(gl, vertex, fragment)), file);
+        }
+        set_units(gl, program);
+        Ok(program)
+    }
+}
+
+pub unsafe fn kept_program(
+    gl: &glow::Context,
+    vertex: &str,
+    fragment: &str,
+    cache: &Path,
+) -> Option<glow::Program> {
+    let file = std::fs::read(cache.join(key(gl, vertex, fragment))).ok()?;
+    let format = u32::from_le_bytes(file.get(..4)?.try_into().ok()?);
+    let binary = ProgramBinary {
+        buffer: file[4..].to_vec(),
+        format,
+    };
+    unsafe {
+        let program = gl.create_program().ok()?;
+        gl.program_binary(program, &binary);
+        if !gl.get_program_link_status(program) {
+            gl.delete_program(program);
+            return None;
+        }
+        set_units(gl, program);
+        Some(program)
+    }
+}
+
+/// FNV-1a, as the standard library's hash may change between releases.
+fn key(gl: &glow::Context, vertex: &str, fragment: &str) -> String {
+    let driver =
+        unsafe { [glow::RENDERER, glow::VERSION].map(|name| gl.get_parameter_string(name)) };
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in [&driver[0], &driver[1], vertex, fragment] {
+        for byte in part.bytes().chain([0]) {
+            hash = (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{hash:016x}")
+}
+
+unsafe fn set_units(gl: &glow::Context, program: glow::Program) {
+    unsafe {
         gl.use_program(Some(program));
         for (name, unit) in UNITS {
             gl.uniform_1_i32(gl.get_uniform_location(program, name).as_ref(), unit);
         }
-        Ok(program)
     }
 }
 

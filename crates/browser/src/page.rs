@@ -135,6 +135,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             setup.screen,
             pictures.clone(),
             setup.is_see_through,
+            setup.cache.join("programs"),
             handle.clone(),
         ),
         recorder: Recorder::default(),

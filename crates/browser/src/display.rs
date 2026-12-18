@@ -5,6 +5,7 @@ use crate::threads::{DISPLAY, set_priority};
 use crate::trace::section;
 use crate::{Handle, Message, Screen, Window};
 use paint::{FrameStats, Painter, Recording};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -48,6 +49,7 @@ impl Display {
         screen: Box<dyn Screen>,
         pictures: Pictures,
         is_see_through: bool,
+        programs: PathBuf,
         page: Handle,
     ) -> Self {
         let (to, from) = channel();
@@ -57,6 +59,7 @@ impl Display {
             painter: None,
             pictures,
             is_see_through,
+            programs,
             is_attached: false,
             is_due: false,
             is_moving: false,
@@ -125,6 +128,7 @@ struct Shown {
     painter: Option<Painter>,
     pictures: Pictures,
     is_see_through: bool,
+    programs: PathBuf,
     is_attached: bool,
     is_due: bool,
     is_moving: bool,
@@ -213,7 +217,12 @@ impl Shown {
         self.pace.refresh = 1000.0 / window.refresh_rate as f64;
         self.screen.attach(window)?;
         if self.painter.is_none() {
-            self.painter = Some(Painter::new(self.screen.gl(), self.is_see_through)?);
+            let programs = Some(self.programs.clone());
+            self.painter = Some(Painter::new(
+                self.screen.gl(),
+                self.is_see_through,
+                programs,
+            )?);
         }
         Ok(())
     }
