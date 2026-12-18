@@ -24,6 +24,11 @@ pub struct Tv {
     wants_keyboard: Arc<AtomicBool>,
 }
 
+/// Ends `Tv::run`, from any thread.
+pub fn quit() {
+    unsafe { sdl::SDL_PushEvent(&mut sdl::Event::new(sdl::QUIT)) };
+}
+
 #[derive(Clone)]
 pub struct Keyboard(Arc<AtomicBool>);
 
