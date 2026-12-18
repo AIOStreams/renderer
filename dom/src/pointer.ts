@@ -1,0 +1,387 @@
+import { document } from './document';
+import { Event, MouseEvent, PointerEvent, Touch, TouchEvent, WheelEvent } from './events';
+import { expose } from './host';
+import { cancelAnimationFrame, clearTimeout, requestAnimationFrame, setTimeout, wake } from './tasks';
+import { nodeOf, numberOf } from './tree';
+import type { Element } from './element';
+
+/** How far a finger moves before it scrolls, in CSS pixels. */
+const SLOP = 8;
+const LONG_PRESS_MS = 500;
+/** What a fling keeps of its speed after each millisecond. */
+const FRICTION = 0.997;
+/** In CSS pixels a millisecond. */
+const SLOWEST_FLING = 0.05;
+const FASTEST_FLING = 8;
+/** How far back the speed of a fling is measured. */
+const FLING_SPAN_MS = 100;
+
+interface Pointer {
+  pointerId: number;
+  kind: string;
+  x: number;
+  y: number;
+  buttons: number;
+  /** The one that changed, as `MouseEvent.button` has it, else -1. */
+  button: number;
+  over: Element | null;
+  pressed: Element | null;
+  captured: Element | null;
+  from: [number, number];
+  last: [number, number];
+  canClick: boolean;
+  canScroll: boolean;
+  /** Whether the press gets mouse events too, which a prevented `pointerdown` takes away from a finger. */
+  hasMouseEvents: boolean;
+  scroller: Element | null;
+  isAcross: boolean;
+  moves: [number, number, number][];
+  longPress: number;
+}
+
+const pointers = new Map<number, Pointer>();
+let fling = 0;
+
+const root = () => document.documentElement as unknown as Element;
+const isTouch = (p: Pointer) => p.kind === 'touch';
+
+function place(x: number, y: number) {
+  const page = root();
+  return { clientX: x, clientY: y, pageX: x + page.scrollLeft, pageY: y + page.scrollTop, screenX: x, screenY: y, view: globalThis, composed: true };
+}
+
+const at = (p: Pointer) => place(p.x, p.y);
+const styleOf = (element: Element, property: string) => host.computedStyle(numberOf(element), property);
+
+const STILL = new Set(['pointerenter', 'pointerleave', 'mouseenter', 'mouseleave']);
+const UNCANCELABLE = new Set([...STILL, 'pointercancel', 'gotpointercapture', 'lostpointercapture']);
+
+function pointerEvent(type: string, p: Pointer, more: object = {}) {
+  return new PointerEvent(type, {
+    ...at(p),
+    pointerId: p.pointerId,
+    pointerType: p.kind,
+    isPrimary: true,
+    pressure: p.buttons ? 0.5 : 0,
+    button: p.button,
+    buttons: p.buttons,
+    bubbles: !STILL.has(type),
+    cancelable: !UNCANCELABLE.has(type),
+    ...more,
+  });
+}
+
+function mouseEvent(type: string, p: Pointer, more: object = {}) {
+  const button = Math.max(0, p.button);
+  return new MouseEvent(type, { ...at(p), button, buttons: p.buttons, detail: 1, bubbles: !STILL.has(type), cancelable: !STILL.has(type), ...more });
+}
+
+function touchEvent(type: string, p: Pointer, cancelable = true) {
+  const own = new Touch({ identifier: p.pointerId, target: p.pressed, ...at(p) });
+  const active = [...pointers.values()].filter((other) => isTouch(other) && other.pressed && other !== p);
+  const touches = active.map((other) => new Touch({ identifier: other.pointerId, target: other.pressed, ...at(other) }));
+  if (type !== 'touchend' && type !== 'touchcancel') touches.push(own);
+  const targetTouches = touches.filter((touch) => touch.target === p.pressed);
+  return new TouchEvent(type, { touches, targetTouches, changedTouches: [own], view: globalThis, bubbles: true, cancelable, composed: true });
+}
+
+function fire(target: Element, event: Event): boolean {
+  event.isTrusted = true;
+  return target.dispatchEvent(event);
+}
+
+function ancestors(element: Element | null): Element[] {
+  const all: Element[] = [];
+  for (let at = element; at; at = at.parentElement) all.push(at);
+  return all;
+}
+
+function shared(a: Element | null, b: Element | null): Element | null {
+  const ofA = new Set(ancestors(a));
+  return ancestors(b).find((at) => ofA.has(at)) ?? null;
+}
+
+function moveOver(p: Pointer, next: Element | null, withMouse: boolean) {
+  const last = p.over;
+  if (last === next) return;
+  p.over = next;
+  const common = shared(last, next);
+  const below = (from: Element | null) => ancestors(from).slice(0, common ? ancestors(from).indexOf(common) : undefined);
+  if (last?.isConnected) {
+    fire(last, pointerEvent('pointerout', p, { relatedTarget: next }));
+    if (withMouse) fire(last, mouseEvent('mouseout', p, { relatedTarget: next }));
+    for (const left of below(last)) {
+      fire(left, pointerEvent('pointerleave', p, { relatedTarget: next }));
+      if (withMouse) fire(left, mouseEvent('mouseleave', p, { relatedTarget: next }));
+    }
+  }
+  if (!next) return;
+  fire(next, pointerEvent('pointerover', p, { relatedTarget: last }));
+  if (withMouse) fire(next, mouseEvent('mouseover', p, { relatedTarget: last }));
+  for (const entered of below(next).reverse()) {
+    fire(entered, pointerEvent('pointerenter', p, { relatedTarget: last }));
+    if (withMouse) fire(entered, mouseEvent('mouseenter', p, { relatedTarget: last }));
+  }
+}
+
+const FOCUSABLE = 'a[href], area[href], button, input, select, textarea, summary, [tabindex], [contenteditable]';
+
+function focusFor(target: Element) {
+  const focusable = target.closest(FOCUSABLE) as (Element & { focus(o?: object): void }) | null;
+  if (focusable) focusable.focus({ preventScroll: true });
+  else (document.activeElement as Element & { blur?(): void }).blur?.();
+}
+
+function click(target: Element, p: Pointer) {
+  if ((target as { disabled?: boolean }).disabled) return;
+  if (fire(target, mouseEvent('click', p, { button: 0, buttons: 0 }))) target.ownerDocument!.activate(target);
+}
+
+function stopFling() {
+  cancelAnimationFrame(fling);
+  fling = 0;
+}
+
+function press(p: Pointer, target: Element) {
+  stopFling();
+  p.pressed = target;
+  p.from = p.last = [p.x, p.y];
+  p.canClick = true;
+  p.canScroll = isTouch(p);
+  p.scroller = null;
+  p.moves = [[host.now(), p.x, p.y]];
+  moveOver(p, target, !isTouch(p));
+  p.hasMouseEvents = fire(target, pointerEvent('pointerdown', p));
+  if (isTouch(p)) {
+    if (!fire(target, touchEvent('touchstart', p))) p.canClick = p.canScroll = false;
+    p.longPress = setTimeout(() => longPress(p), LONG_PRESS_MS);
+  } else if (p.hasMouseEvents && fire(target, mouseEvent('mousedown', p))) {
+    focusFor(target);
+  }
+}
+
+function longPress(p: Pointer) {
+  if (!p.pressed || p.scroller || !p.canClick) return;
+  p.canClick = false;
+  fire(p.pressed, mouseEvent('contextmenu', p, { button: 0 }));
+}
+
+function move(p: Pointer, target: Element) {
+  if (!isTouch(p)) {
+    moveOver(p, target, true);
+    fire(target, pointerEvent('pointermove', p));
+    fire(target, mouseEvent('mousemove', p));
+    return;
+  }
+  const pressed = p.pressed;
+  if (!pressed) return;
+  const now = host.now();
+  p.moves.push([now, p.x, p.y]);
+  while (p.moves.length > 2 && now - p.moves[0][0] > FLING_SPAN_MS) p.moves.shift();
+  if (!p.scroller && Math.hypot(p.x - p.from[0], p.y - p.from[1]) > SLOP) {
+    p.canClick = false;
+    clearTimeout(p.longPress);
+    if (p.canScroll && !p.captured) startScroll(p, pressed);
+  }
+  if (p.scroller) {
+    scrollWith(p);
+    fire(pressed, touchEvent('touchmove', p, false));
+    return;
+  }
+  fire(p.captured ?? pressed, pointerEvent('pointermove', p));
+  if (!fire(pressed, touchEvent('touchmove', p))) p.canScroll = false;
+}
+
+function startScroll(p: Pointer, pressed: Element) {
+  const [dx, dy] = [p.x - p.from[0], p.y - p.from[1]];
+  const isAcross = Math.abs(dx) > Math.abs(dy);
+  const scroller = scrollerOf(pressed, isAcross ? -dx : 0, isAcross ? 0 : -dy);
+  if (!scroller || !canPan(pressed, isAcross)) return;
+  p.scroller = scroller;
+  p.isAcross = isAcross;
+  p.last = [p.x, p.y];
+  host.cancelPointer();
+  fire(pressed, pointerEvent('pointercancel', p));
+  moveOver(p, null, false);
+}
+
+function scrollWith(p: Pointer) {
+  const scroller = p.scroller!;
+  const [x, y] = p.last;
+  if (p.isAcross) scroller.scrollLeft -= p.x - x;
+  else scroller.scrollTop -= p.y - y;
+  p.last = [p.x, p.y];
+}
+
+function scrollerOf(from: Element, dx: number, dy: number): Element | null {
+  for (let at: Element | null = from; at && at !== root() && at.localName !== 'body'; at = at.parentElement) {
+    const [overflow, position, size, view] = dx
+      ? [styleOf(at, 'overflow-x'), at.scrollLeft, at.scrollWidth, at.clientWidth]
+      : [styleOf(at, 'overflow-y'), at.scrollTop, at.scrollHeight, at.clientHeight];
+    const hasRoom = (dx || dy) > 0 ? position < size - view - 1 : position > 0;
+    if (/auto|scroll/.test(overflow) && size > view && hasRoom) return at;
+  }
+  const page = root();
+  const [position, size, view] = dx ? [page.scrollLeft, page.scrollWidth, page.clientWidth] : [page.scrollTop, page.scrollHeight, page.clientHeight];
+  return size > view && ((dx || dy) > 0 ? position < size - view - 1 : position > 0) ? page : null;
+}
+
+function canPan(from: Element, isAcross: boolean): boolean {
+  return ancestors(from).every((at) => {
+    const action = styleOf(at, 'touch-action');
+    if (action === 'none') return false;
+    if (action === 'pan-x') return isAcross;
+    if (action === 'pan-y') return !isAcross;
+    return true;
+  });
+}
+
+function startFling(p: Pointer) {
+  const [first, last] = [p.moves[0], p.moves[p.moves.length - 1]];
+  const time = last[0] - first[0];
+  if (time <= 0) return;
+  const distance = p.isAcross ? last[1] - first[1] : last[2] - first[2];
+  let speed = Math.max(-FASTEST_FLING, Math.min(FASTEST_FLING, -distance / time));
+  if (Math.abs(speed) < SLOWEST_FLING) return;
+  const scroller = p.scroller!;
+  const isAcross = p.isAcross;
+  let then = host.now();
+  const step = (now: number) => {
+    const elapsed = Math.max(0, now - then);
+    then = now;
+    const before = isAcross ? scroller.scrollLeft : scroller.scrollTop;
+    if (isAcross) scroller.scrollLeft = before + speed * elapsed;
+    else scroller.scrollTop = before + speed * elapsed;
+    speed *= Math.pow(FRICTION, elapsed);
+    const after = isAcross ? scroller.scrollLeft : scroller.scrollTop;
+    fling = Math.abs(speed) > SLOWEST_FLING && after !== before ? requestAnimationFrame(step) : 0;
+  };
+  fling = requestAnimationFrame(step);
+}
+
+function lift(p: Pointer, target: Element) {
+  clearTimeout(p.longPress);
+  const pressed = p.pressed;
+  p.pressed = null;
+  if (isTouch(p)) {
+    pointers.delete(p.pointerId);
+    if (!pressed) return;
+    if (p.scroller) {
+      startFling(p);
+      fire(pressed, touchEvent('touchend', p, false));
+      return;
+    }
+    fire(p.captured ?? pressed, pointerEvent('pointerup', p));
+    const isTap = fire(pressed, touchEvent('touchend', p)) && p.canClick;
+    moveOver(p, null, false);
+    endCapture(p);
+    if (!isTap) return;
+    if (p.hasMouseEvents) {
+      const pressing = { button: 0, buttons: 1 };
+      if (fire(pressed, mouseEvent('mousedown', p, pressing))) focusFor(pressed);
+      fire(pressed, mouseEvent('mouseup', p, { button: 0, buttons: 0 }));
+    }
+    click(pressed, p);
+    return;
+  }
+  fire(target, pointerEvent('pointerup', p));
+  fire(target, mouseEvent('mouseup', p));
+  endCapture(p);
+  if (!pressed) return;
+  if (p.button === 2) fire(target, mouseEvent('contextmenu', p));
+  else if (p.button === 0 && p.canClick) {
+    const clicked = shared(pressed, target);
+    if (clicked) click(clicked, p);
+  }
+}
+
+function end(p: Pointer, isCancelled: boolean) {
+  clearTimeout(p.longPress);
+  if (isCancelled && p.pressed) {
+    fire(p.captured ?? p.pressed, pointerEvent('pointercancel', p));
+    if (isTouch(p)) fire(p.pressed, touchEvent('touchcancel', p, false));
+  }
+  p.pressed = null;
+  moveOver(p, null, !isTouch(p));
+  endCapture(p);
+  pointers.delete(p.pointerId);
+}
+
+function endCapture(p: Pointer) {
+  const captured = p.captured;
+  if (!captured) return;
+  p.captured = null;
+  if (captured.isConnected) fire(captured, pointerEvent('lostpointercapture', p));
+}
+
+function pointerOf(pointerId: number, kind: string): Pointer {
+  const known = pointers.get(pointerId);
+  if (known) return known;
+  const p: Pointer = {
+    pointerId,
+    kind,
+    x: 0,
+    y: 0,
+    buttons: 0,
+    button: -1,
+    over: null,
+    pressed: null,
+    captured: null,
+    from: [0, 0],
+    last: [0, 0],
+    canClick: false,
+    canScroll: false,
+    hasMouseEvents: true,
+    scroller: null,
+    isAcross: false,
+    moves: [],
+    longPress: 0,
+  };
+  pointers.set(pointerId, p);
+  return p;
+}
+
+/** By `PointerEvent.buttons`, what `MouseEvent.button` calls each. */
+const BUTTONS: Record<number, number> = { 1: 0, 2: 2, 4: 1 };
+
+export function capture(element: Element, pointerId: number) {
+  const p = pointers.get(pointerId);
+  if (!p?.pressed || p.captured === element) return;
+  endCapture(p);
+  p.captured = element;
+  fire(element, pointerEvent('gotpointercapture', p));
+}
+
+export function release(element: Element, pointerId: number) {
+  const p = pointers.get(pointerId);
+  if (p?.captured === element) endCapture(p);
+}
+
+export const hasCapture = (element: Element, pointerId: number) => pointers.get(pointerId)?.captured === element;
+
+expose({
+  hostPointer(id: number, kind: string, phase: string, x: number, y: number, buttons: number, node: number) {
+    const p = pointerOf(kind === 'mouse' ? 1 : id + 2, kind);
+    const changed = p.buttons ^ buttons;
+    p.button = phase === 'down' || phase === 'up' ? (BUTTONS[changed] ?? 0) : -1;
+    [p.x, p.y, p.buttons] = [x, y, buttons];
+    const hit = (nodeOf(node) as Element | null) ?? root();
+    const target = p.captured?.isConnected ? p.captured : hit;
+    if (phase === 'down') press(p, target);
+    else if (phase === 'move') move(p, target);
+    else if (phase === 'up') lift(p, target);
+    else end(p, phase === 'cancel');
+    wake();
+  },
+
+  hostWheel(x: number, y: number, dx: number, dy: number, node: number) {
+    const target = (nodeOf(node) as Element | null) ?? root();
+    const event = new WheelEvent('wheel', { ...place(x, y), deltaX: dx, deltaY: dy, bubbles: true, cancelable: true });
+    if (fire(target, event)) {
+      stopFling();
+      const scroller = scrollerOf(target, dx, dy);
+      if (scroller) scroller.scrollBy(dx, dy);
+    }
+    wake();
+  },
+});

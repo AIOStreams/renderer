@@ -11,7 +11,7 @@ import * as events from './events';
 import { DOMException } from './exceptions';
 import * as fetching from './fetch';
 import { DOMRect, DOMRectReadOnly, Metric, metricOf, type ScrollOptions } from './geometry';
-import { HEIGHT, RATIO, WIDTH, define } from './host';
+import { HEIGHT, POINTER, RATIO, WIDTH, define } from './host';
 import { history, location, resolveUrl } from './location';
 import { MediaQueryList } from './media';
 import { MutationObserver } from './mutations';
@@ -176,7 +176,7 @@ export function setUpWindow(userAgent: string, language: string): void {
       vendor: '',
       onLine: true,
       hardwareConcurrency: 4,
-      maxTouchPoints: 0,
+      maxTouchPoints: POINTER === 1 ? 5 : 0,
       cookieEnabled: false,
       userActivation: { isActive: true, hasBeenActive: true },
       getGamepads: () => [],

@@ -6,7 +6,9 @@ mod jni;
 mod logcat;
 
 use assets::Assets;
-use browser::{App, Field, Handle, Hole, Key, Setup, Window};
+use browser::{
+    App, Field, Handle, Hole, Key, Phase, Pointer, PointerInput, PointerKind, Setup, Wheel, Window,
+};
 use egl::Egl;
 use jni::{Listener, text};
 use jni_sys::{JNIEnv, jboolean, jfloat, jint, jlong, jobject, jstring};
@@ -56,6 +58,7 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
     cache: jstring,
     data: jstring,
     is_see_through: jboolean,
+    pointer: jint,
 ) -> jlong {
     logcat::start();
     let handle = unsafe {
@@ -70,6 +73,11 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
             screen: Box::new(Egl::default()),
             size: (width as u32, height as u32),
             scale,
+            pointer: match pointer {
+                1 => Pointer::Coarse,
+                2 => Pointer::Fine,
+                _ => Pointer::None,
+            },
             address: text(env, address),
             start_script: text(env, start_script),
             port: text(env, port),
@@ -137,6 +145,56 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_key(
         repeats: repeats as u32,
     };
     unsafe { page(handle).key(key) };
+}
+
+/// `kind` and `phase` count from 0 in the order of [`PointerKind`] and [`Phase`].
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_pointer(
+    _: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    id: jint,
+    kind: jint,
+    phase: jint,
+    x: jfloat,
+    y: jfloat,
+    buttons: jint,
+) {
+    let kind = match kind {
+        1 => PointerKind::Touch,
+        2 => PointerKind::Pen,
+        _ => PointerKind::Mouse,
+    };
+    let phase = match phase {
+        0 => Phase::Down,
+        1 => Phase::Move,
+        2 => Phase::Up,
+        3 => Phase::Cancel,
+        _ => Phase::Leave,
+    };
+    let input = PointerInput {
+        id: id as u32,
+        kind,
+        phase,
+        x,
+        y,
+        buttons: buttons as u32,
+    };
+    unsafe { page(handle).pointer(input) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_wheel(
+    _: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    x: jfloat,
+    y: jfloat,
+    dx: jfloat,
+    dy: jfloat,
+) {
+    unsafe { page(handle).wheel(Wheel { x, y, dx, dy }) };
 }
 
 #[unsafe(no_mangle)]

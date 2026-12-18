@@ -2397,6 +2397,38 @@ index 9b6e75f..74a9918 100644
              pseudo_element,
              timestamp,
              events,
+diff --git a/packages/blitz-dom/src/stylo/device.rs b/packages/blitz-dom/src/stylo/device.rs
+index 23a4b86..f8f108d 100644
+--- a/packages/blitz-dom/src/stylo/device.rs
++++ b/packages/blitz-dom/src/stylo/device.rs
+@@ -8,7 +8,7 @@ use std::hash::BuildHasher;
+ use std::sync::{Arc, Mutex};
+ 
+ use bitflags::bitflags;
+-use blitz_traits::shell::{ColorScheme, Viewport};
++use blitz_traits::shell::{ColorScheme, Pointer, Viewport};
+ use parley::FontContext;
+ use selectors::matching::QuirksMode;
+ use style::device::Device;
+@@ -104,7 +104,16 @@ pub(crate) fn make_media_data(viewport: &Viewport, media_type: MediaType) -> Med
+         prefers_contrast: PrefersContrast::NoPreference,
+         prefers_reduced_motion: PrefersReducedMotion::NoPreference,
+         prefers_reduced_transparency: PrefersReducedTransparency::NoPreference,
+-        primary_pointer_capabilities: PointerCapabilities::default(),
+-        all_pointer_capabilities: PointerCapabilities::default(),
++        primary_pointer_capabilities: pointer_capabilities(viewport.pointer),
++        all_pointer_capabilities: pointer_capabilities(viewport.pointer),
++    }
++}
++
++fn pointer_capabilities(pointer: Option<Pointer>) -> PointerCapabilities {
++    match pointer {
++        None => PointerCapabilities::default(),
++        Some(Pointer::None) => PointerCapabilities::empty(),
++        Some(Pointer::Coarse) => PointerCapabilities::COARSE,
++        Some(Pointer::Fine) => PointerCapabilities::FINE | PointerCapabilities::HOVER,
+     }
+ }
 diff --git a/packages/blitz-dom/src/stylo/dom.rs b/packages/blitz-dom/src/stylo/dom.rs
 index 80bc140..8d907c3 100644
 --- a/packages/blitz-dom/src/stylo/dom.rs
@@ -4317,7 +4349,7 @@ index 7a65dd0..fb0873e 100644
              self.transform,
              box_shape,
 diff --git a/packages/blitz-paint/src/render/clip_path.rs b/packages/blitz-paint/src/render/clip_path.rs
-index 75581aa..4ccb3c0 100644
+index 75581aa..d80cf47 100644
 --- a/packages/blitz-paint/src/render/clip_path.rs
 +++ b/packages/blitz-paint/src/render/clip_path.rs
 @@ -1,7 +1,9 @@
@@ -4332,7 +4364,15 @@ index 75581aa..4ccb3c0 100644
  use style::values::generics::basic_shape::{
      ArcSize, ArcSweep, AxisEndPoint, CommandEndPoint, ControlPoint, ControlReference,
      GenericBasicShape, GenericPathOrShapeFunction, GenericShapeCommand, GenericShapeRadius,
-@@ -165,8 +167,20 @@ impl ElementCx<'_, '_> {
+@@ -121,6 +123,7 @@ impl ElementCx<'_, '_> {
+             GenericBasicShape::Circle(circle) => {
+                 let (cx, cy) = resolve_position(&circle.position, w, h, ox, oy);
+                 let r = resolve_shape_radius(&circle.radius, w, h, cx - ox, cy - oy);
++
+                 Some(Circle::new(Point::new(cx, cy), r).into_path(0.1))
+             }
+             GenericBasicShape::Ellipse(ellipse) => {
+@@ -165,8 +168,20 @@ impl ElementCx<'_, '_> {
                  let x1 = (ox + w - right).max(x0);
                  let y1 = (oy + h - bottom).max(y0);
  
@@ -4586,6 +4626,44 @@ index cee691e..7d1f73e 100644
              id: glyph.id as _,
              x: glyph.x,
              y: glyph.y,
+diff --git a/packages/blitz-traits/src/shell.rs b/packages/blitz-traits/src/shell.rs
+index f92d732..069dcce 100644
+--- a/packages/blitz-traits/src/shell.rs
++++ b/packages/blitz-traits/src/shell.rs
+@@ -86,6 +86,17 @@ pub struct Viewport {
+     pub window_size: (u32, u32),
+     pub hidpi_scale: f32,
+     pub zoom: f32,
++    /// For the `pointer` and `hover` media features, the platform's usual one without it.
++    pub pointer: Option<Pointer>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Pointer {
++    None,
++    /// A finger.
++    Coarse,
++    /// A mouse, which hovers too.
++    Fine,
+ }
+ 
+ impl Default for Viewport {
+@@ -95,6 +106,7 @@ impl Default for Viewport {
+             hidpi_scale: 1.0,
+             zoom: 1.0,
+             color_scheme: ColorScheme::Light,
++            pointer: None,
+         }
+     }
+ }
+@@ -111,6 +123,7 @@ impl Viewport {
+             hidpi_scale: scale_factor,
+             zoom: 1.0,
+             color_scheme,
++            pointer: None,
+         }
+     }
+ 
 diff --git a/packages/parley_web/src/builder.rs b/packages/parley_web/src/builder.rs
 index 52081ce..05f8977 100644
 --- a/packages/parley_web/src/builder.rs

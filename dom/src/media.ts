@@ -1,5 +1,5 @@
 import { EventTarget } from './events';
-import { HEIGHT, RATIO, WIDTH } from './host';
+import { HEIGHT, POINTER, RATIO, WIDTH } from './host';
 
 const NUMBERS: Record<string, number> = {
   width: WIDTH,
@@ -9,12 +9,13 @@ const NUMBERS: Record<string, number> = {
   resolution: RATIO,
   'aspect-ratio': WIDTH / HEIGHT,
 };
-/** A TV with a remote. */
+const POINTERS = ['none', 'coarse', 'fine'];
+const HOVER = POINTER === 2 ? 'hover' : 'none';
 const FEATURES: Record<string, string> = {
-  hover: 'none',
-  'any-hover': 'none',
-  pointer: 'none',
-  'any-pointer': 'none',
+  hover: HOVER,
+  'any-hover': HOVER,
+  pointer: POINTERS[POINTER] ?? 'none',
+  'any-pointer': POINTERS[POINTER] ?? 'none',
   'prefers-color-scheme': 'dark',
   'prefers-reduced-motion': 'no-preference',
   'prefers-contrast': 'no-preference',

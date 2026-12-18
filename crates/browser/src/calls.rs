@@ -4,7 +4,7 @@ use crate::net::Request;
 use crate::page::{Page, with};
 use crate::pictures::Loaded;
 use crate::saved::Job;
-use document::Span;
+use document::{Phase, Span};
 use script::{Arg, Call, RawCall};
 use std::ffi::c_int;
 use std::io::Read;
@@ -38,6 +38,9 @@ pub const ALL: &[(&str, Handler)] = &[
     ("remove", |p, c| p.document.remove(c.node(0))),
     ("forget", |p, c| p.document.forget(c.node(0))),
     ("setFocus", |p, c| p.document.set_focus(some(c.node(0)))),
+    ("cancelPointer", |p, _| {
+        p.document.point(Phase::Cancel, 0.0, 0.0);
+    }),
     // What it looks like
     ("rect", rect),
     ("isDisplayed", |p, c| {

@@ -32,11 +32,20 @@ internal abstract class Renderer {
         cache: String,
         data: String,
         isSeeThrough: Boolean,
+        /** 0 for none, 1 for a finger, 2 for a mouse. */
+        pointer: Int,
     ): Long
 
     external fun attach(handle: Long, surface: Surface, refreshRate: Float)
     external fun detach(handle: Long)
     external fun key(handle: Long, name: String, code: Int, isDown: Boolean, repeats: Int)
+
+    /** In the pixels the page is drawn in. `kind` 0 to 2 for a mouse, a finger and a pen, `phase` 0 to 4 for down, move,
+     * up, cancel and leave. */
+    external fun pointer(handle: Long, id: Int, kind: Int, phase: Int, x: Float, y: Float, buttons: Int)
+
+    /** In the pixels the page is drawn in. */
+    external fun wheel(handle: Long, x: Float, y: Float, dx: Float, dy: Float)
     external fun post(handle: Long, message: String)
     external fun type(handle: Long, value: String)
 

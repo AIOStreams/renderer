@@ -4,8 +4,10 @@ use crate::pictures::Pictures;
 use crate::saved::{self, Job};
 use crate::sockets::{News, Sockets};
 use crate::trace::section;
-use crate::{App, Files, Handle, Key, Message, Setup, Window, calls};
-use document::{Document, Next, Picture, Resources};
+use crate::{
+    App, Files, Handle, Key, Message, PointerInput, PointerKind, Setup, Wheel, Window, calls,
+};
+use document::{Document, Next, Phase, Picture, Pointer, Resources};
 use image::RgbaImage;
 use paint::{FrameStats, Hole, Recorder};
 use script::{Arg, Script};
@@ -154,7 +156,13 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         let began = Instant::now();
         PAGE.set(Some(Page {
             script,
-            document: Document::new(setup.size, setup.scale, resources.clone(), began),
+            document: Document::new(
+                setup.size,
+                setup.scale,
+                setup.pointer,
+                resources.clone(),
+                began,
+            ),
             files: setup.files.clone(),
             app: app.clone(),
             client: client.clone(),
@@ -180,9 +188,15 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             script,
             began,
             cache: setup.cache.clone(),
+            scale: setup.scale,
         };
         let size = [setup.size.0, setup.size.1].map(|v| (v as f32 / setup.scale) as f64);
-        script.set_numbers(&[size[0], size[1], setup.scale as f64]);
+        let pointer = match setup.pointer {
+            Pointer::None => 0.0,
+            Pointer::Coarse => 1.0,
+            Pointer::Fine => 2.0,
+        };
+        script.set_numbers(&[size[0], size[1], setup.scale as f64, pointer]);
         page.run_script("host.js", HOST);
         page.script.call(
             c"hostStart",
@@ -216,6 +230,7 @@ struct Running {
     script: Script,
     began: Instant,
     cache: PathBuf,
+    scale: f32,
 }
 
 impl Running {
@@ -290,6 +305,8 @@ impl Running {
                 }
             }
             Message::Key(key) => section(c"key", || self.key(key)),
+            Message::Pointer(input) => section(c"pointer", || self.pointer(input)),
+            Message::Wheel(wheel) => section(c"pointer", || self.wheel(wheel)),
             Message::Post(text) => drop(self.script.call(c"hostMessage", &[Arg::Text(&text)])),
             Message::Cut(hole) => {
                 view.hole = hole;
@@ -316,6 +333,40 @@ impl Running {
         if self.script.call(c"hostKey", &args) == Some(1.0) {
             self.script.call(c"hostKeyDefault", &args);
         }
+    }
+
+    fn pointer(&self, input: PointerInput) {
+        let (x, y) = (input.x / self.scale, input.y / self.scale);
+        let target = with(|page| page.document.point(input.phase, x, y));
+        let kind = match input.kind {
+            PointerKind::Mouse => "mouse",
+            PointerKind::Touch => "touch",
+            PointerKind::Pen => "pen",
+        };
+        let phase = match input.phase {
+            Phase::Down => "down",
+            Phase::Move => "move",
+            Phase::Up => "up",
+            Phase::Cancel => "cancel",
+            Phase::Leave => "leave",
+        };
+        let args = [
+            Arg::Number(input.id as f64),
+            Arg::Text(kind),
+            Arg::Text(phase),
+            Arg::Number(x as f64),
+            Arg::Number(y as f64),
+            Arg::Number(input.buttons as f64),
+            Arg::Number(target.unwrap_or(0) as f64),
+        ];
+        self.script.call(c"hostPointer", &args);
+    }
+
+    fn wheel(&self, wheel: Wheel) {
+        let [x, y, dx, dy] = [wheel.x, wheel.y, wheel.dx, wheel.dy].map(|v| v / self.scale);
+        let target = with(|page| page.document.at_point(x, y));
+        let args = [x, y, dx, dy, target.unwrap_or(0) as f32].map(|v| Arg::Number(v as f64));
+        self.script.call(c"hostWheel", &args);
     }
 
     fn run_waiting_scripts(&self) {

@@ -7,6 +7,7 @@ import { noteScrolled, takeScrolled } from './geometry';
 import { define, expose } from './host';
 import { parseHtml } from './html';
 import { checkField } from './keyboard';
+import './pointer';
 import { setAddress } from './location';
 import { tellObservers } from './observers';
 import { afterScripts, runScript } from './scripts';

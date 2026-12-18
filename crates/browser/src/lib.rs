@@ -12,6 +12,7 @@ mod sockets;
 mod threads;
 mod trace;
 
+pub use document::{Phase, Pointer};
 pub use paint::Hole;
 use script::Script;
 use std::ffi::c_void;
@@ -66,6 +67,7 @@ pub struct Setup {
     /// What the drawing takes of a window, in device pixels, and how many of those a CSS pixel is.
     pub size: (u32, u32),
     pub scale: f32,
+    pub pointer: Pointer,
     /// The address the page believes it was loaded from.
     pub address: String,
     /// Runs before any script of the page's own.
@@ -90,6 +92,33 @@ pub struct Key {
     pub repeats: u32,
 }
 
+/// In device pixels.
+pub struct PointerInput {
+    /// Stays the same from its press to its release.
+    pub id: u32,
+    pub kind: PointerKind,
+    pub phase: Phase,
+    pub x: f32,
+    pub y: f32,
+    /// As `PointerEvent.buttons` has them.
+    pub buttons: u32,
+}
+
+#[derive(Clone, Copy)]
+pub enum PointerKind {
+    Mouse,
+    Touch,
+    Pen,
+}
+
+/// In device pixels.
+pub struct Wheel {
+    pub x: f32,
+    pub y: f32,
+    pub dx: f32,
+    pub dy: f32,
+}
+
 type Answer = Box<dyn FnOnce(Script) + Send>;
 
 enum Message {
@@ -99,6 +128,8 @@ enum Message {
     /// The display is ready for another recording, and first showed the last at this time of its clock.
     Shown(f64),
     Key(Key),
+    Pointer(PointerInput),
+    Wheel(Wheel),
     Post(String),
     Cut(Option<Hole>),
     Type(String),
@@ -137,6 +168,14 @@ impl Handle {
 
     pub fn key(&self, key: Key) {
         self.tell(Message::Key(key));
+    }
+
+    pub fn pointer(&self, input: PointerInput) {
+        self.tell(Message::Pointer(input));
+    }
+
+    pub fn wheel(&self, wheel: Wheel) {
+        self.tell(Message::Wheel(wheel));
     }
 
     /// Posts a message to the page's port.

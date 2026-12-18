@@ -1,5 +1,6 @@
 import { MouseEvent } from './events';
 import { blur, canFocus, focus, isFocusable } from './focus';
+import { capture, hasCapture, release } from './pointer';
 import { Metric, metricOf, rectOf, scrollArgs, scrollIntoView, scrollTo, type DOMRect, type IntoViewOptions, type ScrollOptions } from './geometry';
 import { parseHtml, toHtml } from './html';
 import { changed, isWatched } from './mutations';
@@ -213,10 +214,14 @@ export class Element extends ParentNode {
   scrollIntoView(options?: boolean | IntoViewOptions) {
     scrollIntoView(this, options);
   }
-  setPointerCapture() {}
-  releasePointerCapture() {}
-  hasPointerCapture() {
-    return false;
+  setPointerCapture(id: number) {
+    capture(this, id);
+  }
+  releasePointerCapture(id: number) {
+    release(this, id);
+  }
+  hasPointerCapture(id: number) {
+    return hasCapture(this, id);
   }
   requestFullscreen() {
     return Promise.reject(new TypeError('there is no fullscreen'));

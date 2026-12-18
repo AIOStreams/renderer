@@ -4,12 +4,15 @@ mod anchor;
 mod fonts;
 mod measure;
 mod motion;
+mod pointer;
 mod resources;
 mod select;
 mod sheet;
 
+pub use blitz_traits::shell::Pointer;
 pub use measure::{Metrics, Resized};
 pub use motion::Span;
+pub use pointer::Phase;
 pub use resources::{Picture, Resources};
 
 use blitz_dom::{DocumentConfig, LocalName, QualName, local_name, ns};
@@ -83,13 +86,18 @@ impl Document {
     pub fn new(
         size: (u32, u32),
         scale: f32,
+        pointer: Pointer,
         resources: Arc<dyn Resources>,
         began: Instant,
     ) -> Self {
+        let viewport = Viewport {
+            pointer: Some(pointer),
+            ..Viewport::new(size.0, size.1, scale, ColorScheme::Dark)
+        };
         let config = DocumentConfig {
             base_url: Some("file:///".into()),
             net_provider: Some(Arc::new(Provider(resources))),
-            viewport: Some(Viewport::new(size.0, size.1, scale, ColorScheme::Dark)),
+            viewport: Some(viewport),
             #[cfg(feature = "system-fonts")]
             font_ctx: Some(fonts::system()),
             ..Default::default()

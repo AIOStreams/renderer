@@ -98,6 +98,25 @@ export const KeyboardEvent = kind(UIEvent, { ...MODIFIERS, key: '', code: '', lo
 export const MouseEvent = kind(UIEvent, { ...MODIFIERS, button: 0, buttons: 0, clientX: 0, clientY: 0, pageX: 0, pageY: 0, screenX: 0, screenY: 0, offsetX: 0, offsetY: 0, movementX: 0, movementY: 0, relatedTarget: null });
 export const PointerEvent = kind(MouseEvent, { pointerId: 0, pointerType: '', isPrimary: false, pressure: 0, width: 1, height: 1 });
 export const WheelEvent = kind(MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
+export const TouchEvent = kind(UIEvent, { ...MODIFIERS, touches: [], targetTouches: [], changedTouches: [] });
+
+export class Touch {
+  readonly identifier: number = 0;
+  readonly target: EventTarget | null = null;
+  readonly clientX: number = 0;
+  readonly clientY: number = 0;
+  readonly pageX: number = 0;
+  readonly pageY: number = 0;
+  readonly screenX: number = 0;
+  readonly screenY: number = 0;
+  readonly radiusX = 1;
+  readonly radiusY = 1;
+  readonly rotationAngle = 0;
+  readonly force = 0.5;
+  constructor(init: Partial<Touch>) {
+    Object.assign(this, init);
+  }
+}
 export const DragEvent = kind(MouseEvent, { dataTransfer: null });
 export const FocusEvent = kind(UIEvent, { relatedTarget: null });
 export const InputEvent = kind(UIEvent, { data: null, inputType: '', isComposing: false });

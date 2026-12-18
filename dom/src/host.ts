@@ -13,6 +13,8 @@ interface Host {
   remove(node: number): void;
   forget(node: number): void;
   setFocus(node: number): void;
+  /** Ends a press's `:active` and `:hover`. */
+  cancelPointer(): void;
 
   /** Left, top, width and height. */
   rect(node: number): void;
@@ -95,3 +97,5 @@ export function define(name: string, value: unknown): void {
 export const WIDTH = host.numbers[0];
 export const HEIGHT = host.numbers[1];
 export const RATIO = host.numbers[2];
+/** 0 for no pointer, 1 for a finger, 2 for a mouse. */
+export const POINTER = host.numbers[3];

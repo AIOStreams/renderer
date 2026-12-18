@@ -4,7 +4,9 @@ import android.app.ActivityManager
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.inputmethod.CompletionInfo
@@ -92,6 +94,7 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             cache = File(context.cacheDir, "renderer").path,
             data = dataFolder(context).path,
             isSeeThrough = true,
+            pointer = pointerKind(),
         )
         if (holder.surface.isValid) attach()
         requestFocus()
@@ -161,6 +164,63 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         return true
     }
 
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val phase = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> DOWN
+            MotionEvent.ACTION_MOVE -> MOVE
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> UP
+            MotionEvent.ACTION_CANCEL -> CANCEL
+            else -> return false
+        }
+        val only = if (phase == DOWN || phase == UP) event.actionIndex else -1
+        for (i in 0 until event.pointerCount) if (only < 0 || i == only) sendPointer(event, i, phase)
+        return true
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!event.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> sendPointer(event, 0, MOVE)
+            MotionEvent.ACTION_HOVER_EXIT -> sendPointer(event, 0, LEAVE)
+            MotionEvent.ACTION_SCROLL -> ifOpen {
+                val across = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_STEP
+                val down = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_STEP
+                renderer.wheel(it, pageX(event.x), pageY(event.y), across, down)
+            }
+            else -> return super.onGenericMotionEvent(event)
+        }
+        return true
+    }
+
+    private fun sendPointer(event: MotionEvent, index: Int, phase: Int) = ifOpen {
+        val kind = when (event.getToolType(index)) {
+            MotionEvent.TOOL_TYPE_MOUSE -> MOUSE
+            MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> PEN
+            else -> FINGER
+        }
+        // A page sees a finger that is down as its first button, which Android doesn't count.
+        val buttons = when {
+            kind == MOUSE -> event.buttonState
+            phase == UP || phase == CANCEL -> 0
+            else -> 1
+        }
+        val (x, y) = pageX(event.getX(index)) to pageY(event.getY(index))
+        renderer.pointer(it, event.getPointerId(index), kind, phase, x, y, buttons)
+    }
+
+    private fun pointerKind(): Int {
+        val sources = InputDevice.getDeviceIds().fold(0) { all, id -> all or (InputDevice.getDevice(id)?.sources ?: 0) }
+        val has = { source: Int -> (sources and source) == source }
+        return when {
+            has(InputDevice.SOURCE_TOUCHSCREEN) -> 1
+            has(InputDevice.SOURCE_MOUSE) || has(InputDevice.SOURCE_STYLUS) -> 2
+            else -> 0
+        }
+    }
+
+    private fun pageX(x: Float) = x * WIDTH / width
+    private fun pageY(y: Float) = y * HEIGHT / height
+
     override fun onCheckIsTextEditor() = field != null
 
     override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
@@ -181,6 +241,17 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         private const val SCALE = 1.5f
         private const val OPENGL_ES_3 = 0x30000
         private const val DEFAULT_REFRESH_RATE = 60f
+
+        private const val MOUSE = 0
+        private const val FINGER = 1
+        private const val PEN = 2
+        private const val DOWN = 0
+        private const val MOVE = 1
+        private const val UP = 2
+        private const val CANCEL = 3
+        private const val LEAVE = 4
+
+        private const val WHEEL_STEP = 100 * SCALE
 
         private fun dataFolder(context: Context) = File(context.filesDir, "renderer")
 

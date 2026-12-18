@@ -110,9 +110,13 @@ define('clearInterval', clearTimeout);
 define('requestIdleCallback', (callback: Callback) => setTimer(() => callback({ didTimeout: false, timeRemaining: () => 8 }), IDLE_MS, [], null));
 define('cancelIdleCallback', clearTimeout);
 define('queueMicrotask', (callback: Callback) => void Promise.resolve().then(() => run(callback, [], 'in a microtask')));
-define('requestAnimationFrame', (callback: Callback) => {
-  frames.set(++lastId, callback);
+export function requestAnimationFrame(callback: (time: number) => unknown): number {
+  frames.set(++lastId, callback as Callback);
   wake();
   return lastId;
-});
-define('cancelAnimationFrame', (id: number) => void (frames.delete(id) || due.delete(id)));
+}
+
+export const cancelAnimationFrame = (id: number) => void (frames.delete(id) || due.delete(id));
+
+define('requestAnimationFrame', requestAnimationFrame);
+define('cancelAnimationFrame', cancelAnimationFrame);
