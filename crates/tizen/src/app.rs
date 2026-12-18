@@ -114,6 +114,11 @@ pub unsafe extern "C" fn renderer_type(running: &Running, value: *const c_char) 
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_focus(running: &mut Running) {
+    running.tv.focus();
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_stop(running: *mut Running) {
     let Running { tv, page } = *unsafe { Box::from_raw(running) };
     drop(tv);

@@ -60,6 +60,11 @@ unsafe extern "C" {
     pub fn ecore_event_handler_del(handler: Ptr) -> Ptr;
 }
 
+#[link(name = "dl")]
+unsafe extern "C" {
+    pub fn dlsym(handle: Ptr, name: *const c_char) -> Ptr;
+}
+
 // Ecore's own EGL windows came with Tizen 6.0.
 #[link(name = "wayland-egl")]
 unsafe extern "C" {

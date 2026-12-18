@@ -102,6 +102,21 @@ impl Tv {
         }
         self.keys = Some(keys);
     }
+
+    /// The TV doesn't give the keys back when another window of the app closes, and that window took their releases.
+    pub fn focus(&mut self) {
+        if let Some(keys) = &mut self.keys {
+            keys.held.clear();
+        }
+        // Not in every TV's Ecore.
+        let activate = unsafe { ecore::dlsym(null_mut(), c"ecore_wl2_window_activate".as_ptr()) };
+        if activate.is_null() {
+            log::warn!("no ecore_wl2_window_activate");
+            return;
+        }
+        let activate: unsafe extern "C" fn(Ptr) = unsafe { std::mem::transmute(activate) };
+        unsafe { activate(self.window) };
+    }
 }
 
 impl Drop for Tv {

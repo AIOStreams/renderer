@@ -60,7 +60,7 @@ namespace Renderer.Tizen
 
         readonly Tell tell;
         readonly Send post, type;
-        readonly Stop stop;
+        readonly Stop stop, focus;
         IntPtr running;
 
         Renderer(string libraries, Page page, Action<string> doing)
@@ -83,6 +83,7 @@ namespace Renderer.Tizen
             post = Function<Send>("renderer_post");
             type = Function<Send>("renderer_type");
             stop = Function<Stop>("renderer_stop");
+            focus = Function<Stop>("renderer_focus");
 
             tell = OnTell;
             var texts = new List<IntPtr>();
@@ -174,6 +175,9 @@ namespace Renderer.Tizen
 
         /// <summary>Replaces the focused field's text, as typing would.</summary>
         public void Type(string text) => type(running, Bytes(text));
+
+        /// <summary>Gives the keys back to the page after a window of ours had them.</summary>
+        public void Focus() => focus(running);
 
         public void Dispose()
         {
