@@ -4349,7 +4349,7 @@ index 7a65dd0..fb0873e 100644
              self.transform,
              box_shape,
 diff --git a/packages/blitz-paint/src/render/clip_path.rs b/packages/blitz-paint/src/render/clip_path.rs
-index 75581aa..d80cf47 100644
+index 75581aa..db148de 100644
 --- a/packages/blitz-paint/src/render/clip_path.rs
 +++ b/packages/blitz-paint/src/render/clip_path.rs
 @@ -1,7 +1,9 @@
@@ -4364,15 +4364,21 @@ index 75581aa..d80cf47 100644
  use style::values::generics::basic_shape::{
      ArcSize, ArcSweep, AxisEndPoint, CommandEndPoint, ControlPoint, ControlReference,
      GenericBasicShape, GenericPathOrShapeFunction, GenericShapeCommand, GenericShapeRadius,
-@@ -121,6 +123,7 @@ impl ElementCx<'_, '_> {
+@@ -120,7 +122,12 @@ impl ElementCx<'_, '_> {
+         match shape {
              GenericBasicShape::Circle(circle) => {
                  let (cx, cy) = resolve_position(&circle.position, w, h, ox, oy);
-                 let r = resolve_shape_radius(&circle.radius, w, h, cx - ox, cy - oy);
-+
+-                let r = resolve_shape_radius(&circle.radius, w, h, cx - ox, cy - oy);
++                let r = match &circle.radius {
++                    GenericShapeRadius::Length(lp) => {
++                        resolve_lp(&lp.0, w.hypot(h) / std::f64::consts::SQRT_2)
++                    }
++                    radius => resolve_shape_radius(radius, w, h, cx - ox, cy - oy),
++                };
                  Some(Circle::new(Point::new(cx, cy), r).into_path(0.1))
              }
              GenericBasicShape::Ellipse(ellipse) => {
-@@ -165,8 +168,20 @@ impl ElementCx<'_, '_> {
+@@ -165,8 +172,20 @@ impl ElementCx<'_, '_> {
                  let x1 = (ox + w - right).max(x0);
                  let y1 = (oy + h - bottom).max(y0);
  

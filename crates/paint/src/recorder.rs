@@ -1,5 +1,6 @@
 use crate::atlas::Atlas;
 use crate::drawing::{Drawing, PictureUse};
+use crate::painted::PaintedPaths;
 use crate::painter::Hole;
 use crate::ramps::{Ramps, Row};
 use crate::scene::Scene;
@@ -13,6 +14,7 @@ use std::time::Instant;
 pub struct Memory {
     pub atlas: Atlas,
     pub ramps: Ramps,
+    pub painted: PaintedPaths,
     kept: HashMap<u64, Kept>,
     recording: u64,
     /// How often everything was forgotten, after which the same places hold something else.
@@ -42,6 +44,7 @@ impl Memory {
     fn forget(&mut self) {
         self.atlas.clear();
         self.ramps = Ramps::default();
+        self.painted = PaintedPaths::default();
         self.kept.clear();
         self.generation += 1;
     }

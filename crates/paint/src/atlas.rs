@@ -376,7 +376,7 @@ impl Atlas {
     }
 }
 
-fn points_of(el: &PathEl) -> ([Point; 3], usize) {
+pub(crate) fn points_of(el: &PathEl) -> ([Point; 3], usize) {
     let none = Point::ZERO;
     match *el {
         PathEl::MoveTo(p) | PathEl::LineTo(p) => ([p, none, none], 1),

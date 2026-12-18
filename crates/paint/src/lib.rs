@@ -8,6 +8,7 @@ mod gl;
 mod glass;
 mod layered;
 mod offscreen;
+mod painted;
 mod painter;
 mod pictures;
 mod programs;

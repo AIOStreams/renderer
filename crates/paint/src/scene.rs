@@ -5,6 +5,7 @@ use crate::drawing::{
     RADIAL, SHADOW, Vertex,
 };
 use crate::glass::{Glass, Recipe, uncovered};
+use crate::painted;
 use crate::pictures::{blurred_id, id_of};
 use crate::recorder::Memory;
 use crate::shapes::{Rounded, is_closed, is_upright, rounded, rounded_outline, scale_of};
@@ -48,6 +49,8 @@ struct Layer {
     kind: LayerKind,
     /// How many quads, and how many drawings, were painted before it.
     first: (usize, usize),
+    /// Its clip's place in `Scene::path_clips`, for a shape other than a box.
+    path_clip: Option<usize>,
 }
 
 impl Layer {
@@ -58,6 +61,7 @@ impl Layer {
             shade: None,
             kind: LayerKind::Content,
             first: (0, 0),
+            path_clip: None,
         }
     }
 }
@@ -87,6 +91,7 @@ pub struct Scene<'a> {
     outer: Vec<Option<Outer>>,
     /// Layers whose filters or blending were left out.
     skipped_layers: u32,
+    path_clips: Vec<(BezPath, Affine, Fill)>,
 }
 
 fn pack(c: Color, alpha: f32, tint: &Tint) -> [u8; 4] {
@@ -111,6 +116,11 @@ fn line_of(gradient: &Gradient, transform: Affine) -> Option<(f64, f64, f64)> {
     let d = to - from;
     let l = d.hypot2();
     (l > 0.0).then(|| (d.x / l, d.y / l, -(from.x * d.x + from.y * d.y) / l))
+}
+
+fn middle_color(gradient: &Gradient) -> Color {
+    let stop = &gradient.stops[gradient.stops.len() / 2];
+    stop.color.to_alpha_color::<Srgb>()
 }
 
 /// Takes a point to where a radial gradient is a circle of radius 1 around zero.
@@ -204,6 +214,7 @@ impl<'a> Scene<'a> {
             layers: vec![Layer::open(window)],
             outer: Vec::new(),
             skipped_layers: 0,
+            path_clips: Vec::new(),
         }
     }
 
@@ -285,7 +296,27 @@ impl<'a> Scene<'a> {
             shade: None,
             kind,
             first: (self.drawing.quads.len(), self.drawing.inner.len()),
+            path_clip: None,
         });
+    }
+
+    /// A turned box still clips to the box around it.
+    fn clip_to_path(&mut self, rule: Fill, transform: Affine, shape: &impl Shape) {
+        if self.layer().kind == LayerKind::Mask || rounded(shape, Affine::IDENTITY).is_some() {
+            return;
+        }
+        self.path_clips.push((shape.to_path(0.1), transform, rule));
+        self.layers.last_mut().unwrap().path_clip = Some(self.path_clips.len() - 1);
+    }
+
+    fn mask_to_path(&mut self, index: usize) {
+        let (path, transform, rule) = self.path_clips[index].clone();
+        self.push(&path, transform, 1.0, LayerKind::Mask);
+        let mask = self.layers.last_mut().unwrap();
+        (mask.clip.alpha, mask.clip.tint) = (1.0, Tint::NONE);
+        self.fill_path(&path, rule, &Paint::Solid(Color::WHITE), transform, None);
+        let mask = self.layers.pop().unwrap();
+        self.cut(mask);
     }
 
     /// Cut to the clip here, so that a clip never breaks a batch.
@@ -466,10 +497,12 @@ impl<'a> Scene<'a> {
                     return;
                 }
                 let Some((a, b, c)) = line_of(gradient, transform) else {
-                    let middle = gradient.stops[gradient.stops.len() / 2]
-                        .color
-                        .to_alpha_color::<Srgb>();
-                    return self.fill_box(shape, &Paint::Solid(middle), transform, None);
+                    return self.fill_box(
+                        shape,
+                        &Paint::Solid(middle_color(gradient)),
+                        transform,
+                        None,
+                    );
                 };
                 let row = self.memory.ramps.row(gradient) as f32;
                 let look = Look {
@@ -518,9 +551,26 @@ impl<'a> Scene<'a> {
         }
     }
 
-    fn fill_path(&mut self, path: &BezPath, rule: Fill, paint: &PaintRef<'_>, transform: Affine) {
-        let Paint::Solid(color) = paint else { return };
-        let color = pack(*color, self.clip().alpha, &self.clip().tint);
+    fn fill_path(
+        &mut self,
+        path: &BezPath,
+        rule: Fill,
+        paint: &PaintRef<'_>,
+        transform: Affine,
+        brush: Option<Affine>,
+    ) {
+        let color = match paint {
+            Paint::Solid(color) => *color,
+            Paint::Gradient(gradient) => {
+                let size = transform.transform_rect_bbox(path.bounding_box()).size();
+                if size.width.max(size.height) <= painted::LARGEST {
+                    return self.fill_painted(path, rule, gradient, transform, brush);
+                }
+                middle_color(gradient)
+            }
+            _ => return,
+        };
+        let color = pack(color, self.clip().alpha, &self.clip().tint);
         if color[3] == 0 {
             return;
         }
@@ -545,6 +595,43 @@ impl<'a> Scene<'a> {
                 }
             }
         }
+    }
+
+    fn fill_painted(
+        &mut self,
+        path: &BezPath,
+        rule: Fill,
+        gradient: &Gradient,
+        transform: Affine,
+        brush: Option<Affine>,
+    ) {
+        let clip = self.clip();
+        let brush = transform * brush.unwrap_or_default();
+        let painted = self
+            .memory
+            .painted
+            .get(path, rule, transform, gradient, brush);
+        let Some(painted) = painted else { return };
+        let area = painted.area + transform.translation().floor();
+        let id = id_of(&painted.picture);
+        self.drawing.use_picture(id, || PictureUse {
+            data: painted.picture,
+            width: painted.width,
+            height: painted.height,
+            drawn: (painted.width, painted.height),
+            blur: 0.0,
+        });
+        let look = Look {
+            uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+            picture: Some(id),
+            tint: Some(clip.tint),
+            ..Look::new(
+                PICTURE,
+                [(255.0 * clip.alpha + 0.5) as u8; 4],
+                (area, [0.0; 4]),
+            )
+        };
+        self.quad(area, look);
     }
 
     fn mask_quad(&mut self, mask: Entry, corner: Point, color: [u8; 4]) {
@@ -739,7 +826,7 @@ impl PaintScene for Scene<'_> {
     }
     fn push_layer(
         &mut self,
-        _fill: Fill,
+        fill: Fill,
         blend: impl Into<BlendMode>,
         alpha: f32,
         transform: Affine,
@@ -754,6 +841,7 @@ impl PaintScene for Scene<'_> {
             self.glass(clip, transform, alpha, &filter);
         }
         self.push(clip, transform, alpha, self.layer().kind);
+        self.clip_to_path(fill, transform, clip);
         if let Some(filter) = filter {
             let scale = scale_of(&transform) as f32;
             let layer = self.layers.last_mut().unwrap();
@@ -768,8 +856,9 @@ impl PaintScene for Scene<'_> {
         }
     }
 
-    fn push_clip_layer(&mut self, _fill: Fill, transform: Affine, clip: &impl Shape) {
+    fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
         self.push(clip, transform, 1.0, self.layer().kind);
+        self.clip_to_path(fill, transform, clip);
     }
 
     fn push_mask_layer(
@@ -783,6 +872,9 @@ impl PaintScene for Scene<'_> {
     }
 
     fn pop_layer(&mut self) {
+        if let Some(index) = self.layer().path_clip {
+            self.mask_to_path(index);
+        }
         let layer = self.layers.pop().unwrap();
         if layer.kind == LayerKind::Mask && self.layer().kind == LayerKind::Content {
             return self.cut(layer);
@@ -797,7 +889,7 @@ impl PaintScene for Scene<'_> {
         style: &Stroke,
         transform: Affine,
         brush: impl Into<PaintRef<'b>>,
-        _brush_transform: Option<Affine>,
+        brush_transform: Option<Affine>,
         shape: &impl Shape,
         _anti_aliasing: AntiAliasing,
     ) {
@@ -820,7 +912,7 @@ impl PaintScene for Scene<'_> {
             return self.ring(grown(half), grown(-half), *color);
         }
         let path = kurbo::stroke(shape.path_elements(0.1), style, &Default::default(), 0.1);
-        self.fill_path(&path, Fill::NonZero, &paint, transform);
+        self.fill_path(&path, Fill::NonZero, &paint, transform, brush_transform);
     }
 
     fn fill<'b>(
@@ -873,7 +965,7 @@ impl PaintScene for Scene<'_> {
                 }
             }
         }
-        self.fill_path(&path, style, &paint, transform);
+        self.fill_path(&path, style, &paint, transform, brush_transform);
     }
 
     fn draw_glyphs<'b, 's: 'b>(
