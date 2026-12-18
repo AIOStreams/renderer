@@ -295,6 +295,31 @@ index 6568ebb..aed2572 100644
  spec = "https://drafts.csswg.org/css-contain/#content-visibility"
  affects = "layout"
  
+diff --git a/style/properties/shorthands.rs b/style/properties/shorthands.rs
+index 6ff02d9..166422c 100644
+--- a/style/properties/shorthands.rs
++++ b/style/properties/shorthands.rs
+@@ -518,7 +518,6 @@ pub mod border {
+     }
+ }
+ 
+-#[cfg(feature = "gecko")]
+ pub mod container {
+     use super::*;
+     pub use crate::properties::generated::shorthands::container::*;
+diff --git a/style/properties/shorthands.toml b/style/properties/shorthands.toml
+index 580db55..2368f16 100644
+--- a/style/properties/shorthands.toml
++++ b/style/properties/shorthands.toml
+@@ -209,7 +209,7 @@ spec = "https://wicg.github.io/overscroll-behavior/#overscroll-behavior-properti
+ kind = "two_properties"
+ 
+ [container]
+-engine = "gecko"
++servo_pref = "layout.css.container-queries.enabled"
+ sub_properties = ["container-name", "container-type"]
+ spec = "https://drafts.csswg.org/css-contain-3/#container-shorthand"
+ 
 diff --git a/style/selector_map.rs b/style/selector_map.rs
 index d5cb851..8772d34 100644
 --- a/style/selector_map.rs
@@ -522,7 +547,7 @@ index 75d3742..28e4e3e 100644
          }
  
 diff --git a/style/stylesheets/rule_parser.rs b/style/stylesheets/rule_parser.rs
-index a47bdee..fb06931 100644
+index a47bdee..dab2dbb 100644
 --- a/style/stylesheets/rule_parser.rs
 +++ b/style/stylesheets/rule_parser.rs
 @@ -283,7 +283,7 @@ impl AtRuleType {
@@ -530,7 +555,7 @@ index a47bdee..fb06931 100644
              "media" => Self::Media,
              "custom-media" if crate::pref!("layout.css.custom-media.enabled") => Self::CustomMedia,
 -            "container" if cfg!(feature = "gecko") => Self::Container,
-+            "container" if crate::pref!("layout.css.style-queries.enabled", gecko = true) => Self::Container,
++            "container" if crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Container,
              "supports" => Self::Supports,
              "keyframes" => Self::Keyframes(None),
              "-webkit-keyframes" => Self::Keyframes(Some(VendorPrefix::WebKit)),
@@ -559,3 +584,26 @@ index 7af1010..ef2a85f 100644
      /// Private version of new_calc() that constructs a calc() variant without
      /// checking.
      fn new_calc_unchecked(calc: Box<CalcLengthPercentage>) -> Self {
+diff --git a/style/values/specified/length.rs b/style/values/specified/length.rs
+index fc9aac5..cab2524 100644
+--- a/style/values/specified/length.rs
++++ b/style/values/specified/length.rs
+@@ -186,12 +186,12 @@ impl LengthUnit {
+             "dvi" if !in_page_rule => Self::Dvi,
+             // Container query lengths. Inherit the limitation from viewport units since
+             // we may fall back to them.
+-            "cqw" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqw,
+-            "cqh" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqh,
+-            "cqi" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqi,
+-            "cqb" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqb,
+-            "cqmin" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqmin,
+-            "cqmax" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqmax,
++            "cqw" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqw,
++            "cqh" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqh,
++            "cqi" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqi,
++            "cqb" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqb,
++            "cqmin" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqmin,
++            "cqmax" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqmax,
+             _ => return Err(()),
+         })
+     }

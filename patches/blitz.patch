@@ -1,15 +1,17 @@
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..0255551 100644
+index 7cf4f49..71f18e7 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
-@@ -1,5 +1,6 @@
+@@ -1,6 +1,8 @@
  use crate::NodeTree;
  use crate::events::{DragMode, EventQueue, ImeComposition, WheelGesture, handle_dom_event};
 +use crate::layout::anchors::Anchors;
  use crate::layout::construct::ConstructionTask;
++use crate::layout::containers::Containers;
  use crate::layout::damage::ALL_DAMAGE;
  use crate::mutator::ViewportMut;
-@@ -57,6 +58,7 @@ use style::animation::{AnimationSetKey, DocumentAnimationSet};
+ use crate::net::{
+@@ -57,6 +59,7 @@ use style::animation::{AnimationSetKey, DocumentAnimationSet};
  use style::attr::{AttrIdentifier, AttrValue};
  use style::computed_value_flags::ComputedValueFlags;
  use style::data::{ElementData as StyloElementData, ElementStyles};
@@ -17,7 +19,7 @@ index 7cf4f49..0255551 100644
  use style::invalidation::element::restyle_hints::RestyleHint;
  use style::media_queries::MediaType;
  use style::properties::ComputedValues;
-@@ -284,6 +286,10 @@ pub struct BaseDocument {
+@@ -284,6 +287,10 @@ pub struct BaseDocument {
      /// every node is treated as damaged on every `resolve`, so the same damage
      /// pipeline reconstructs and relays out the whole tree.
      pub(crate) incremental_layout: bool,
@@ -28,7 +30,7 @@ index 7cf4f49..0255551 100644
      /// The time the document was created, on the embedder's clock
      pub(crate) time_origin: Timestamp,
      /// The time of the current frame, set by [`resolve_frame`](Self::resolve_frame)
-@@ -385,6 +391,10 @@ pub struct BaseDocument {
+@@ -385,6 +392,10 @@ pub struct BaseDocument {
      // TODO: collapse animating state into a bitflags
      /// Whether there are active CSS animations/transitions (so we should re-render every frame)
      pub(crate) has_active_animations: bool,
@@ -39,7 +41,7 @@ index 7cf4f49..0255551 100644
      /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
      pub(crate) has_canvas: bool,
      /// Whether there are subdocuments that are animating (so we should re-render every frame)
-@@ -394,6 +404,10 @@ pub struct BaseDocument {
+@@ -394,6 +405,10 @@ pub struct BaseDocument {
      /// May contain multiple nodes for the same id: `get_element_by_id`
      /// returns the first in tree order.
      pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
@@ -50,15 +52,16 @@ index 7cf4f49..0255551 100644
      /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
      pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
      /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
-@@ -432,6 +446,7 @@ pub struct BaseDocument {
+@@ -432,6 +447,8 @@ pub struct BaseDocument {
      /// dedicated storage on the node because their style changed (populated by
      /// the style traversal and by pseudo-element box construction).
      pub(crate) pending_style_image_nodes: Vec<NodeId>,
 +    pub(crate) anchors: Anchors,
++    pub(crate) containers: Containers,
  
      // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
      // keyed by request id
-@@ -560,6 +575,7 @@ impl BaseDocument {
+@@ -560,6 +577,7 @@ impl BaseDocument {
              animations: DocumentAnimationSet::default(),
              snapshots,
              nodes_to_id,
@@ -66,7 +69,7 @@ index 7cf4f49..0255551 100644
              viewport_initialized: viewport.window_size != (0, 0),
              viewport,
              media_type,
-@@ -567,6 +583,8 @@ impl BaseDocument {
+@@ -567,6 +585,8 @@ impl BaseDocument {
              flags: DocumentFlags::empty(),
              style_threading: config.style_threading,
              incremental_layout: config.incremental.unwrap_or(true),
@@ -75,7 +78,7 @@ index 7cf4f49..0255551 100644
              time_origin: config.time_origin,
              frame_time: config.time_origin,
              subdocument_depth: config.subdocument_depth,
-@@ -591,6 +609,9 @@ impl BaseDocument {
+@@ -591,6 +611,9 @@ impl BaseDocument {
              active_node_id: None,
              mousedown_node_id: None,
              has_active_animations: false,
@@ -85,15 +88,16 @@ index 7cf4f49..0255551 100644
              subdoc_is_animating: false,
              has_canvas: false,
              sub_document_nodes: HashSet::new(),
-@@ -606,6 +627,7 @@ impl BaseDocument {
+@@ -606,6 +629,8 @@ impl BaseDocument {
              image_cache: HashMap::new(),
              pending_images: HashMap::new(),
              pending_style_image_nodes: Vec::new(),
 +            anchors: Anchors::default(),
++            containers: Containers::default(),
              pending_critical_resources: HashSet::new(),
              controls_to_form: HashMap::new(),
              net_provider,
-@@ -1493,7 +1515,46 @@ impl BaseDocument {
+@@ -1493,7 +1518,46 @@ impl BaseDocument {
          // HTML raw text and XML CDATA must retain literal entity spellings.
          let css = self.nodes[target_id].text_content();
          let sheet = self.make_stylesheet(&css, Origin::Author);
@@ -141,7 +145,7 @@ index 7cf4f49..0255551 100644
      }
  
      pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-@@ -1849,6 +1910,7 @@ impl BaseDocument {
+@@ -1849,6 +1913,7 @@ impl BaseDocument {
          // makes Stylo's invalidation unwrap its (absent) primary style and panic.
          let has_been_styled = node.primary_styles().is_some();
          if !has_been_styled {
@@ -149,7 +153,7 @@ index 7cf4f49..0255551 100644
              return;
          }
  
-@@ -2836,6 +2898,7 @@ impl BaseDocument {
+@@ -2836,6 +2901,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -157,7 +161,7 @@ index 7cf4f49..0255551 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -3228,6 +3291,31 @@ impl BaseDocument {
+@@ -3228,6 +3294,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -189,7 +193,7 @@ index 7cf4f49..0255551 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3272,7 +3360,7 @@ impl BaseDocument {
+@@ -3272,7 +3363,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };
@@ -671,6 +675,106 @@ index 9f9225a..de2a85e 100644
          element.special_data = SpecialElementData::TextInput(text_input_data);
  
          // An input focused before its editor existed (e.g. focused before the first layout)
+diff --git a/packages/blitz-dom/src/layout/containers.rs b/packages/blitz-dom/src/layout/containers.rs
+new file mode 100644
+index 0000000..4c98967
+--- /dev/null
++++ b/packages/blitz-dom/src/layout/containers.rs
+@@ -0,0 +1,94 @@
++//! Container queries and units: a container's size is known only after a layout, so what is inside it is styled
++//! with the size it had last, and again if that has changed.
++
++use std::collections::HashSet;
++
++use app_units::Au;
++use blitz_traits::node_id::NodeId;
++use euclid::default::Size2D;
++use style::invalidation::element::restyle_hints::RestyleHint;
++use style::properties::ComputedValues;
++
++use crate::{BaseDocument, Node};
++
++pub(crate) type ContainerSize = Size2D<Option<Au>>;
++
++#[derive(Default)]
++pub(crate) struct Containers {
++    pub(crate) restyled: Vec<NodeId>,
++    sized: HashSet<NodeId>,
++}
++
++impl Containers {
++    pub(crate) fn concern(style: &ComputedValues) -> bool {
++        style.get_box().container_type.is_size_container_type()
++    }
++}
++
++impl Node {
++    /// Its content box as last laid out, unknown before that.
++    pub(crate) fn container_size(&self) -> ContainerSize {
++        if !self
++            .element_data()
++            .is_some_and(|element| element.layout_data.is_some())
++        {
++            return Size2D::new(None, None);
++        }
++        let layout = self.final_layout();
++        let side = |length: f32, start: f32, end: f32| {
++            Some(Au::from_f32_px((length - start - end).max(0.0)))
++        };
++        let (padding, border) = (layout.padding, layout.border);
++        Size2D::new(
++            side(
++                layout.size.width,
++                padding.left + border.left,
++                padding.right + border.right,
++            ),
++            side(
++                layout.size.height,
++                padding.top + border.top,
++                padding.bottom + border.bottom,
++            ),
++        )
++    }
++}
++
++impl BaseDocument {
++    pub(crate) fn restyle_resized_containers(&mut self) -> bool {
++        self.containers
++            .sized
++            .extend(self.containers.restyled.drain(..));
++        if self.containers.sized.is_empty() {
++            return false;
++        }
++        let nodes = &self.nodes;
++        let mut resized = Vec::new();
++        self.containers.sized.retain(|&id| {
++            let Some(node) = nodes.get(id) else {
++                return false;
++            };
++            if !node
++                .primary_styles()
++                .is_some_and(|style| Containers::concern(&style))
++            {
++                return false;
++            }
++            let styled_with = node
++                .element_data()
++                .and_then(|element| *element.container_size.lock().unwrap());
++            if styled_with.is_some_and(|size| size != node.container_size()) {
++                resized.push(id);
++            }
++            true
++        });
++        for &id in &resized {
++            let node = &mut self.nodes[id];
++            if let Some(element) = node.element_data() {
++                *element.container_size.lock().unwrap() = None;
++            }
++            node.set_restyle_hint(RestyleHint::RESTYLE_DESCENDANTS);
++        }
++        !resized.is_empty()
++    }
++}
 diff --git a/packages/blitz-dom/src/layout/damage.rs b/packages/blitz-dom/src/layout/damage.rs
 index 65d8386..ae6ea73 100644
 --- a/packages/blitz-dom/src/layout/damage.rs
@@ -915,18 +1019,20 @@ index e083856..6bf1b94 100644
  
                          // Re-measure the box to get its border-box size (this hits the layout
 diff --git a/packages/blitz-dom/src/layout/mod.rs b/packages/blitz-dom/src/layout/mod.rs
-index 6259a73..119986a 100644
+index 6259a73..7d8573b 100644
 --- a/packages/blitz-dom/src/layout/mod.rs
 +++ b/packages/blitz-dom/src/layout/mod.rs
-@@ -28,6 +28,7 @@ use taffy::{
+@@ -28,7 +28,9 @@ use taffy::{
      compute_grid_layout, compute_leaf_layout, compute_oof_layout, prelude::*,
  };
  
 +pub(crate) mod anchors;
  pub(crate) mod construct;
++pub(crate) mod containers;
  pub(crate) mod damage;
  pub(crate) mod inline;
-@@ -224,6 +225,11 @@ impl LayoutPassState<'_> {
+ pub(crate) mod list;
+@@ -224,6 +226,11 @@ impl LayoutPassState<'_> {
          inputs: taffy::tree::LayoutInput,
          block_ctx: Option<&mut BlockContext<'_>>,
      ) -> taffy::tree::LayoutOutput {
@@ -1672,10 +1778,16 @@ index 2c36681..582d4c8 100644
              .with_guessed_format()
              .expect("IO errors impossible with Cursor")
 diff --git a/packages/blitz-dom/src/node/element.rs b/packages/blitz-dom/src/node/element.rs
-index 8ca9339..cda0473 100644
+index 8ca9339..9232263 100644
 --- a/packages/blitz-dom/src/node/element.rs
 +++ b/packages/blitz-dom/src/node/element.rs
-@@ -11,7 +11,9 @@ use std::sync::{Arc, OnceLock};
+@@ -6,12 +6,14 @@ use markup5ever::{LocalName, QualName, local_name};
+ use selectors::matching::QuirksMode;
+ use std::str::FromStr;
+ use std::sync::atomic::AtomicBool;
+-use std::sync::{Arc, OnceLock};
++use std::sync::{Arc, Mutex, OnceLock};
+ 
  use crate::stylo::PresentationalHints;
  use crate::stylo::author_parser_context;
  use style::Atom;
@@ -1686,16 +1798,26 @@ index 8ca9339..cda0473 100644
  use style::stylesheets::{DocumentStyleSheet, UrlExtraData};
  use style::values::computed::Display as StyloDisplay;
  use style::{
-@@ -133,6 +135,8 @@ pub struct ElementData {
+@@ -30,6 +32,7 @@ use super::stylo_data::StyloData;
+ #[cfg(feature = "svg")]
+ use super::svg::SvgImageData;
+ use super::{Attribute, Attributes};
++use crate::layout::containers::ContainerSize;
+ use crate::layout::table::TableContext;
+ use crate::node::{TextBrush, TextInputData, TextLayout};
+ use crate::{Document, ExpandedName, nsname};
+@@ -133,6 +136,10 @@ pub struct ElementData {
      pub display_constructed_as: StyloDisplay,
      /// Layout output state (`None` until layout first writes to this node).
      pub layout_data: Option<Box<LayoutData>>,
 +    /// What it is laid out with instead of its own style, if that has anchors.
 +    pub(crate) placed_style: Option<Box<ComputedValues>>,
++    /// The size its contents were styled with, if it is a container they asked.
++    pub(crate) container_size: Mutex<Option<ContainerSize>>,
      pub transform: Option<Box<Affine>>,
  }
  
-@@ -145,6 +149,8 @@ pub struct ElementData {
+@@ -145,6 +152,8 @@ pub struct ElementData {
  pub struct LayoutData {
      pub cache: Cache,
      pub unrounded_layout: Layout,
@@ -1704,7 +1826,7 @@ index 8ca9339..cda0473 100644
      pub final_layout: Layout,
      pub scroll_offset: crate::Point<f64>,
      pub scrollable_overflow: KurboRect,
-@@ -159,6 +165,7 @@ impl LayoutData {
+@@ -159,6 +168,7 @@ impl LayoutData {
          Self {
              cache: Cache::new(),
              unrounded_layout: Layout::new(),
@@ -1712,19 +1834,21 @@ index 8ca9339..cda0473 100644
              final_layout: Layout::new(),
              scroll_offset: crate::Point::ZERO,
              scrollable_overflow: KurboRect::ZERO,
-@@ -346,6 +353,7 @@ impl Clone for ElementData {
+@@ -346,6 +356,8 @@ impl Clone for ElementData {
              detailed_layout_info: taffy::DetailedLayoutInfo::None,
              display_constructed_as: StyloDisplay::Block,
              layout_data: None,
 +            placed_style: None,
++            container_size: Mutex::new(None),
              transform: None,
          }
      }
-@@ -461,6 +469,7 @@ impl ElementData {
+@@ -461,6 +473,8 @@ impl ElementData {
              detailed_layout_info: taffy::DetailedLayoutInfo::None,
              display_constructed_as: StyloDisplay::Block,
              layout_data: None,
 +            placed_style: None,
++            container_size: Mutex::new(None),
              transform: None,
          };
          data.flush_is_focussable();
@@ -2233,42 +2357,101 @@ index fb10e02..40e4355 100644
  }
  
 diff --git a/packages/blitz-dom/src/resolve.rs b/packages/blitz-dom/src/resolve.rs
-index 594745a..ae505c3 100644
+index 594745a..aee5afb 100644
 --- a/packages/blitz-dom/src/resolve.rs
 +++ b/packages/blitz-dom/src/resolve.rs
-@@ -115,11 +115,24 @@ impl BaseDocument {
-         }
+@@ -21,6 +21,9 @@ thread_local! {
  
-         // Propagate damage flags (from mutation and restyles) up and down the tree
+ use taffy::AvailableSpace;
+ 
++/// A container's contents are styled again when a layout gives it another size, this often at most a frame.
++const MOST_STYLE_PASSES: usize = 3;
++
+ use crate::{
+     BaseDocument,
+     document::DocumentFlags,
+@@ -102,43 +105,61 @@ impl BaseDocument {
+         // accumulated since the last resolve as a single device rebuild.
+         self.flush_pending_device_changes();
+ 
+-        // we need to resolve stylist first since it will need to drive our layout bits
+-        self.resolve_stylist(current_time_for_animations);
+-        timer.record_time("style");
++        for _ in 0..MOST_STYLE_PASSES {
++            // we need to resolve stylist first since it will need to drive our layout bits
++            self.resolve_stylist(current_time_for_animations);
++            timer.record_time("style");
++
++            // Non-incremental mode is "every node is damaged every frame": mark the
++            // whole tree and let the same damage pipeline reconstruct and relayout
++            // everything.
++            if !self.incremental_layout {
++                self.mark_all_damaged();
++                timer.record_time("mark_all");
++            }
+ 
+-        // Non-incremental mode is "every node is damaged every frame": mark the
+-        // whole tree and let the same damage pipeline reconstruct and relayout
+-        // everything.
+-        if !self.incremental_layout {
+-            self.mark_all_damaged();
+-            timer.record_time("mark_all");
+-        }
++            // Propagate damage flags (from mutation and restyles) up and down the tree
++            let damage = self.propagate_damage_flags(root_node_id);
++            self.paint_version += 1;
++            timer.record_time("damage");
++            // Colours, opacities and transforms change nobody's size, so there is nothing to lay out.
++            let resized = self.needs_layout
++                || damage.intersects(
++                    crate::layout::damage::ONLY_RELAYOUT
++                        | crate::layout::damage::REORDER_CHILDREN
++                        | CONSTRUCT_BOX
++                        | CONSTRUCT_FC
++                        | CONSTRUCT_DESCENDENT,
++                );
++            self.needs_layout = false;
+ 
+-        // Propagate damage flags (from mutation and restyles) up and down the tree
 -        self.propagate_damage_flags(root_node_id);
-+        let damage = self.propagate_damage_flags(root_node_id);
-+        self.paint_version += 1;
-         timer.record_time("damage");
-+        // Colours, opacities and transforms change nobody's size, so there is nothing to lay out.
-+        let resized = self.needs_layout
-+            || damage.intersects(
-+                crate::layout::damage::ONLY_RELAYOUT
-+                    | crate::layout::damage::REORDER_CHILDREN
-+                    | CONSTRUCT_BOX
-+                    | CONSTRUCT_FC
-+                    | CONSTRUCT_DESCENDENT,
-+            );
-+        self.needs_layout = false;
- 
-         // Fix up tree for layout (insert anonymous blocks as necessary, etc)
+-        timer.record_time("damage");
+-
+-        // Fix up tree for layout (insert anonymous blocks as necessary, etc)
 -        self.resolve_layout_children();
-+        if resized {
-+            self.resolve_layout_children();
-+        }
-         #[cfg(debug_assertions)]
-         self.assert_layout_parents_consistent();
-         timer.record_time("construct");
-@@ -132,13 +145,13 @@ impl BaseDocument {
-         timer.record_time("pconstruct");
- 
-         // Next we resolve layout with the data resolved by stlist
+-        #[cfg(debug_assertions)]
+-        self.assert_layout_parents_consistent();
+-        timer.record_time("construct");
+-
+-        self.resolve_deferred_tasks();
+-        // Flush background/mask images from style to dedicated storage on the
+-        // nodes whose style changed (queued by the style traversal and by
+-        // pseudo-element box construction), fetching any not-yet-loaded images.
+-        self.flush_pending_style_images();
+-        timer.record_time("pconstruct");
+-
+-        // Next we resolve layout with the data resolved by stlist
 -        self.resolve_layout();
-+        self.resolve_layout_with_anchors(resized);
++            // Fix up tree for layout (insert anonymous blocks as necessary, etc)
++            if resized {
++                self.resolve_layout_children();
++            }
++            #[cfg(debug_assertions)]
++            self.assert_layout_parents_consistent();
++            timer.record_time("construct");
++
++            self.resolve_deferred_tasks();
++            // Flush background/mask images from style to dedicated storage on the
++            // nodes whose style changed (queued by the style traversal and by
++            // pseudo-element box construction), fetching any not-yet-loaded images.
++            self.flush_pending_style_images();
++            timer.record_time("pconstruct");
++
++            // Next we resolve layout with the data resolved by stlist
++            self.resolve_layout_with_anchors(resized);
++            if !self.restyle_resized_containers() {
++                break;
++            }
++        }
          self.clamp_viewport_scroll();
          self.clamp_scroll_animation();
          self.queue_scrollend_events();
@@ -2279,7 +2462,7 @@ index 594745a..ae505c3 100644
  
          // Resolve transforms
          let resolve_all = self.flags.contains(DocumentFlags::RESOLVE_ALL_TRANSFORMS);
-@@ -292,6 +305,15 @@ impl BaseDocument {
+@@ -292,6 +313,15 @@ impl BaseDocument {
                  return;
              }
  
@@ -2295,7 +2478,7 @@ index 594745a..ae505c3 100644
              let mut damage = doc.nodes[node_id].damage().unwrap_or(ALL_DAMAGE);
              let _flags = doc.nodes[node_id].flags;
  
-@@ -500,6 +522,7 @@ impl BaseDocument {
+@@ -500,6 +530,7 @@ impl BaseDocument {
          state.physicalise_and_round_layout(root_element_id);
          #[cfg(not(feature = "writing-mode"))]
          state.round_layout(root_element_id);
@@ -2483,7 +2666,7 @@ index 23a4b86..f8f108d 100644
      }
  }
 diff --git a/packages/blitz-dom/src/stylo/dom.rs b/packages/blitz-dom/src/stylo/dom.rs
-index 80bc140..8d907c3 100644
+index 80bc140..cb0ee0a 100644
 --- a/packages/blitz-dom/src/stylo/dom.rs
 +++ b/packages/blitz-dom/src/stylo/dom.rs
 @@ -291,14 +291,20 @@ impl selectors::Element for BlitzNode<'_> {
@@ -2529,7 +2712,26 @@ index 80bc140..8d907c3 100644
          }
      }
  
-@@ -720,7 +731,6 @@ impl<'a> TElement for BlitzNode<'a> {
+@@ -710,17 +721,22 @@ impl<'a> TElement for BlitzNode<'a> {
+ 
+     fn query_container_size(
+         &self,
+-        _display: &style::values::specified::Display,
++        display: &style::values::specified::Display,
+     ) -> euclid::default::Size2D<Option<app_units::Au>> {
+-        // FIXME: Implement container queries. For now this effectively disables them without panicking.
+-        Default::default()
++        if display.is_none() || display.is_contents() {
++            return Default::default();
++        }
++        let size = self.0.container_size();
++        if let Some(element) = self.0.element_data() {
++            *element.container_size.lock().unwrap() = Some(size);
++        }
++        size
+     }
+ 
+     fn each_custom_state<F>(&self, _callback: F)
      where
          F: FnMut(&AtomIdent),
      {
@@ -2644,21 +2846,22 @@ index 0000000..821d2f5
 +    })
 +}
 diff --git a/packages/blitz-dom/src/stylo/prefs.rs b/packages/blitz-dom/src/stylo/prefs.rs
-index 0f56ac3..bafa253 100644
+index 0f56ac3..c5f63f0 100644
 --- a/packages/blitz-dom/src/stylo/prefs.rs
 +++ b/packages/blitz-dom/src/stylo/prefs.rs
-@@ -14,6 +14,10 @@ pub(crate) fn init_stylo_prefs() {
+@@ -14,6 +14,11 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.tree-counting-functions.enabled", true);
          style_config::set_pref!("layout.css.progress-function.enabled", true);
          style_config::set_pref!("layout.css.font-variations.enabled", true);
 +        style_config::set_pref!("layout.css.has-selector.enabled", true);
 +        style_config::set_pref!("layout.css.nth-child-of.enabled", true);
 +        style_config::set_pref!("layout.css.style-queries.enabled", true);
++        style_config::set_pref!("layout.css.container-queries.enabled", true);
 +        style_config::set_pref!("layout.css.anchor-positioning.enabled", true);
          style_config::set_pref!("layout.css.text-indent-keywords.enabled", true);
          style_config::set_pref!("layout.css.word-break.break-word.enabled", true);
          #[cfg(feature = "writing-mode")]
-@@ -30,6 +34,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -30,6 +35,7 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.corner-shape.enabled", true);
          style_config::set_pref!("layout.css.counters.enabled", true);
          style_config::set_pref!("layout.css.font-size-adjust.enabled", true);
@@ -2666,7 +2869,7 @@ index 0f56ac3..bafa253 100644
          style_config::set_pref!("layout.css.forced-color-adjust.enabled", true);
          style_config::set_pref!("layout.css.masking.enabled", true);
          style_config::set_pref!("layout.css.math-properties.enabled", true);
-@@ -38,6 +43,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -38,6 +44,7 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.scroll-behavior.enabled", true);
          style_config::set_pref!("layout.css.scrollbar-styling.enabled", true);
          style_config::set_pref!("layout.css.text-decoration-inset.enabled", true);
@@ -2888,18 +3091,19 @@ index 0000000..06aeb4c
 +    element.mark_ancestors_dirty();
 +}
 diff --git a/packages/blitz-dom/src/stylo/traversal.rs b/packages/blitz-dom/src/stylo/traversal.rs
-index 25b00b9..0adad00 100644
+index 25b00b9..4399431 100644
 --- a/packages/blitz-dom/src/stylo/traversal.rs
 +++ b/packages/blitz-dom/src/stylo/traversal.rs
-@@ -4,6 +4,7 @@ use blitz_traits::node_id::NodeId;
+@@ -4,6 +4,8 @@ use blitz_traits::node_id::NodeId;
  use std::sync::Mutex;
  
  use crate::StyleThreading;
 +use crate::layout::anchors::Anchors;
++use crate::layout::containers::Containers;
  use crate::node::Node;
  use style::global_style_data::STYLE_THREAD_POOL;
  use style::properties::ComputedValues;
-@@ -26,6 +27,7 @@ use style::{
+@@ -26,6 +28,7 @@ use style::{
  
  use super::animations::AnimationDriver;
  use super::dom::BlitzNode;
@@ -2907,7 +3111,7 @@ index 25b00b9..0adad00 100644
  
  /// Serialises `Parallel` style traversals across documents. Stylo's per-worker
  /// caches (`StyleSharingCache`, `StyleBloom`) live in native thread-locals that
-@@ -38,6 +40,7 @@ impl crate::document::BaseDocument {
+@@ -38,6 +41,7 @@ impl crate::document::BaseDocument {
      pub fn resolve_stylist(&mut self, now: f64) {
          style::thread_state::enter(ThreadState::LAYOUT);
  
@@ -2915,7 +3119,7 @@ index 25b00b9..0adad00 100644
          let guard = &self.guard;
          let guards = StylesheetGuards {
              author: &guard.read(),
-@@ -49,6 +52,19 @@ impl crate::document::BaseDocument {
+@@ -49,6 +53,19 @@ impl crate::document::BaseDocument {
          self.stylist
              .flush(&guards)
              .process_style(root, Some(&self.snapshots));
@@ -2935,16 +3139,18 @@ index 25b00b9..0adad00 100644
  
          let mut animation_driver = AnimationDriver::new(now, self.frame_time);
          animation_driver.advance(&self.animations, &mut self.nodes);
-@@ -90,6 +106,8 @@ impl crate::document::BaseDocument {
+@@ -90,6 +107,10 @@ impl crate::document::BaseDocument {
              // A subtree that becomes `display: none` skips the out-of-flow pass.
              // Clear its hoisted lists so rounding won't visit boxes from the
              // last visible layout that have lost their styles or been removed.
 +            let restyled_anchors = traverser.restyled_anchors.get_mut().unwrap();
 +            self.anchors.restyled.append(restyled_anchors);
++            let restyled_containers = traverser.restyled_containers.get_mut().unwrap();
++            self.containers.restyled.append(restyled_containers);
              for node_id in traverser.newly_hidden_nodes.into_inner().unwrap() {
                  self.clear_subtree_hoisted_children(node_id);
              }
-@@ -97,8 +115,10 @@ impl crate::document::BaseDocument {
+@@ -97,8 +118,10 @@ impl crate::document::BaseDocument {
          self.pending_style_image_nodes
              .extend(nodes_needing_style_image_flush);
  
@@ -2956,19 +3162,21 @@ index 25b00b9..0adad00 100644
              if let Some(node) = self.nodes.get_mut(id) {
                  node.set_has_snapshot(false);
              }
-@@ -194,6 +214,7 @@ pub struct RecalcStyle<'a> {
+@@ -194,6 +217,8 @@ pub struct RecalcStyle<'a> {
      /// because their style changed during this traversal.
      nodes_needing_style_image_flush: Mutex<Vec<NodeId>>,
      newly_hidden_nodes: Mutex<Vec<NodeId>>,
 +    restyled_anchors: Mutex<Vec<NodeId>>,
++    restyled_containers: Mutex<Vec<NodeId>>,
  }
  
  impl<'a> RecalcStyle<'a> {
-@@ -202,6 +223,14 @@ impl<'a> RecalcStyle<'a> {
+@@ -202,6 +227,18 @@ impl<'a> RecalcStyle<'a> {
              context,
              nodes_needing_style_image_flush: Mutex::new(Vec::new()),
              newly_hidden_nodes: Mutex::new(Vec::new()),
 +            restyled_anchors: Mutex::new(Vec::new()),
++            restyled_containers: Mutex::new(Vec::new()),
 +        }
 +    }
 +
@@ -2976,10 +3184,13 @@ index 25b00b9..0adad00 100644
 +        node.record_out_of_flow(style);
 +        if Anchors::concern(node, style) {
 +            self.restyled_anchors.lock().unwrap().push(node.id);
++        }
++        if Containers::concern(style) {
++            self.restyled_containers.lock().unwrap().push(node.id);
          }
      }
  }
-@@ -224,14 +253,9 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
+@@ -224,14 +261,9 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
              if was_displayed && data.styles.is_display_none() {
                  self.newly_hidden_nodes.lock().unwrap().push(el.id);
              }
@@ -2996,7 +3207,7 @@ index 25b00b9..0adad00 100644
              }
  
              if !data.damage.is_empty() {
-@@ -300,8 +324,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
+@@ -300,8 +332,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
  fn sync_pseudo_element_styles(
      el: &Node,
      data: &style::data::ElementData,
@@ -3006,7 +3217,7 @@ index 25b00b9..0adad00 100644
  ) {
      let before_node_id = el.before();
      let after_node_id = el.after();
-@@ -340,20 +363,19 @@ fn sync_pseudo_element_styles(
+@@ -340,20 +371,19 @@ fn sync_pseudo_element_styles(
          if !old_style.get_box().get_display().is_none()
              && pe_style.get_box().get_display().is_none()
          {
