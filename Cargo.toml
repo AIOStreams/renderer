@@ -38,6 +38,7 @@ log = "0.4"
 parley = { version = "0.14", default-features = false, features = ["std"] }
 peniko = "0.6"
 rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = "1"
 skrifa = "0.50"
 stylo = "0.26"
 swash = "0.2"

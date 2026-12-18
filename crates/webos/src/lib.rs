@@ -1,18 +1,24 @@
 #![cfg(target_os = "linux")]
+mod dl;
 mod keys;
 mod log;
+mod loopback;
+pub mod luna;
 mod screen;
 mod sdl;
+mod video;
 
 pub use log::log_to;
+pub use loopback::Loopback;
+pub use video::VideoWindow;
 
 use browser::{Field, Handle, Key, Phase, Pointer, PointerInput, PointerKind, Wheel, Window};
 use screen::Screen;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::ptr::null_mut;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 const WHEEL_STEP: f32 = 120.0;
 const CURSOR_HIDE: i32 = 485;
@@ -21,7 +27,8 @@ pub struct Tv {
     window: sdl::Window,
     size: (u32, u32),
     refresh_rate: f32,
-    wants_keyboard: Arc<AtomicBool>,
+    is_typing: Arc<AtomicBool>,
+    tasks: Tasks,
     is_lgs_sdl: bool,
 }
 
@@ -30,15 +37,39 @@ pub fn quit() {
     unsafe { sdl::SDL_PushEvent(&mut sdl::Event::new(sdl::QUIT)) };
 }
 
+type Task = Box<dyn FnOnce() + Send>;
+
+/// Runs work on the thread that runs `Tv::run`, the only one that may call SDL.
+#[derive(Clone, Default)]
+pub struct Tasks(Arc<Mutex<Vec<Task>>>);
+
+impl Tasks {
+    pub fn run(&self, task: impl FnOnce() + Send + 'static) {
+        self.0.lock().unwrap().push(Box::new(task));
+        unsafe { sdl::SDL_PushEvent(&mut sdl::Event::new(sdl::USEREVENT)) };
+    }
+}
+
 #[derive(Clone)]
-pub struct Keyboard(Arc<AtomicBool>);
+pub struct Keyboard {
+    is_typing: Arc<AtomicBool>,
+    tasks: Tasks,
+}
 
 impl Keyboard {
     pub fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool) {
-        self.0
-            .store(field.is_some() && shows_keyboard, Ordering::Relaxed);
-        // Only the loop may call SDL's keyboard.
-        unsafe { sdl::SDL_PushEvent(&mut sdl::Event::new(sdl::USEREVENT)) };
+        let wants = field.is_some() && shows_keyboard;
+        let is_typing = self.is_typing.clone();
+        self.tasks.run(move || {
+            if is_typing.swap(wants, Ordering::Relaxed) != wants {
+                unsafe {
+                    match wants {
+                        true => sdl::SDL_StartTextInput(),
+                        false => sdl::SDL_StopTextInput(),
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -105,7 +136,8 @@ impl Tv {
                 } else {
                     60.0
                 },
-                wants_keyboard: Arc::default(),
+                is_typing: Arc::default(),
+                tasks: Tasks::default(),
                 // sdl2-compat counts from 2.30.
                 is_lgs_sdl: (version.major, version.minor) == (2, 0),
             })
@@ -121,7 +153,14 @@ impl Tv {
     }
 
     pub fn keyboard(&self) -> Keyboard {
-        Keyboard(self.wants_keyboard.clone())
+        Keyboard {
+            is_typing: self.is_typing.clone(),
+            tasks: self.tasks.clone(),
+        }
+    }
+
+    pub fn tasks(&self) -> Tasks {
+        self.tasks.clone()
     }
 
     pub fn pointer(&self) -> Pointer {
@@ -134,7 +173,6 @@ impl Tv {
             refresh_rate: self.refresh_rate,
         });
         let mut held = HashMap::new();
-        let mut is_typing = false;
         let mut mouse = Mouse::default();
         let mut event = sdl::Event::new(0);
         while unsafe { sdl::SDL_WaitEvent(&mut event) } == 1 {
@@ -147,6 +185,7 @@ impl Tv {
                         continue;
                     }
                     let repeats = repeats_of(&mut held, key);
+                    let is_typing = self.is_typing.load(Ordering::Relaxed);
                     let is_typed = is_typing && key.sym >= 0x20 && key.sym < 0x7F;
                     if let Some(key) = keys::key_of(key, repeats).filter(|_| !is_typed) {
                         page.key(key);
@@ -193,15 +232,9 @@ impl Tv {
                     }
                 }
                 sdl::USEREVENT => {
-                    let wants = self.wants_keyboard.load(Ordering::Relaxed);
-                    if wants != is_typing {
-                        is_typing = wants;
-                        unsafe {
-                            match wants {
-                                true => sdl::SDL_StartTextInput(),
-                                false => sdl::SDL_StopTextInput(),
-                            }
-                        }
+                    let tasks = std::mem::take(&mut *self.tasks.0.lock().unwrap());
+                    for task in tasks {
+                        task();
                     }
                 }
                 _ => {}

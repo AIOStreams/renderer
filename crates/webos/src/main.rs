@@ -1,6 +1,17 @@
 //! The page in the files beside this program, over the whole screen of an LG TV: `web/index.html` and what it loads,
 //! `start.js` to run before it if there is one, and in `page.json` the address the page believes it has and the
 //! name of the port the app's messages arrive through.
+//!
+//! In `start.js`, `__APPINFO__` stands for the app's `appinfo.json` and `__OS_INFO__` for what the TV says of its
+//! system, as objects. The port also takes these messages, as JSON:
+//! - `{"type":"exit"}` quits.
+//! - `{"type":"log","level":"info"|"warn","message":…}` writes a line to the log, and `{"type":"log-tail"}` is
+//!   answered with `{"type":"log-tail","text":…}`, its last lines.
+//! - `{"type":"luna-call","id":…,"uri":…,"payload":{…},"subscribe":…}` calls a Luna service and is answered with
+//!   `{"type":"luna-reply","id":…,"payload":{…}}`, once, or for each reply until `{"type":"luna-cancel","id":…}`.
+//! - `{"type":"video-window","width":…,"height":…}` letterboxes video of that size on the whole screen, and is
+//!   answered with `{"type":"video-window","id":…}`, the window a load names, or a null id where the TV has none.
+//! - `{"type":"loopback","url":…}` is answered with `{"type":"loopback","url":…}`, where the TV's player can fetch it.
 #[cfg(target_os = "linux")]
 fn main() {
     run::main();
@@ -13,18 +24,150 @@ fn main() {}
 mod run {
     extern crate emutls;
 
-    use browser::{App, Field, Folder, Setup};
+    use browser::{App, Field, Folder, Handle, Setup};
+    use serde_json::{Value, json};
+    use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-    use webos::{Keyboard, Tv, log_to, quit};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use webos::luna::{self, Subscription};
+    use webos::{Keyboard, Loopback, Tasks, Tv, VideoWindow, log_to, quit};
 
-    struct Host(Keyboard);
+    const OS_INFO: &str = "/var/run/nyx/os_info.json";
+    const LOG_TAIL_LINES: usize = 80;
+
+    type Started = Arc<OnceLock<Handle>>;
+
+    struct Host {
+        page: Started,
+        keyboard: Keyboard,
+        tasks: Tasks,
+        video: Arc<Mutex<Option<VideoWindow>>>,
+        screen: (u32, u32),
+        bus_names: Vec<String>,
+        subscriptions: Mutex<HashMap<u64, Subscription>>,
+        loopback: Mutex<Option<Loopback>>,
+        log: PathBuf,
+    }
+
+    fn post(page: &Started, message: Value) {
+        if let Some(page) = page.get() {
+            page.post(message.to_string());
+        }
+    }
+
+    impl Host {
+        fn call(&self, message: &Value) {
+            let id = message["id"].clone();
+            let uri = message["uri"].as_str().unwrap_or_default();
+            let payload = match &message["payload"] {
+                Value::Null => "{}".to_string(),
+                payload => payload.to_string(),
+            };
+            let page = self.page.clone();
+            let reply = move |text: &str| {
+                let payload = serde_json::from_str::<Value>(text).unwrap_or_default();
+                post(
+                    &page,
+                    json!({ "type": "luna-reply", "id": id, "payload": payload }),
+                );
+            };
+            let bus = match luna::open(&self.bus_names) {
+                Ok(bus) => bus,
+                Err(error) => {
+                    let failure = json!({ "returnValue": false, "errorText": error });
+                    return reply(&failure.to_string());
+                }
+            };
+            match (message["subscribe"].as_bool(), message["id"].as_u64()) {
+                (Some(true), Some(id)) => {
+                    let subscription = bus.subscribe(uri, &payload, reply);
+                    let ended = self.subscriptions.lock().unwrap().insert(id, subscription);
+                    if let Some(ended) = ended {
+                        bus.cancel(ended);
+                    }
+                }
+                _ => bus.call(uri, &payload, reply),
+            }
+        }
+
+        fn cancel(&self, message: &Value) {
+            let Some(id) = message["id"].as_u64() else {
+                return;
+            };
+            let subscription = self.subscriptions.lock().unwrap().remove(&id);
+            if let (Some(subscription), Ok(bus)) = (subscription, luna::open(&self.bus_names)) {
+                bus.cancel(subscription);
+            }
+        }
+
+        fn show_video(&self, message: &Value) {
+            let side = |name: &str| message[name].as_u64().unwrap_or(0) as u32;
+            let size = match (side("width"), side("height")) {
+                (0, _) | (_, 0) => self.screen,
+                size => size,
+            };
+            let (video, page, screen) = (self.video.clone(), self.page.clone(), self.screen);
+            self.tasks.run(move || {
+                let mut video = video.lock().unwrap();
+                if video.is_none() {
+                    match VideoWindow::open() {
+                        Ok(window) => *video = Some(window),
+                        Err(error) => log::warn!("no video window: {error}"),
+                    }
+                }
+                let id = video.as_ref().map(|window| {
+                    window.place(size, screen);
+                    window.id().to_string()
+                });
+                post(&page, json!({ "type": "video-window", "id": id }));
+            });
+        }
+
+        fn serve(&self, message: &Value) {
+            let url = message["url"].as_str().unwrap_or_default();
+            let mut loopback = self.loopback.lock().unwrap();
+            if loopback.is_none() {
+                match Loopback::open() {
+                    Ok(opened) => *loopback = Some(opened),
+                    Err(error) => log::warn!("no loopback: {error}"),
+                }
+            }
+            let url = match loopback.as_mut() {
+                Some(loopback) => loopback.playable(url),
+                None => url.to_string(),
+            };
+            post(&self.page, json!({ "type": "loopback", "url": url }));
+        }
+
+        fn log_tail(&self) {
+            let text = fs::read_to_string(&self.log).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            let tail = lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n");
+            post(&self.page, json!({ "type": "log-tail", "text": tail }));
+        }
+    }
 
     impl App for Host {
         fn on_message(&self, text: &str) {
-            if text.contains(r#""type":"exit""#) {
-                quit();
+            let Ok(message) = serde_json::from_str::<Value>(text) else {
+                return;
+            };
+            match message["type"].as_str().unwrap_or_default() {
+                "exit" => quit(),
+                "log" => {
+                    let line = message["message"].as_str().unwrap_or_default();
+                    match message["level"].as_str() {
+                        Some("warn" | "error") => log::warn!(target: "page", "{line}"),
+                        _ => log::info!(target: "page", "{line}"),
+                    }
+                }
+                "log-tail" => self.log_tail(),
+                "luna-call" => self.call(&message),
+                "luna-cancel" => self.cancel(&message),
+                "video-window" => self.show_video(&message),
+                "loopback" => self.serve(&message),
+                _ => {}
             }
         }
 
@@ -33,7 +176,7 @@ mod run {
         }
 
         fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool) {
-            self.0.on_field(field, shows_keyboard);
+            self.keyboard.on_field(field, shows_keyboard);
         }
 
         fn on_failed(&self, reason: &str) {
@@ -41,11 +184,11 @@ mod run {
         }
     }
 
-    /// A string's value in a flat JSON object.
-    fn field(json: &str, name: &str) -> Option<String> {
-        let after = json.split(&format!("\"{name}\"")).nth(1)?;
-        let value = after.split_once(':')?.1.trim_start().strip_prefix('"')?;
-        Some(value.split('"').next()?.to_string())
+    fn object(text: &str) -> Value {
+        serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}))
     }
 
     /// Where the app may write, which the TV gives no fixed place for.
@@ -67,10 +210,12 @@ mod run {
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
             .unwrap_or_default();
         let read = |name: &str| fs::read_to_string(here.join(name)).unwrap_or_default();
-        let page = read("page.json");
-        let id = field(&read("appinfo.json"), "id").unwrap_or_default();
+        let page_info = object(&read("page.json"));
+        let app_info = object(&read("appinfo.json"));
+        let id = app_info["id"].as_str().unwrap_or_default().to_string();
         let data = data_folder(&id);
-        log_to(&data.join("renderer.log"));
+        let log = data.join("renderer.log");
+        log_to(&log);
         let tv = match Tv::open(&id) {
             Ok(tv) => tv,
             Err(e) => {
@@ -81,16 +226,40 @@ mod run {
         let size = tv.size();
         let language = std::env::var("LANG").unwrap_or_default();
         let language = language.split('.').next().unwrap_or("en").replace('_', "-");
-        let handle = browser::start(Setup {
+        let start_script = read("start.js")
+            .replace("__APPINFO__", &app_info.to_string())
+            .replace(
+                "__OS_INFO__",
+                &object(&fs::read_to_string(OS_INFO).unwrap_or_default()).to_string(),
+            );
+        let started = Started::default();
+        let video = Arc::default();
+        let host = Host {
+            page: started.clone(),
+            keyboard: tv.keyboard(),
+            tasks: tv.tasks(),
+            video: Arc::clone(&video),
+            screen: size,
+            // What a native app's role lets it take on the bus, the second while the hub still holds the first
+            // for a process that died.
+            bus_names: vec![
+                format!("com.webos.media.client.{id}"),
+                format!("com.webos.media.client.{id}.{}", std::process::id()),
+            ],
+            subscriptions: Mutex::default(),
+            loopback: Mutex::default(),
+            log,
+        };
+        let page = browser::start(Setup {
             files: Arc::new(Folder(here.join("web"))),
-            app: Box::new(Host(tv.keyboard())),
+            app: Box::new(host),
             screen: tv.screen(),
             size,
             scale: size.1 as f32 / 720.0,
             pointer: tv.pointer(),
-            address: field(&page, "address").unwrap_or_default(),
-            start_script: read("start.js"),
-            port: field(&page, "port").unwrap_or_default(),
+            address: page_info["address"].as_str().unwrap_or_default().into(),
+            start_script,
+            port: page_info["port"].as_str().unwrap_or_default().into(),
             user_agent:
                 "Mozilla/5.0 (Web0S; Linux) AppleWebKit/537.36 (KHTML, like Gecko) AIOStreams"
                     .into(),
@@ -101,7 +270,10 @@ mod run {
             is_see_through: true,
             flags: String::new(),
         });
-        tv.run(&handle);
-        handle.stop();
+        let _ = started.set(page.clone());
+        tv.run(&page);
+        page.stop();
+        video.lock().unwrap().take();
+        luna::close();
     }
 }
