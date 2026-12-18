@@ -55,6 +55,7 @@ for target in "$@"; do
         use_sysroot=true
         sysroot=\"${SYSROOT:?linux-arm takes SYSROOT}\"
         cc_wrapper=\"$here/emulated-tls.sh\"
+        use_glib=false
       "
       # Chromium names the hard-float triple, whose libraries an armel sysroot doesn't have.
       sed -i 's/--target=arm-linux-gnueabihf/--target=arm-linux-gnueabi/' build/config/compiler/BUILD.gn
