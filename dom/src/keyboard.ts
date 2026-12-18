@@ -19,6 +19,9 @@ function type(field: HTMLInputElement, text: string) {
 
 /** The focused field, as the app last heard. */
 let told: HTMLInputElement | null = null;
+/** While Enter is handled, the field it focuses, which asks for the keyboard unless its handlers leave it read-only. */
+let enter: { field?: HTMLInputElement } | null = null;
+let asked: HTMLInputElement | null = null;
 
 function tellOfField(field: HTMLInputElement, showsKeyboard: boolean) {
   told = field;
@@ -27,7 +30,9 @@ function tellOfField(field: HTMLInputElement, showsKeyboard: boolean) {
 }
 
 document.addEventListener('focusin', ({ target }: Event) => {
-  if (isField(target)) tellOfField(target, false);
+  if (!isField(target)) return;
+  tellOfField(target, false);
+  if (enter) enter.field = target;
 }, true);
 /** Tells the app once its field isn't the focused one any more, which an event doesn't always say. */
 export function checkField(): void {
@@ -49,7 +54,14 @@ expose({
     const event = new KeyboardEvent(isDown ? 'keydown' : 'keyup', { ...about, bubbles: true, cancelable: true, composed: true });
     event.isTrusted = true;
     wake();
-    return document.activeElement.dispatchEvent(event) ? 1 : 0;
+    const press: typeof enter = key === 'Enter' && isDown && !repeats ? {} : null;
+    enter = press;
+    const result = document.activeElement.dispatchEvent(event) ? 1 : 0;
+    enter = null;
+    const field = press?.field;
+    asked = field === document.activeElement && !field.hasAttribute('readonly') ? field : null;
+    if (asked) tellOfField(asked, true);
+    return result;
   },
 
   hostKeyDefault(key: string, _keyCode: number, isDown: number, repeats: number) {
@@ -59,7 +71,7 @@ expose({
       if (key === 'Enter' && !repeats) element.click();
       return;
     }
-    if (key === 'Enter') tellOfField(element, true);
+    if (key === 'Enter' && element !== asked) tellOfField(element, true);
     else if (key === 'Backspace') type(element, [...element.value].slice(0, -1).join(''));
     else if (key.length === 1) type(element, element.value + key);
   },
