@@ -32,6 +32,9 @@ enum Source {
     File,
     /// What the page drew on a canvas, which can't be read again.
     Drawn(Arc<Vec<u8>>),
+    /// What the display draws on a canvas itself.
+    #[cfg(feature = "libass")]
+    Surface,
 }
 
 struct Entry {
@@ -202,15 +205,27 @@ impl Pictures {
 
     /// Names what is on a canvas now, in place of what was there before.
     pub fn take_canvas(&self, node: u32, size: (u32, u32), rgba: Vec<u8>) -> String {
+        self.name_canvas(node, size, Source::Drawn(Arc::new(rgba)))
+            .0
+    }
+
+    /// Names a canvas that the display draws on, with the key it knows the picture by.
+    #[cfg(feature = "libass")]
+    pub fn take_surface(&self, node: u32, size: (u32, u32)) -> (String, u64) {
+        self.name_canvas(node, size, Source::Surface)
+    }
+
+    fn name_canvas(&self, node: u32, size: (u32, u32), source: Source) -> (String, u64) {
         let mut store = self.store.lock().unwrap();
         let name = format!("canvas/{node}/{}", store.next_key);
-        store.add(&name, size, Source::Drawn(Arc::new(rgba)));
+        store.add(&name, size, source);
+        let key = store.keys[&name];
         if let Some(old) = self.canvases.lock().unwrap().insert(node, name.clone())
             && let Some(key) = store.keys.remove(&old)
         {
             store.entries.remove(&key);
         }
-        name
+        (name, key)
     }
 
     /// Decodes a picture for the page to read, at most `widest` across.
@@ -283,6 +298,10 @@ impl paint::Pictures for Pictures {
     fn take(&self, key: u64, size: (u32, u32), blur: f32) -> Option<Pixels> {
         let mut store = self.store.lock().unwrap();
         let entry = store.entries.get_mut(&key)?;
+        #[cfg(feature = "libass")]
+        if let Source::Surface = entry.source {
+            return None;
+        }
         if let Source::Drawn(rgba) = &entry.source {
             let is_opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
             return Some(Pixels {

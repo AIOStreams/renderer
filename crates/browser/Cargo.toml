@@ -11,8 +11,11 @@ publish.workspace = true
 inspect = []
 # Draws with the system's fonts where the page's own lack a character.
 system-fonts = ["document/system-fonts"]
+# Lets pages draw ASS subtitles with libass, on canvases they get a `libass` context for.
+libass = ["paint/subtitles", "dep:subtitles"]
 
 [dependencies]
+subtitles = { workspace = true, optional = true }
 document.workspace = true
 paint.workspace = true
 script.workspace = true

@@ -1,9 +1,10 @@
 /*
- * node scripts/android.mjs [--inspect] [--check] [abi...]
+ * node scripts/android.mjs [--inspect] [--libass] [--check] [abi...]
  *
  * Builds the native libraries into android/src/main/jniLibs, which Gradle packages. They need V8 in
  * v8/prebuilt, from v8/build.sh or a release. --inspect adds the port that scripts can be sent to,
- * --check only checks that the code compiles.
+ * --libass lets pages draw subtitles with the app's own libass.so, from LIBASS_DIR/<abi>, --check
+ * only checks that the code compiles.
  */
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
@@ -15,11 +16,12 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const MIN_API = 24;
 const TARGETS = {
   'arm64-v8a': { rust: 'aarch64-linux-android', clang: 'aarch64-linux-android' },
-  // The one named armv7 has no NEON, whose intrinsics the zune crates' JPEG decoding uses and stable Rust holds back.
+  // The one named armv7 has no NEON, whose intrinsics the zune crates' JPEG decoding and the painter's subtitle
+  // blending use and stable Rust holds back.
   'armeabi-v7a': {
     rust: 'thumbv7neon-linux-androideabi',
     clang: 'armv7a-linux-androideabi',
-    env: { RUSTC_BOOTSTRAP: 'zune_core,zune_jpeg' },
+    env: { RUSTC_BOOTSTRAP: 'zune_core,zune_jpeg,paint' },
   },
   x86_64: { rust: 'x86_64-linux-android', clang: 'x86_64-linux-android' },
 };
@@ -60,8 +62,10 @@ for (const abi of abis) {
     [`AR_${rust}`]: join(bin, `llvm-ar${program}`),
   };
   const isCheck = options.includes('--check');
-  const features = options.includes('--inspect') ? ['--features', 'inspect'] : [];
-  run('cargo', [isCheck ? 'check' : 'build', '--release', '--package', 'android', '--target', rust, ...features], root, env);
+  const features = ['inspect', 'libass'].filter((feature) => options.includes(`--${feature}`));
+  if (features.includes('libass')) env.LIBASS_DIR = join(process.env.LIBASS_DIR ?? '', abi);
+  const featureArgs = features.length ? ['--features', features.join(',')] : [];
+  run('cargo', [isCheck ? 'check' : 'build', '--release', '--package', 'android', '--target', rust, ...featureArgs], root, env);
   if (isCheck) continue;
 
   const to = join(root, 'android/src/main/jniLibs', abi);

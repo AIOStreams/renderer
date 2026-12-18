@@ -77,6 +77,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
+name = "ass"
+version = "0.1.0"
+
+[[package]]
 name = "atomic_refcell"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -252,6 +256,7 @@ dependencies = [
  "paint",
  "rusqlite",
  "script",
+ "subtitles",
  "tokio",
  "tokio-tungstenite",
  "ureq",
@@ -1508,6 +1513,7 @@ dependencies = [
  "log",
  "peniko",
  "skrifa",
+ "subtitles",
  "swash",
  "tiny-skia",
 ]
@@ -2367,6 +2373,13 @@ dependencies = [
  "to_shmem",
  "to_shmem_derive",
  "url",
+]
+
+[[package]]
+name = "subtitles"
+version = "0.1.0"
+dependencies = [
+ "ass",
 ]
 
 [[package]]

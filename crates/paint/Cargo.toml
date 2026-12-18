@@ -6,7 +6,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Draws libass's subtitles into pictures that the scene shows.
+subtitles = ["dep:subtitles"]
+
 [dependencies]
+subtitles = { workspace = true, optional = true }
 anyrender.workspace = true
 glow.workspace = true
 kurbo.workspace = true

@@ -216,11 +216,15 @@ export class HTMLMetaElement extends HTMLElement {}
 reflect(HTMLMetaElement, { name: 'name', content: 'content' });
 
 export class HTMLCanvasElement extends HTMLElement {
-  /** Set while it has been drawn on but has no copy. */
+  /** Set while it has been drawn on but has no copy, or while its context is the host's. */
   onCopy?: () => void;
+  onResize?: () => void;
   override copy() {
     super.copy();
     this.onCopy?.();
+  }
+  protected override attributeChanged(name: string) {
+    if (name === 'width' || name === 'height') this.onResize?.();
   }
   get width(): number {
     return Number.parseInt(this.getAttribute('width') ?? '', 10) || 300;

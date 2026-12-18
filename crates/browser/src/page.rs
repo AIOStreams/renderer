@@ -53,6 +53,10 @@ pub struct Page {
     pub began: Instant,
     pub stats: FrameStats,
     pub is_reloading: bool,
+    #[cfg(feature = "libass")]
+    pub subtitles: crate::subtitles::Layers,
+    #[cfg(feature = "libass")]
+    pub wake_display: Arc<dyn Fn() + Send + Sync>,
     #[cfg(feature = "inspect")]
     pub reply: String,
 }
@@ -135,6 +139,8 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         files: setup.files.clone(),
         pictures: pictures.clone(),
     });
+    #[cfg(feature = "libass")]
+    let subtitles = crate::subtitles::Layers::default();
     let mut view = View {
         display: Display::new(
             setup.screen,
@@ -142,6 +148,8 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             setup.is_see_through,
             setup.cache.join("programs"),
             handle.clone(),
+            #[cfg(feature = "libass")]
+            subtitles.clone(),
         ),
         recorder: Recorder::default(),
         size: setup.size,
@@ -183,6 +191,10 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             began,
             stats: FrameStats::default(),
             is_reloading: false,
+            #[cfg(feature = "libass")]
+            subtitles: subtitles.clone(),
+            #[cfg(feature = "libass")]
+            wake_display: Arc::new(view.display.waker()),
             #[cfg(feature = "inspect")]
             reply: String::new(),
             handle: handle.clone(),
@@ -217,6 +229,8 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         );
         let end = page.run_until_over(&mut view, &from);
         script.call(c"hostStop", &[]);
+        #[cfg(feature = "libass")]
+        subtitles.close_all();
         PAGE.set(None);
         view.recorder.start_over();
         script.free();

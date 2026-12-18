@@ -10,6 +10,8 @@ mod page;
 mod pictures;
 mod saved;
 mod sockets;
+#[cfg(feature = "libass")]
+mod subtitles;
 mod threads;
 mod trace;
 

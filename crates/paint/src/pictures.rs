@@ -26,10 +26,14 @@ pub trait Pictures {
 
 /// A picture as the scene names it. Those the host decodes have a key for their data.
 pub(crate) fn id_of(data: &peniko::Blob<u8>) -> u64 {
-    key_of(data.data()).map_or(data.id(), |key| key | HOSTED)
+    key_of(data.data()).map_or(data.id(), hosted_id)
 }
 
 const HOSTED: u64 = 1 << 63;
+
+pub(crate) fn hosted_id(key: u64) -> u64 {
+    key | HOSTED
+}
 
 /// A blurred picture is another one to the GPU.
 pub(crate) fn blurred_id(id: u64, blur: f32) -> u64 {

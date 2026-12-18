@@ -53,6 +53,22 @@ interface Host {
   showCanvas(node: number, width: number, height: number, rgba: Uint8ClampedArray): string;
   /** As a PNG. */
   encodePicture(width: number, height: number, rgba: Uint8ClampedArray): Uint8Array;
+  /** Starts libass for a canvas, or gives it another size; the picture it shows, unless libass can't start. Only in hosts with libass, as are the other `ass` calls. */
+  assOpen?(node: number, width: number, height: number): string | undefined;
+  /** A track's header, whose events come by `assEvents`, or a whole script. */
+  assTrack?(node: number, data: Uint8Array, isWhole: boolean): void;
+  /** Events as Matroska carries them, a line each, with a start and a duration each in ms. */
+  assEvents?(node: number, lines: string, times: Float64Array): void;
+  assFont?(node: number, name: string, data: Uint8Array): void;
+  /** `video` (width, height), `frameRate`, `delay` in ms, `linePosition` in percent from the bottom, `fontScale` or `threads`. */
+  assSet?(node: number, name: string, value: number, other?: number): void;
+  /** `none`, `scale` or `force`, with colours as libass takes them. */
+  assStyle?(node: number, how: string, color: number, outlineColor: number, backColor: number, outline: number, shadow: number, borderStyle: number, bold: boolean): void;
+  /** Where the video is, in ms, and how fast it moves: 0 while paused. */
+  assClock?(node: number, positionMs: number, rate: number): void;
+  assClose?(node: number): void;
+  /** Whether the GPU draws them from their masks, or the CPU blends them. */
+  assOnGpu?(onGpu: boolean): void;
   connect(id: number, url: string): void;
   send(id: number, text: string): void;
   disconnect(id: number): void;

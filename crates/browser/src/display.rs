@@ -1,6 +1,8 @@
 //! Shows what the page records, on a thread of its own, so that what moves by itself goes on while the
 //! page is busy.
 use crate::pictures::Pictures;
+#[cfg(feature = "libass")]
+use crate::subtitles::Layers;
 use crate::threads::{DISPLAY, set_priority};
 use crate::trace::section;
 use crate::{Handle, Message, Screen, Window};
@@ -21,6 +23,9 @@ enum Order {
     /// With when the clock of its motions began.
     Show(Box<Recording>, Instant),
     SeeThrough(bool),
+    /// A picture is ready that it may be waiting for.
+    #[cfg(feature = "libass")]
+    Wake,
     #[cfg(feature = "inspect")]
     Capture(Sender<Option<Captured>>),
 }
@@ -52,6 +57,7 @@ impl Display {
         is_see_through: bool,
         programs: PathBuf,
         page: Handle,
+        #[cfg(feature = "libass")] subtitles: Layers,
     ) -> Self {
         let (to, from) = channel();
         let stats: Arc<Mutex<FrameStats>> = Default::default();
@@ -59,6 +65,10 @@ impl Display {
             screen,
             painter: None,
             pictures,
+            #[cfg(feature = "libass")]
+            subtitles,
+            #[cfg(feature = "libass")]
+            subtitles_due: None,
             is_see_through,
             programs,
             is_attached: false,
@@ -115,6 +125,12 @@ impl Display {
         self.order(Order::SeeThrough(is_see_through));
     }
 
+    #[cfg(feature = "libass")]
+    pub fn waker(&self) -> impl Fn() + Send + 'static {
+        let to = self.to.clone().unwrap();
+        move || drop(to.send(Order::Wake))
+    }
+
     /// Of the last frame.
     pub fn stats(&self) -> FrameStats {
         self.stats.lock().unwrap().clone()
@@ -132,6 +148,10 @@ struct Shown {
     screen: Box<dyn Screen>,
     painter: Option<Painter>,
     pictures: Pictures,
+    #[cfg(feature = "libass")]
+    subtitles: Layers,
+    #[cfg(feature = "libass")]
+    subtitles_due: Option<Instant>,
     is_see_through: bool,
     programs: PathBuf,
     is_attached: bool,
@@ -177,13 +197,18 @@ impl Shown {
         let Some(painter) = painter else {
             return Duration::MAX;
         };
-        if self.is_moving || section(c"ahead", || painter.work_ahead()) {
+        let rest = if self.is_moving || section(c"ahead", || painter.work_ahead()) {
             Duration::ZERO
         } else if self.is_waiting {
             LOOK
         } else {
             Duration::MAX
+        };
+        #[cfg(feature = "libass")]
+        if let Some(due) = self.subtitles_due {
+            return rest.min(due.saturating_duration_since(Instant::now()));
         }
+        rest
     }
 
     fn take(&mut self, order: Order) {
@@ -217,6 +242,8 @@ impl Shown {
                 }
                 self.is_due = true;
             }
+            #[cfg(feature = "libass")]
+            Order::Wake => {}
             #[cfg(feature = "inspect")]
             Order::Capture(done) => {
                 self.capture = Some(done);
@@ -243,6 +270,15 @@ impl Shown {
         let Some(painter) = &mut self.painter else {
             return;
         };
+        // Before the pictures are fetched, as a layer's surface is one of them.
+        #[cfg(feature = "libass")]
+        {
+            let (is_changed, due) = section(c"subtitles", || {
+                self.subtitles.show(painter, Instant::now())
+            });
+            self.subtitles_due = due;
+            self.is_due |= is_changed;
+        }
         let fetched = section(c"fetch", || painter.fetch(&self.pictures));
         self.is_waiting = fetched.is_waiting;
         if !self.is_due && !self.is_moving && !fetched.is_any_new {

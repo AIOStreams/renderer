@@ -2,9 +2,12 @@
 use blitz_dom::{BULLET_FONT, FontContext};
 use parley::fontique::{
     Blob, Collection, CollectionOptions, FamilyId, FontInfoOverride, GenericFamily, Script,
-    SourceCache,
+    SourceCache, SourceKind,
 };
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+pub static SANS_SERIF: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Families to try for a script, the best first. The system's own list leaves many of them out.
 const FOR_SCRIPTS: &[(&[u8; 4], &[&str])] = &[
@@ -92,9 +95,19 @@ pub fn system() -> FontContext {
         found.extend(&symbols);
         fonts.set_fallbacks(script, found.into_iter());
     }
+    SANS_SERIF.get_or_init(|| sans_serif(&mut fonts));
     FontContext {
         collection: fonts,
         source_cache: SourceCache::new_shared(),
+    }
+}
+
+fn sans_serif(fonts: &mut Collection) -> Option<PathBuf> {
+    let id = fonts.generic_families(GenericFamily::SansSerif).next()?;
+    let family = fonts.family(id)?;
+    match &family.default_font()?.source().kind {
+        SourceKind::Path(path) => Some(path.to_path_buf()),
+        SourceKind::Memory(_) => None,
     }
 }
 

@@ -27,6 +27,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The system's sans-serif font file, once a page has started.
+pub fn sans_serif_file() -> Option<std::path::PathBuf> {
+    #[cfg(feature = "system-fonts")]
+    return fonts::SANS_SERIF.get().cloned().flatten();
+    #[cfg(not(feature = "system-fonts"))]
+    None
+}
+
 /// Times closer than this many ms are the same.
 const SAME: f64 = 1e-3;
 /// In ms.

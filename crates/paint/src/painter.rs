@@ -2,6 +2,8 @@ use crate::drawing::{PictureUse, Vertex};
 use crate::frame::{Batch, Clock, Frame, Pane};
 use crate::gl::{bytes_of, fill, texture};
 use crate::offscreen::{Offscreen, Part, View};
+#[cfg(feature = "subtitles")]
+use crate::pictures::hosted_id;
 use crate::pictures::{Pictures, key_of, premultiplied};
 use crate::programs::Programs;
 use crate::recorder::{Patch, Recording};
@@ -45,6 +47,8 @@ struct Held {
     is_opaque: bool,
     bytes: usize,
     used: u64,
+    /// Drawn here, as subtitles are: never decoded again or let go of.
+    is_surface: bool,
 }
 
 #[derive(Default)]
@@ -112,6 +116,10 @@ pub struct Painter {
     /// What the screen is cleared to.
     backdrop: [f32; 4],
     is_see_through: bool,
+    #[cfg(feature = "subtitles")]
+    subtitles: crate::subtitles::Subtitles,
+    #[cfg(feature = "subtitles")]
+    surfaces: HashMap<u64, crate::subtitles::Surface>,
 }
 
 impl Painter {
@@ -155,6 +163,10 @@ impl Painter {
                 generation: 0,
                 backdrop: [0.0; 4],
                 is_see_through,
+                #[cfg(feature = "subtitles")]
+                subtitles: crate::subtitles::Subtitles::new(folder.clone()),
+                #[cfg(feature = "subtitles")]
+                surfaces: HashMap::new(),
                 gl,
             })
         }
@@ -302,6 +314,9 @@ impl Painter {
             let needed = picture.drawn.0.min(picture.width);
             if let Some(held) = self.pictures.get_mut(&id) {
                 held.used = self.frames;
+                if held.is_surface {
+                    continue;
+                }
                 let is_large_enough = held.blur > 0.0 || held.width * 5 / 4 >= needed;
                 if held.blur == picture.blur && is_large_enough {
                     continue;
@@ -346,6 +361,7 @@ impl Painter {
                     is_opaque,
                     bytes: rgba.len(),
                     used: self.frames,
+                    is_surface: false,
                 };
                 if let Some(old) = self.pictures.insert(id, held) {
                     self.gl.delete_texture(old.texture);
@@ -363,7 +379,11 @@ impl Painter {
         let mut held = self.held();
         while held > PICTURE_BUDGET {
             let weight = |p: &Held| (self.frames - p.used) * p.bytes as u64;
-            let heaviest = self.pictures.iter().max_by_key(|(_, p)| weight(p));
+            let heaviest = self
+                .pictures
+                .iter()
+                .filter(|(_, p)| !p.is_surface)
+                .max_by_key(|(_, p)| weight(p));
             let Some((&id, _)) = heaviest.filter(|(_, p)| p.used + 2 < self.frames) else {
                 return;
             };
@@ -595,6 +615,52 @@ impl Painter {
         }
     }
 }
+
+#[cfg(feature = "subtitles")]
+impl Painter {
+    /// Subtitles shown as the picture the host keys `key`, `size` large, until they are closed.
+    pub fn open_subtitles(&mut self, key: u64, size: (u32, u32)) {
+        let id = hosted_id(key);
+        if self.surfaces.get(&id).is_some_and(|s| s.size == size) {
+            return;
+        }
+        self.close_subtitles(key);
+        let Ok(surface) = (unsafe { crate::subtitles::Surface::new(&self.gl, size) }) else {
+            return;
+        };
+        let held = Held {
+            texture: surface.texture,
+            width: size.0,
+            blur: 0.0,
+            is_opaque: false,
+            bytes: size.0 as usize * size.1 as usize * 4,
+            used: self.frames,
+            is_surface: true,
+        };
+        self.pictures.insert(id, held);
+        self.surfaces.insert(id, surface);
+    }
+
+    /// In place of what they showed. `retired` names masks gone for good.
+    pub fn show_subtitles(&mut self, key: u64, picture: &subtitles::Picture, retired: &[u64]) {
+        if let Some(surface) = self.surfaces.get(&hosted_id(key)) {
+            unsafe { self.subtitles.draw(&self.gl, surface, picture, retired) };
+        }
+    }
+
+    pub fn close_subtitles(&mut self, key: u64) {
+        let id = hosted_id(key);
+        if let Some(surface) = self.surfaces.remove(&id) {
+            self.pictures.remove(&id);
+            unsafe { surface.delete(&self.gl) };
+        }
+    }
+
+    pub fn draw_subtitles_on_gpu(&mut self, on_gpu: bool) {
+        unsafe { self.subtitles.set_on_gpu(&self.gl, on_gpu) };
+    }
+}
+
 /// Where the vertex shader puts pixels for the whole screen, whose rows OpenGL counts from the bottom.
 fn screen(width: u32, height: u32) -> [f32; 4] {
     [2.0 / width as f32, -2.0 / height as f32, -1.0, 1.0]

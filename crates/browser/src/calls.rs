@@ -8,6 +8,8 @@ use document::{Phase, Span};
 use script::{Arg, Call, RawCall};
 use std::ffi::c_int;
 use std::io::Read;
+#[cfg(feature = "libass")]
+use subtitles::{Order, Override, Style};
 use url::{Url, quirks};
 
 /// The widest a picture is decoded for the page to read.
@@ -111,6 +113,38 @@ pub const ALL: &[(&str, Handler)] = &[
     }),
     ("send", |p, c| p.sockets.send(c.node(0), c.text(1).into())),
     ("disconnect", |p, c| p.sockets.close(c.node(0))),
+    // Subtitles
+    #[cfg(feature = "libass")]
+    ("assOpen", ass_open),
+    #[cfg(feature = "libass")]
+    ("assTrack", |p, c| {
+        let data = c.bytes(1).to_vec();
+        let order = if c.flag(2) {
+            Order::Read(data)
+        } else {
+            Order::Open(data)
+        };
+        p.subtitles.order(c.node(0), order)
+    }),
+    #[cfg(feature = "libass")]
+    ("assEvents", ass_events),
+    #[cfg(feature = "libass")]
+    ("assFont", |p, c| {
+        let font = (c.text(1).to_string(), c.bytes(2).to_vec());
+        p.subtitles.order(c.node(0), Order::Fonts(vec![font]))
+    }),
+    #[cfg(feature = "libass")]
+    ("assSet", ass_set),
+    #[cfg(feature = "libass")]
+    ("assStyle", ass_style),
+    #[cfg(feature = "libass")]
+    ("assClock", |p, c| {
+        p.subtitles.set_clock(c.node(0), c.number(1), c.number(2))
+    }),
+    #[cfg(feature = "libass")]
+    ("assClose", |p, c| p.subtitles.close(c.node(0))),
+    #[cfg(feature = "libass")]
+    ("assOnGpu", |p, c| p.subtitles.draw_on_gpu(c.flag(0))),
     // What is saved
     ("storage", storage),
     ("setStorage", |p, c| {
@@ -331,6 +365,68 @@ fn show_canvas(page: &mut Page, call: &Call) {
         .take_canvas(node, size, call.bytes(3).to_vec());
     page.document.set_attribute(node, "src", Some(&name));
     call.give_text(&name);
+}
+
+#[cfg(feature = "libass")]
+fn ass_open(page: &mut Page, call: &Call) {
+    let node = call.node(0);
+    let size = (call.number(1) as u32, call.number(2) as u32);
+    let (name, key) = page.pictures.take_surface(node, size);
+    let wake = page.wake_display.clone();
+    if page.subtitles.open(node, key, size, move || wake()) {
+        page.document.set_attribute(node, "src", Some(&name));
+        call.give_text(&name);
+    }
+}
+
+#[cfg(feature = "libass")]
+fn ass_events(page: &mut Page, call: &Call) {
+    let times = call
+        .bytes(2)
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|t| f64::from_le_bytes(*t) as i64);
+    let times: Vec<i64> = times.collect();
+    let lines = call.text(1).split('\n').zip(times.as_chunks::<2>().0);
+    let events =
+        lines.map(|(line, &[start, duration])| (line.as_bytes().to_vec(), start, duration));
+    page.subtitles
+        .order(call.node(0), Order::Events(events.collect()));
+}
+
+#[cfg(feature = "libass")]
+fn ass_set(page: &mut Page, call: &Call) {
+    let (a, b) = (call.number(2), call.number(3));
+    let order = match call.text(1) {
+        "video" => Order::VideoSize(a as i32, b as i32),
+        "frameRate" => Order::FrameRate(a),
+        "delay" => Order::Delay(a),
+        "linePosition" => Order::LinePosition(a),
+        "fontScale" => Order::FontScale(a),
+        "threads" => Order::Threads(a as i32),
+        _ => return,
+    };
+    page.subtitles.order(call.node(0), order);
+}
+
+#[cfg(feature = "libass")]
+fn ass_style(page: &mut Page, call: &Call) {
+    let how = match call.text(1) {
+        "force" => Override::Force,
+        "scale" => Override::Scale,
+        _ => Override::None,
+    };
+    let style = Style {
+        color: call.number(2) as u32,
+        outline_color: call.number(3) as u32,
+        back_color: call.number(4) as u32,
+        outline: call.number(5),
+        shadow: call.number(6),
+        border_style: call.number(7) as i32,
+        bold: call.flag(8),
+    };
+    page.subtitles.order(call.node(0), Order::Style(how, style));
 }
 
 fn encode_picture(_: &mut Page, call: &Call) {

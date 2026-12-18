@@ -1,5 +1,9 @@
 //! Draws AnyRender scenes with OpenGL ES 3, as batches of textured quads. Only masks and what a glass
 //! shows are drawn offscreen. A [`Recorder`] and the [`Painter`] it records for can be on different threads.
+#![cfg_attr(
+    all(feature = "subtitles", target_arch = "arm", target_feature = "neon"),
+    feature(stdarch_arm_neon_intrinsics)
+)]
 mod atlas;
 mod clips;
 mod drawing;
@@ -16,6 +20,8 @@ mod ramps;
 mod recorder;
 mod scene;
 mod shapes;
+#[cfg(feature = "subtitles")]
+mod subtitles;
 mod tint;
 
 pub use painter::{Fetched, FrameStats, Hole, Painter};

@@ -159,11 +159,103 @@ export class CanvasRenderingContext2D {
   }
 }
 
-const contexts = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+export interface AssEvent {
+  /** As Matroska carries it: `ReadOrder, Layer, Style, Name, ..., Text`. */
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+/** How the user's look replaces a script's own, with colours as libass takes them: RGBA, the alpha counting transparency. */
+export interface AssStyle {
+  how: 'none' | 'scale' | 'force';
+  color: number;
+  outlineColor: number;
+  backColor: number;
+  outline: number;
+  shadow: number;
+  borderStyle: number;
+  bold: boolean;
+}
+
+/** Subtitles that libass draws in the host, at the canvas's size, as the video's clock reaches them. */
+export class LibassContext {
+  #opened = '';
+  /** What was asked before the canvas was in the document. */
+  #waiting: ((node: number) => void)[] = [];
+  constructor(readonly canvas: HTMLCanvasElement) {
+    canvas.onCopy = canvas.onResize = () => this.#open();
+  }
+  #open(): number {
+    const { number, width, height } = this.canvas;
+    if (!number) return 0;
+    const opened = `${number} ${width} ${height}`;
+    if (opened !== this.#opened) {
+      this.#opened = opened;
+      this.canvas.picture = host.assOpen!(number, width, height) ?? '';
+      wake();
+    }
+    for (const order of this.#waiting.splice(0)) order(number);
+    return number;
+  }
+  #order(order: (node: number) => void) {
+    const node = this.#open();
+    if (node) order(node);
+    else this.#waiting.push(order);
+  }
+  /** A track's header, whose events come by `addEvents`, or a whole script. */
+  setTrack(data: Uint8Array, isWhole = false) {
+    this.#order((node) => host.assTrack!(node, data, isWhole));
+  }
+  addEvents(events: AssEvent[]) {
+    const times = new Float64Array(events.flatMap((e) => [e.startMs, e.endMs - e.startMs]));
+    const lines = events.map((e) => e.text.replaceAll('\n', '\\N')).join('\n');
+    this.#order((node) => host.assEvents!(node, lines, times));
+  }
+  addFonts(fonts: Uint8Array[]) {
+    for (const [i, font] of fonts.entries()) this.#order((node) => host.assFont!(node, `font${i}`, font));
+  }
+  /** Which a script's sizes and its lines' times go by. */
+  setVideo(width: number, height: number, frameRate: number) {
+    this.#order((node) => {
+      host.assSet!(node, 'video', width, height);
+      host.assSet!(node, 'frameRate', frameRate);
+    });
+  }
+  /** Shows the lines this much later. */
+  setDelay(ms: number) {
+    this.#order((node) => host.assSet!(node, 'delay', ms));
+  }
+  /** Percent of the height from the bottom where lines the script leaves unplaced sit. */
+  setLinePosition(percent: number) {
+    this.#order((node) => host.assSet!(node, 'linePosition', percent));
+  }
+  setFontScale(scale: number) {
+    this.#order((node) => host.assSet!(node, 'fontScale', scale));
+  }
+  setStyle(s: AssStyle) {
+    this.#order((node) => host.assStyle!(node, s.how, s.color, s.outlineColor, s.backColor, s.outline, s.shadow, s.borderStyle, s.bold));
+  }
+  /** Where the video is and how fast it moves: 0 while paused. Lines move on with it until it's set again. */
+  setClock(positionMs: number, rate: number) {
+    this.#order((node) => host.assClock!(node, positionMs, rate));
+  }
+  close() {
+    if (this.canvas.number && this.#opened) host.assClose!(this.canvas.number);
+    this.#opened = '';
+    this.#waiting = [];
+    this.canvas.onCopy = this.canvas.onResize = undefined;
+    contexts.delete(this.canvas);
+  }
+}
+
+const contexts = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D | LibassContext>();
 Object.assign(HTMLCanvasElement.prototype, {
   getContext(this: HTMLCanvasElement, kind: string) {
-    if (kind !== '2d') return null;
-    const context = contexts.get(this) ?? new CanvasRenderingContext2D(this);
+    const make = kind === '2d' ? CanvasRenderingContext2D : kind === 'libass' && host.assOpen ? LibassContext : null;
+    if (!make) return null;
+    const context = contexts.get(this) ?? new make(this);
+    if (!(context instanceof make)) return null;
     contexts.set(this, context);
     return context;
   },

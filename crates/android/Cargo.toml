@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [features]
 inspect = ["browser/inspect"]
+libass = ["browser/libass"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 browser = { workspace = true, features = ["system-fonts"] }
