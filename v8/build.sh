@@ -93,7 +93,14 @@ for target in "$@"; do
   mkdir -p "$out/${abis[$target]}"
   cp "out/$target/libscript.so" "$out/${abis[$target]}/"
   if [ "$target" = linux-arm ]; then
-    ! readelf -lW "out/$target/libscript.so" | grep -q ' TLS ' || { echo "libscript.so has thread-local storage" >&2; exit 1; }
-    readelf -VW "out/$target/libscript.so" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+    lib="$out/${abis[$target]}/libscript.so"
+    ! readelf -lW "$lib" | grep -q ' TLS ' || { echo "libscript.so has thread-local storage" >&2; exit 1; }
+    # The toolchain's only ARM builtins have the linker mark the library hard-float, though they pass
+    # arguments in core registers. The TVs' loaders refuse a hard-float library.
+    if readelf -h "$lib" | grep -q 'hard-float ABI'; then
+      printf '\x02' | dd of="$lib" bs=1 seek=37 conv=notrunc status=none
+    fi
+    readelf -h "$lib" | grep -q 'soft-float ABI' || { echo "libscript.so is not soft-float" >&2; exit 1; }
+    readelf -VW "$lib" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
   fi
 done
