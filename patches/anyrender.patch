@@ -1,5 +1,5 @@
 diff --git a/crates/anyrender/src/lib.rs b/crates/anyrender/src/lib.rs
-index 0f2b5c5..461dbf7 100644
+index 0f2b5c5..973dd0e 100644
 --- a/crates/anyrender/src/lib.rs
 +++ b/crates/anyrender/src/lib.rs
 @@ -55,6 +55,8 @@ mod shapes;
@@ -11,7 +11,17 @@ index 0f2b5c5..461dbf7 100644
  mod null_backend;
  pub use null_backend::*;
  pub mod recording;
-@@ -302,6 +304,25 @@ pub trait PaintScene: RenderContext {
+@@ -196,6 +198,9 @@ pub fn render_to_buffer<R: ImageRenderer, F: FnOnce(&mut R::ScenePainter<'_>)>(
+     buf
+ }
+ 
++/// Stands for `currentColor`, drawn in what [`PaintScene::set_current_color`] gives.
++pub const CURRENT_COLOR: Color = Color::from_rgb8(0x01, 0xfe, 0x03);
++
+ /// Abstraction for drawing a 2D scene
+ pub trait PaintScene: RenderContext {
+     /// Removes all content from the scene
+@@ -302,6 +307,31 @@ pub trait PaintScene: RenderContext {
  
      // --- Provided methods
  
@@ -33,6 +43,12 @@ index 0f2b5c5..461dbf7 100644
 +    }
 +
 +    fn end_moving(&mut self) {}
++
++    /// Draws solid [`CURRENT_COLOR`] in `color`, its alpha multiplied by `color`'s, until given `None`. A
++    /// scene that leaves this out draws it as it is.
++    fn set_current_color(&mut self, color: Option<Color>) {
++        let _ = color;
++    }
 +
      /// Append a recorded Scene Fragment to the current scene
      fn append_scene(&mut self, scene: Scene, scene_transform: Affine) {

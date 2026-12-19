@@ -12,7 +12,7 @@ use crate::shapes::{Rounded, is_closed, is_upright, rounded, rounded_outline, sc
 use crate::tint::Tint;
 use anyrender::filters::FilterEffect;
 use anyrender::{
-    AntiAliasing, BoxShadowKind, Filter, Glyph, GlyphPixelSnap, MaskMode, Motion,
+    AntiAliasing, BoxShadowKind, CURRENT_COLOR, Filter, Glyph, GlyphPixelSnap, MaskMode, Motion,
     NonUniformRoundedRect, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext,
 };
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, Vec2};
@@ -92,6 +92,12 @@ pub struct Scene<'a> {
     /// Layers whose filters or blending were left out.
     skipped_layers: u32,
     path_clips: Vec<(BezPath, Affine, Fill)>,
+    current_color: Option<Color>,
+}
+
+fn is_current_color(color: Color) -> bool {
+    let (a, b) = (color.to_rgba8(), CURRENT_COLOR.to_rgba8());
+    (a.r, a.g, a.b) == (b.r, b.g, b.b)
 }
 
 fn pack(c: Color, alpha: f32, tint: &Tint) -> [u8; 4] {
@@ -215,6 +221,16 @@ impl<'a> Scene<'a> {
             outer: Vec::new(),
             skipped_layers: 0,
             path_clips: Vec::new(),
+            current_color: None,
+        }
+    }
+
+    fn in_current_color<'b>(&self, paint: PaintRef<'b>) -> PaintRef<'b> {
+        match (paint, self.current_color) {
+            (Paint::Solid(color), Some(current)) if is_current_color(color) => {
+                Paint::Solid(current.multiply_alpha(color.components[3]))
+            }
+            (paint, _) => paint,
         }
     }
 
@@ -850,6 +866,11 @@ impl PaintScene for Scene<'_> {
     fn end_moving(&mut self) {
         self.end();
     }
+
+    fn set_current_color(&mut self, color: Option<Color>) {
+        self.current_color = color;
+    }
+
     fn push_layer(
         &mut self,
         fill: Fill,
@@ -919,7 +940,7 @@ impl PaintScene for Scene<'_> {
         shape: &impl Shape,
         _anti_aliasing: AntiAliasing,
     ) {
-        let paint = brush.into();
+        let paint = self.in_current_color(brush.into());
         let is_whole = style.dash_pattern.is_empty() && shape.as_path_slice().is_none_or(is_closed);
         if let (Paint::Solid(color), true, Some((rect, radii))) =
             (&paint, is_whole, rounded(shape, transform))
@@ -950,7 +971,7 @@ impl PaintScene for Scene<'_> {
         shape: &impl Shape,
         _anti_aliasing: AntiAliasing,
     ) {
-        let paint = brush.into();
+        let paint = self.in_current_color(brush.into());
         if self.layer().kind == LayerKind::Mask {
             let bounds = transform.transform_rect_bbox(shape.bounding_box());
             let brush = transform * brush_transform.unwrap_or_default();
@@ -1009,7 +1030,7 @@ impl PaintScene for Scene<'_> {
         glyphs: impl Iterator<Item = Glyph> + Clone,
         _anti_aliasing: AntiAliasing,
     ) {
-        let Paint::Solid(color) = brush.into() else {
+        let Paint::Solid(color) = self.in_current_color(brush.into()) else {
             return;
         };
         let Layer { clip, blur, .. } = self.layer();

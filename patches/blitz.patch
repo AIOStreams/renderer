@@ -1,3 +1,16 @@
+diff --git a/packages/blitz-dom/Cargo.toml b/packages/blitz-dom/Cargo.toml
+index 219bf74..5efb57f 100644
+--- a/packages/blitz-dom/Cargo.toml
++++ b/packages/blitz-dom/Cargo.toml
+@@ -21,7 +21,7 @@ default = [
+ ]
+ custom-widget = ["dep:anyrender", "accessibility"]
+ tracing = ["dep:tracing"]
+-svg = ["dep:usvg", "dep:svgtypes", "dep:png", "dep:icu_properties"]
++svg = ["dep:usvg", "dep:svgtypes", "dep:png", "dep:icu_properties", "dep:anyrender"]
+ # WOFF decoding (using the "wuff" crate which is pure Rust)
+ woff = ["dep:wuff"]
+ accessibility = ["accesskit"]
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
 index 7cf4f49..b8f520a 100644
 --- a/packages/blitz-dom/src/document.rs
@@ -642,7 +655,7 @@ index 0000000..21b05fc
 +    matches!(side, PhysicalSide::Left | PhysicalSide::Right)
 +}
 diff --git a/packages/blitz-dom/src/layout/construct.rs b/packages/blitz-dom/src/layout/construct.rs
-index 9f9225a..de2a85e 100644
+index 9f9225a..3177db7 100644
 --- a/packages/blitz-dom/src/layout/construct.rs
 +++ b/packages/blitz-dom/src/layout/construct.rs
 @@ -29,6 +29,7 @@ use crate::{
@@ -653,7 +666,29 @@ index 9f9225a..de2a85e 100644
  use super::{
      damage::ALL_DAMAGE, list::collect_list_item_children, replaced::is_inline_box_element,
      table::build_table_context,
-@@ -746,6 +747,9 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
+@@ -469,12 +470,20 @@ fn collect_layout_children_with_wrap(
+                 doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
+             });
+ 
++            let element = doc.nodes[container_node_id].element_data().unwrap();
++            if let Some(crate::node::ImageData::Svg(svg)) = element.image_data()
++                && svg.source.as_ref() == Some(&outer_html)
++            {
++                return;
++            }
++
+             match crate::util::parse_svg(
+                 outer_html.as_bytes(),
+                 &doc.font_ctx,
+                 Some((&doc.url, &doc.image_cache)),
+             ) {
+-                Ok(svg) => {
++                Ok(mut svg) => {
++                    svg.source = Some(outer_html);
+                     doc.get_node_mut(container_node_id)
+                         .unwrap()
+                         .element_data_mut()
+@@ -746,6 +755,9 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
              }
  
              doc.nodes[new_node_id].record_out_of_flow(pe_style);
@@ -663,7 +698,7 @@ index 9f9225a..de2a85e 100644
              let mut element_data = StyloElementData::default();
              element_data.styles.primary = Some(pe_style.clone());
              element_data.set_restyled();
-@@ -801,6 +805,9 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
+@@ -801,6 +813,9 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
              }
  
              doc.nodes[pe_node_id].record_out_of_flow(&pe_style);
@@ -673,7 +708,7 @@ index 9f9225a..de2a85e 100644
              let mut node_styles = doc.nodes[pe_node_id]
                  .try_stylo_element_data_mut()
                  .and_then(|s| s.get_mut());
-@@ -930,12 +937,18 @@ fn create_text_editor(
+@@ -930,12 +945,18 @@ fn create_text_editor(
      } else {
          node.attr(local_name!("value")).unwrap_or("").to_string()
      };
@@ -794,9 +829,22 @@ index 0000000..4c98967
 +    }
 +}
 diff --git a/packages/blitz-dom/src/layout/damage.rs b/packages/blitz-dom/src/layout/damage.rs
-index 65d8386..ae6ea73 100644
+index 65d8386..1bc379e 100644
 --- a/packages/blitz-dom/src/layout/damage.rs
 +++ b/packages/blitz-dom/src/layout/damage.rs
+@@ -118,9 +118,9 @@ impl BaseDocument {
+             damage_for_parent.insert(CONSTRUCT_DESCENDENT);
+         }
+ 
+-        // An inline `<svg>` is rendered from a snapshot of its subtree (with
+-        // `currentColor` resolved) taken during box construction, so it must be
+-        // rebuilt whenever the style of the `<svg>` or any descendant changes.
++        // An inline `<svg>` is rendered from a snapshot of its subtree taken
++        // during box construction, so it must be rebuilt whenever the style of
++        // the `<svg>` or any descendant changes.
+         #[cfg(feature = "svg")]
+         if !damage.is_empty()
+             && self.nodes[node_id]
 @@ -305,6 +305,7 @@ impl BaseDocument {
          if !has_damage && !node.has_damaged_descendants() && !is_anonymous {
              return;
@@ -2231,60 +2279,93 @@ index 9d6799a..483e3ab 100644
      /// at least one axis.
      pub fn is_scroll_container(&self) -> bool {
 diff --git a/packages/blitz-dom/src/node/serialize.rs b/packages/blitz-dom/src/node/serialize.rs
-index f95b0ed..de58dfb 100644
+index f95b0ed..44b8b9b 100644
 --- a/packages/blitz-dom/src/node/serialize.rs
 +++ b/packages/blitz-dom/src/node/serialize.rs
-@@ -3,6 +3,8 @@
+@@ -3,6 +3,9 @@
  use crate::nsname;
  use html_escape::{encode_quoted_attribute_to_string, encode_text_to_string};
  use markup5ever::{Namespace, QualName, local_name, ns};
++use style::color::AbsoluteColor;
 +use style::properties::ComputedValues;
 +use style::values::computed::{SVGPaint, SVGPaintKind};
  use style_traits::values::ToCss;
  use stylo_taffy::CopyStyleGetters;
  
-@@ -19,6 +21,8 @@ struct SerializeOpts {
+@@ -19,6 +22,10 @@ struct SerializeOpts {
      style: OutputStyle,
      /// Replace `currentColor` in attribute values with the element's computed `color`
      resolve_current_color: bool,
++    /// Write `currentColor` fill and stroke in this colour as `anyrender::CURRENT_COLOR`
++    current_color: Option<AbsoluteColor>,
 +    /// Write each element's computed fill and stroke into its `style`
 +    computed_paint: bool,
      /// Write the `xmlns` declarations that XML needs and HTML serialization leaves out, so that
      /// the element and attribute namespaces in the output match the DOM
      xml_namespaces: bool,
-@@ -33,6 +37,7 @@ impl SerializeOpts {
+@@ -33,6 +40,8 @@ impl SerializeOpts {
          Self {
              style,
              resolve_current_color: false,
++            current_color: None,
 +            computed_paint: false,
              xml_namespaces: false,
              skip_root_transform: false,
              skip_root_background: false,
-@@ -157,13 +162,15 @@ impl Node {
+@@ -42,6 +51,16 @@ impl SerializeOpts {
+ 
+ const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+ 
++fn current_color_paint(color: AbsoluteColor, opts: SerializeOpts) -> String {
++    #[cfg(feature = "svg")]
++    if opts.current_color == Some(color) {
++        let rgba = anyrender::CURRENT_COLOR.to_rgba8();
++        return format!("#{:02x}{:02x}{:02x}", rgba.r, rgba.g, rgba.b);
++    }
++    let _ = opts;
++    color.to_css_string()
++}
++
+ /// Writes an attribute's serialized name, per the HTML fragment serialization algorithm
+ fn write_attr_name(name: &QualName, writer: &mut String) {
+     match name.ns {
+@@ -157,13 +176,17 @@ impl Node {
      }
  
      /// Serializes this `<svg>` subtree as a standalone SVG document for usvg, with
 -    /// `currentColor` resolved against each element's computed `color`.
 +    /// `currentColor` resolved against each element's computed `color` and the paint
-+    /// that CSS gives it.
++    /// that CSS gives it. Fill and stroke in the `<svg>`'s own `color` are left for paint, as
++    /// `anyrender::CURRENT_COLOR`.
      #[cfg(feature = "svg")]
      pub fn svg_source(&self) -> String {
          let mut output = String::new();
          let opts = SerializeOpts {
              style: OutputStyle::Normal,
              resolve_current_color: true,
++            current_color: self.primary_styles().map(|style| style.clone_color()),
 +            computed_paint: true,
              xml_namespaces: true,
              skip_root_transform: true,
              skip_root_background: true,
-@@ -246,6 +253,15 @@ impl Node {
+@@ -180,8 +203,7 @@ impl Node {
+             .resolve_current_color
+             .then(|| self.primary_styles())
+             .flatten()
+-            .map(|style| style.clone_color())
+-            .map(|color| color.to_css_string());
++            .map(|style| style.clone_color());
+ 
+         match &self.data {
+             NodeData::Document(_) => {}
+@@ -246,6 +268,15 @@ impl Node {
                      }
                  }
  
 +                // Declarations after the element's own `style`, which usvg puts above its attributes
 +                let mut declarations = String::new();
 +                if opts.computed_paint {
-+                    self.write_computed_paint(nesting, &mut declarations);
++                    self.write_computed_paint(nesting, opts, &mut declarations);
 +                }
 +                if opts.skip_root_background && nesting == 0 {
 +                    declarations.push_str("background-color:initial!important");
@@ -2293,7 +2374,27 @@ index f95b0ed..de58dfb 100644
                  let mut declared_prefixes = Vec::new();
                  for attr in data.attrs() {
                      if opts.skip_root_transform
-@@ -273,22 +289,18 @@ impl Node {
+@@ -264,31 +295,33 @@ impl Node {
+                         write_attr_name(&attr.name, writer);
+                     }
+                     writer.push_str("=\"");
+-                    #[allow(clippy::unnecessary_unwrap)] // Convert to if-let chain once stabilised
+-                    if current_color.is_some() && attr.value.contains("currentColor") {
+-                        let value = attr
+-                            .value
+-                            .replace("currentColor", current_color.as_ref().unwrap());
++                    if let Some(color) = current_color
++                        && attr.value.contains("currentColor")
++                    {
++                        let is_paint = attr.name.ns == ns!()
++                            && matches!(&*attr.name.local, "fill" | "stroke");
++                        let color = if is_paint {
++                            current_color_paint(color, opts)
++                        } else {
++                            color.to_css_string()
++                        };
++                        let value = attr.value.replace("currentColor", &color);
+                         encode_quoted_attribute_to_string(&value, writer);
                      } else {
                          encode_quoted_attribute_to_string(&attr.value, writer);
                      }
@@ -2322,14 +2423,14 @@ index f95b0ed..de58dfb 100644
                  }
                  if !has_children {
                      writer.push_str(" /");
-@@ -318,6 +330,83 @@ impl Node {
+@@ -318,6 +351,86 @@ impl Node {
              }
          }
      }
 +
 +    /// What repeats the parent's is left for a `<use>` copy to inherit from the `<use>`, unless an
 +    /// attribute sets it, which usvg would read where a browser drops it as invalid.
-+    fn write_computed_paint(&self, nesting: usize, writer: &mut String) {
++    fn write_computed_paint(&self, nesting: usize, opts: SerializeOpts, writer: &mut String) {
 +        let Some(style) = self.primary_styles() else {
 +            return;
 +        };
@@ -2350,8 +2451,8 @@ index f95b0ed..de58dfb 100644
 +            return;
 +        }
 +
-+        let inherited = parent.map(|parent| paint_values(&parent));
-+        for (i, (name, value)) in PAINT.iter().zip(paint_values(&style)).enumerate() {
++        let inherited = parent.map(|parent| paint_values(&parent, opts));
++        for (i, (name, value)) in PAINT.iter().zip(paint_values(&style, opts)).enumerate() {
 +            let Some(value) = value else {
 +                continue;
 +            };
@@ -2383,9 +2484,12 @@ index f95b0ed..de58dfb 100644
 +];
 +
 +/// `url()` paint stays with the attributes, as written.
-+fn paint_values(style: &ComputedValues) -> [Option<String>; PAINT.len()] {
++fn paint_values(style: &ComputedValues, opts: SerializeOpts) -> [Option<String>; PAINT.len()] {
 +    let svg = style.get_inherited_svg();
 +    let paint = |paint: SVGPaint| match paint.kind {
++        SVGPaintKind::Color(color) if color.is_currentcolor() => {
++            Some(current_color_paint(style.clone_color(), opts))
++        }
 +        SVGPaintKind::Color(color) => Some(style.resolve_color(&color).to_css_string()),
 +        SVGPaintKind::PaintServer(_) => None,
 +        kind => Some(kind.to_css_string()),
@@ -2458,6 +2562,27 @@ index 7323ebf..d150f80 100644
 +        self.replacement.unwrap_or_else(|| &self.own)
      }
  }
+diff --git a/packages/blitz-dom/src/node/svg.rs b/packages/blitz-dom/src/node/svg.rs
+index e9a657d..1ba42a5 100644
+--- a/packages/blitz-dom/src/node/svg.rs
++++ b/packages/blitz-dom/src/node/svg.rs
+@@ -80,6 +80,8 @@ pub struct SvgImageData {
+     pub tree: Arc<usvg::Tree>,
+     /// The dimensions declared on the root `<svg>` element.
+     pub intrinsic_dimensions: SvgIntrinsicDimensions,
++    /// What an inline `<svg>` was parsed from.
++    pub source: Option<String>,
+ }
+ 
+ impl SvgImageData {
+@@ -114,6 +116,7 @@ impl SvgImageData {
+         Ok(Self {
+             tree: Arc::new(tree),
+             intrinsic_dimensions: SvgIntrinsicDimensions::from_xmltree(&doc),
++            source: None,
+         })
+     }
+ 
 diff --git a/packages/blitz-dom/src/node/text.rs b/packages/blitz-dom/src/node/text.rs
 index 4baa73b..55320a3 100644
 --- a/packages/blitz-dom/src/node/text.rs
@@ -3818,7 +3943,7 @@ index f1c0a90..4036272 100644
      };
  
 diff --git a/packages/blitz-paint/src/render.rs b/packages/blitz-paint/src/render.rs
-index fa8956d..995e68d 100644
+index fa8956d..550dfd5 100644
 --- a/packages/blitz-paint/src/render.rs
 +++ b/packages/blitz-paint/src/render.rs
 @@ -20,12 +20,15 @@ use crate::layers::LayerManager;
@@ -4723,6 +4848,22 @@ index fa8956d..995e68d 100644
              }
          }
      }
+@@ -1349,6 +1833,7 @@ impl ElementCx<'_, '_> {
+         // An inline `<svg>`'s `transform` attribute is applied inside the tree, so its
+         // viewport clip is left to `overflow`.
+         if self.node.data.is_element_with_tag_name(&local_name!("svg")) {
++            scene.set_current_color(Some(self.style.clone_color().as_srgb_color()));
+             self.with_replaced_content_clip(
+                 scene,
+                 container_size,
+@@ -1359,6 +1844,7 @@ impl ElementCx<'_, '_> {
+                     self.draw_svg_image(scene, &svg.tree, transform);
+                 },
+             );
++            scene.set_current_color(None);
+             return;
+         }
+ 
 diff --git a/packages/blitz-paint/src/render/border.rs b/packages/blitz-paint/src/render/border.rs
 index aa1597d..6c80aa0 100644
 --- a/packages/blitz-paint/src/render/border.rs
