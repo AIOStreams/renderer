@@ -3,6 +3,7 @@ use blitz_dom::{BaseDocument, Motion, Node};
 use blitz_traits::node_id::NodeId;
 use kurbo::Affine;
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use style::animation::{Animation, AnimationState, ElementAnimationSet, KeyframesIterationState};
 use style::properties::animated_properties::AnimationValue;
 use style::properties::generated::longhands::animation_direction::single_value::computed_value::T as Direction;
@@ -203,11 +204,11 @@ fn only_scales(motion: &Motion) -> bool {
     })
 }
 
-/// Has the animations that began after `since` begin at `at` instead, both in ms.
-pub fn begin(doc: &BaseDocument, since: f64, at: f64) {
-    let shift = |begun: f64| {
-        let is_new = begun * 1e3 > since;
-        if is_new { at / 1e3 - begun } else { 0.0 }
+/// Has the animations that began within `began` begin at `at` instead, all in ms.
+pub fn begin(doc: &BaseDocument, began: RangeInclusive<f64>, at: f64) {
+    let shift = |start: f64| match began.contains(&(start * 1e3)) {
+        true => at / 1e3 - start,
+        false => 0.0,
     };
     for set in doc.animations().sets.write().values_mut() {
         for transition in &mut set.transitions {

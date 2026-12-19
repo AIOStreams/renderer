@@ -377,9 +377,11 @@ impl Document {
         let late = at - self.painted;
         self.ahead = at - self.elapsed();
         self.last_begun = at;
-        motion::begin(&self.doc, self.painted - SAME, at);
+        // Only what began with it: what an earlier one was shown at can be past when this one was painted.
+        let with_frame = self.painted - SAME..=self.painted + SAME;
+        motion::begin(&self.doc, with_frame.clone(), at);
         let tracks = self.tracks.values_mut().flatten();
-        let mut begun = tracks.filter(|t| t.span.start >= self.painted).peekable();
+        let mut begun = tracks.filter(|t| with_frame.contains(&t.span.start)).peekable();
         let has_any = begun.peek().is_some();
         for track in begun {
             track.span.start += late;
@@ -401,7 +403,7 @@ impl Document {
 
     pub fn prepare(&mut self) -> Next {
         self.settle();
-        motion::begin(&self.doc, self.last_begun + SAME, self.now);
+        motion::begin(&self.doc, self.last_begun + SAME..=f64::INFINITY, self.now);
         (self.painted, self.last_begun) = (self.now, self.now);
         let (motions, has_others) = motion::motions(&self.doc, &self.tracks);
         if self.doc.set_motions(motions) {
