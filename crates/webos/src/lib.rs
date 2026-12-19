@@ -225,9 +225,7 @@ impl Tv {
                     });
                 }
                 sdl::TEXTINPUT => {
-                    let text = unsafe { event.get::<sdl::TextInputEvent>() };
-                    let text = unsafe { CStr::from_ptr(text.text.as_ptr()) };
-                    for char in text.to_string_lossy().chars() {
+                    for char in event.text(self.is_lgs_sdl).to_string_lossy().chars() {
                         type_char(page, char);
                     }
                 }

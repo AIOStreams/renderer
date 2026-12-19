@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 
 pub type Window = *mut c_void;
 pub type Context = *mut c_void;
@@ -69,6 +69,11 @@ impl Event {
             sym: int(16),
         }
     }
+
+    /// And one before a text's characters.
+    pub fn text(&self, is_lgs: bool) -> &CStr {
+        CStr::from_bytes_until_nul(&self.rest[if is_lgs { 12 } else { 8 }..]).unwrap_or_default()
+    }
 }
 
 pub struct KeyboardEvent {
@@ -84,14 +89,6 @@ pub struct Version {
     pub major: u8,
     pub minor: u8,
     pub patch: u8,
-}
-
-#[repr(C)]
-pub struct TextInputEvent {
-    pub kind: u32,
-    pub timestamp: u32,
-    pub window: u32,
-    pub text: [c_char; 32],
 }
 
 #[repr(C)]
@@ -163,7 +160,7 @@ unsafe extern "C" {
 }
 
 pub fn error() -> String {
-    unsafe { std::ffi::CStr::from_ptr(SDL_GetError()) }
+    unsafe { CStr::from_ptr(SDL_GetError()) }
         .to_string_lossy()
         .into_owned()
 }
