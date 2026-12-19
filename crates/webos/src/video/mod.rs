@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::ffi::c_int;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Rect {
     x: c_int,
     y: c_int,
@@ -49,9 +49,8 @@ impl VideoPlane {
             .map(|area| area.map(f64::from))
             .unwrap_or([0.0, 0.0, screen_w, screen_h]);
         let side = |name: &str| video[name].as_f64().filter(|&side| side > 0.0);
-        let (w, h) = side("width")
-            .zip(side("height"))
-            .unwrap_or((area_w, area_h));
+        let known = side("width").zip(side("height"));
+        let (w, h) = known.unwrap_or((area_w, area_h));
         let (w, h) = (w.max(1.0), h.max(1.0));
         let scale = (area_w / w).min(area_h / h).max(f64::MIN_POSITIVE);
         let (left, top) = (
@@ -77,7 +76,9 @@ impl VideoPlane {
             (to_y - from_y) / scale,
         );
         match self {
-            Self::Window(window) => window.place(source, shown),
+            Self::Window(window) => {
+                window.place(source, shown, known.map(|(w, h)| rect(0.0, 0.0, w, h)))
+            }
             Self::Acb(acb) => {
                 let is_whole = (shown.w, shown.h) == (screen.0 as c_int, screen.1 as c_int);
                 acb.place(video, shown, is_whole)
