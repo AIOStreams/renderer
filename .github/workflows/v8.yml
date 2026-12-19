@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       targets:
-        description: Processors, as JSON. linux-arm builds alone and is kept as an artifact.
+        description: Processors, as JSON. arm64, arm and x64 are Android's, linux-arm the TVs'.
         default: '["arm64", "arm", "x64"]'
 
 permissions:
@@ -38,7 +38,6 @@ jobs:
 
   release:
     needs: build
-    if: ${{ !contains(inputs.targets, 'linux-arm') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,8 +50,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tar -czf libscript-android.tar.gz -C out .
-          sha256sum libscript-android.tar.gz | tee -a "$GITHUB_STEP_SUMMARY"
-          gh release create "v8-$(cat v8/version.txt)" libscript-android.tar.gz \
-            --target "$GITHUB_SHA" --latest=false --title "V8 $(cat v8/version.txt)" \
-            --notes "V8 with \`script.h\` as its only interface, for \`v8/prebuilt\`."
+          files=()
+          if [ -d out/linux-arm ]; then
+            tar -czf libscript-linux-arm.tar.gz -C out linux-arm
+            rm -r out/linux-arm
+            files+=(libscript-linux-arm.tar.gz)
+          fi
+          if [ -n "$(ls out)" ]; then
+            tar -czf libscript-android.tar.gz -C out .
+            files+=(libscript-android.tar.gz)
+          fi
+          sha256sum "${files[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          tag="v8-$(cat v8/version.txt)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}"
+          else
+            gh release create "$tag" "${files[@]}" \
+              --target "$GITHUB_SHA" --latest=false --title "V8 $(cat v8/version.txt)" \
+              --notes "V8 with \`script.h\` as its only interface, for \`v8/prebuilt\`."
+          fi

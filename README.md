@@ -121,7 +121,7 @@ adb forward tcp:21480 tcp:21480
 printf 'document.activeElement.outerHTML\0' | nc localhost 21480
 ```
 
-The TVs' builds take Linux, Rust nightly with `rust-src`, and [zig](https://ziglang.org) as their C compiler. They need V8 for `linux-arm` in `v8/prebuilt/linux-arm`, which the V8 workflow builds when asked for that target, and libass from the `linux-softfp` platform of [AIOStreams/libs](https://github.com/AIOStreams/libs), unpacked into `libass/prebuilt/linux-arm`. The LG program also links SDL2, from a folder given to the linker in `RUSTFLAGS`.
+The TVs' builds take Linux, Rust nightly with `rust-src`, and [zig](https://ziglang.org) as their C compiler. They need V8 for `linux-arm` in `v8/prebuilt/linux-arm`, from `libscript-linux-arm.tar.gz` in the same release as Android's, and libass from the `linux-softfp` platform of [AIOStreams/libs](https://github.com/AIOStreams/libs), unpacked into `libass/prebuilt/linux-arm`. The LG program also links SDL2, from a folder given to the linker in `RUSTFLAGS`.
 
 ```sh
 scripts/tv.sh tizen      # target/armv7-tv-linux-gnueabi/release/librenderer.so
@@ -130,7 +130,7 @@ RUSTFLAGS="-L native=<folder with libSDL2.so>" scripts/tv.sh webos   # .../relea
 
 ## Releases
 
-A tag `v*` builds `renderer.aar` and publishes it with a `SHA256SUMS`. For a new V8, change `v8/version.txt`, run the V8 workflow, which publishes `v8-<version>`, and put its hash in `v8/SHA256SUMS`. The TVs' builds aren't released yet.
+A tag `v*` builds `renderer.aar` and publishes it with a `SHA256SUMS`. For a new V8, change `v8/version.txt`, run the V8 workflow for Android's processors and for `linux-arm`, which publishes `v8-<version>`, and put both hashes in `v8/SHA256SUMS`. The TVs' builds aren't released yet.
 
 ## Licence
 

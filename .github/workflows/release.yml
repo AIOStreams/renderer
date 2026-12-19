@@ -28,7 +28,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "v8-$(cat v8/version.txt)" -p libscript-android.tar.gz
-          sha256sum -c v8/SHA256SUMS
+          sha256sum -c --ignore-missing v8/SHA256SUMS
           mkdir -p v8/prebuilt
           tar -xzf libscript-android.tar.gz -C v8/prebuilt
       - run: npm ci --prefix dom
