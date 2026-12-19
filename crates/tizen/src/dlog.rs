@@ -2,6 +2,7 @@ use log::{Level, LevelFilter, Log, Metadata, Record};
 use std::ffi::{CString, c_char, c_int};
 use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -53,6 +54,11 @@ pub fn start_logging(file: Option<PathBuf>) {
         LOGGER.get_or_init(|| Dlog(file.and_then(|f| File::create(f).ok()).map(Mutex::new)));
     if log::set_logger(logger).is_ok() {
         log::set_max_level(LevelFilter::Info);
+    }
+    if let Some(file) = &logger.0
+        && let Ok(file) = file.lock()
+    {
+        browser::crashes::log_to(file.as_raw_fd());
     }
     std::panic::set_hook(Box::new(|info| log::error!("{info}")));
 }

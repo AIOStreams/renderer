@@ -32,3 +32,6 @@ ureq.workspace = true
 url.workspace = true
 zune-core.workspace = true
 zune-jpeg.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true

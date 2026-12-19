@@ -1,6 +1,8 @@
 //! Runs a web app's page: its scripts, requests, storage and frames. What shows it implements [`Screen`]
 //! and [`App`], and drives it through the [`Handle`] that [`start`] gives.
 mod calls;
+#[cfg(target_os = "linux")]
+pub mod crashes;
 mod display;
 mod folder;
 #[cfg(feature = "inspect")]

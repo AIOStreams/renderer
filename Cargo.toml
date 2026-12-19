@@ -28,6 +28,7 @@ data-url = "0.3"
 fast_image_resize = { version = "6", features = ["image"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 glow = "0.18"
+libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 jni-sys = "0.4"
 jpeg-encoder = "0.7"

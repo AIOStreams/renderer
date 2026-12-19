@@ -1,6 +1,7 @@
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -28,6 +29,7 @@ pub fn log_to(path: &Path) {
     let Ok(file) = File::create(path) else {
         return;
     };
+    browser::crashes::log_to(file.as_raw_fd());
     if log::set_boxed_logger(Box::new(FileLog(Mutex::new(file)))).is_ok() {
         log::set_max_level(LevelFilter::Info);
     }
