@@ -635,7 +635,8 @@ impl<'a> Scene<'a> {
     }
 
     fn mask_quad(&mut self, mask: Entry, corner: Point, color: [u8; 4]) {
-        let area = Rect::from_origin_size(corner, (mask.width as f64, mask.height as f64));
+        let (width, height) = mask.size();
+        let area = Rect::from_origin_size(corner, (width as f64, height as f64));
         let look = Look {
             uv: mask.uv(),
             ..Look::new(MASK, color, (area, [0.0; 4]))
@@ -725,12 +726,14 @@ impl<'a> Scene<'a> {
                     height: place(d.uv[1] - a.uv[1]),
                     left: 0,
                     top: 0,
+                    shrink: 1,
                 };
                 let Some(blurred) = self.memory.atlas.blur(sharp, shade.sigma.max(0.3)) else {
                     continue;
                 };
-                let margin = -blurred.left as f32;
-                area = [a.pos.map(|v| v - margin), d.pos.map(|v| v + margin)];
+                let corner = [a.pos[0] + blurred.left as f32, a.pos[1] - blurred.top as f32];
+                let (width, height) = blurred.size();
+                area = [corner, [corner[0] + width as f32, corner[1] + height as f32]];
                 let place = blurred.uv();
                 uv = [[place.x0, place.y0], [place.x1, place.y1]].map(|p| p.map(|v| v as f32));
             } else if a.kind == PICTURE {
@@ -1003,7 +1006,9 @@ impl PaintScene for Scene<'_> {
                 let corner = Point::new(at.x.floor() + left as f64, at.y.round() - top as f64);
                 Rect::from_origin_size(corner, (width as f64, height as f64))
             };
-            match atlas.glyph(font, glyph.id, size as f32, normalized_coords, slant, at.x) {
+            // A blurred one is the same wherever it falls within a pixel.
+            let x = if blur > 0.3 { at.x.floor() } else { at.x };
+            match atlas.glyph(font, glyph.id, size as f32, normalized_coords, slant, x) {
                 Some(Drawn::Mask(mut mask)) => {
                     if blur > 0.3 {
                         match atlas.blur(mask, blur) {
@@ -1011,7 +1016,8 @@ impl PaintScene for Scene<'_> {
                             None => continue,
                         }
                     }
-                    let area = place(mask.left, mask.top, mask.width as u32, mask.height as u32);
+                    let (width, height) = mask.size();
+                    let area = place(mask.left, mask.top, width, height);
                     let look = Look {
                         uv: mask.uv(),
                         ..Look::new(MASK, color, (area, [0.0; 4]))

@@ -15,6 +15,8 @@ pub const TILE: u32 = 128;
 pub const LARGEST: f64 = 512.0;
 /// A wider one takes a lot of room and looks much the same.
 const WIDEST_BLUR: f32 = 10.0;
+/// Rows that blurred entries leave to sharp ones, so that a frame with more shadows than fit still shows its text.
+const SHARP_ROWS: usize = SIZE / 4;
 
 #[derive(Clone, Copy)]
 pub struct Entry {
@@ -24,6 +26,8 @@ pub struct Entry {
     pub height: u16,
     pub left: i32,
     pub top: i32,
+    /// How many times larger it is drawn than it is kept.
+    pub shrink: u16,
 }
 
 impl Entry {
@@ -35,6 +39,11 @@ impl Entry {
             place(self.x + self.width),
             place(self.y + self.height),
         )
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        let shrink = self.shrink as u32;
+        (self.width as u32 * shrink, self.height as u32 * shrink)
     }
 }
 
@@ -137,6 +146,10 @@ impl Atlas {
     }
 
     fn place(&mut self, placement: zeno::Placement, data: &[u8]) -> Option<Entry> {
+        self.place_above(placement, data, SIZE)
+    }
+
+    fn place_above(&mut self, placement: zeno::Placement, data: &[u8], rows: usize) -> Option<Entry> {
         let (width, height) = (placement.width as usize, placement.height as usize);
         if width == 0 || height == 0 {
             return None;
@@ -150,7 +163,7 @@ impl Atlas {
             };
         }
         let Shelf { x, y, .. } = self.shelf;
-        if x + width + 1 > SIZE || y + height + 1 > SIZE {
+        if x + width + 1 > SIZE || y + height + 1 > rows {
             self.full = true;
             return None;
         }
@@ -169,6 +182,7 @@ impl Atlas {
             height: height as u16,
             left: placement.left,
             top: placement.top,
+            shrink: 1,
         })
     }
 
@@ -264,15 +278,24 @@ impl Atlas {
                 ..b
             });
         }
+        // Kept smaller the more it is blurred, which hides the difference, as text shadows would otherwise fill
+        // the atlas.
+        let shrink = match sigma {
+            6.0.. => 4,
+            2.5.. => 2,
+            _ => 1,
+        };
+        let sigma = sigma / shrink as f32;
         let margin = (sigma * 2.5).ceil() as usize;
-        let width = of.width as usize + 2 * margin;
-        let height = of.height as usize + 2 * margin;
+        let width = (of.width as usize).div_ceil(shrink) + 2 * margin;
+        let height = (of.height as usize).div_ceil(shrink) + 2 * margin;
         let mut pixels = vec![0.0; width * height];
+        let area = (shrink * shrink) as f32;
         for row in 0..of.height as usize {
             let from = (of.y as usize + row) * SIZE + of.x as usize;
-            let to = (row + margin) * width + margin;
+            let to = (row / shrink + margin) * width + margin;
             for x in 0..of.width as usize {
-                pixels[to + x] = self.pixels[from + x] as f32;
+                pixels[to + x / shrink] += self.pixels[from + x] as f32 / area;
             }
         }
         let weights: Vec<f32> = (0..=margin)
@@ -295,12 +318,17 @@ impl Atlas {
         }
         let data: Vec<u8> = pixels.iter().map(|v| (v + 0.5) as u8).collect();
         let placement = zeno::Placement {
-            left: -(margin as i32),
-            top: margin as i32,
+            left: -((margin * shrink) as i32),
+            top: (margin * shrink) as i32,
             width: width as u32,
             height: height as u32,
         };
-        let blurred = self.place(placement, &data);
+        let blurred = self
+            .place_above(placement, &data, SIZE - SHARP_ROWS)
+            .map(|entry| Entry {
+                shrink: shrink as u16,
+                ..entry
+            });
         self.blurred.insert(key, blurred);
         blurred.map(|b| Entry {
             left: of.left + b.left,

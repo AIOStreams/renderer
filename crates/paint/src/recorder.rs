@@ -35,6 +35,8 @@ impl Memory {
 
     fn next(&mut self) {
         self.recording += 1;
+        // A shortfall is this recording's alone, or every later one starts over.
+        (self.atlas.full, self.ramps.full) = (false, false);
         if self.recording.is_multiple_of(256) {
             let now = self.recording;
             self.kept.retain(|_, k| k.used + Self::LIFE > now);
