@@ -2230,6 +2230,182 @@ index 9d6799a..483e3ab 100644
      /// Whether the node is a scroll container: its `overflow` is not `visible` or `clip` on
      /// at least one axis.
      pub fn is_scroll_container(&self) -> bool {
+diff --git a/packages/blitz-dom/src/node/serialize.rs b/packages/blitz-dom/src/node/serialize.rs
+index f95b0ed..de58dfb 100644
+--- a/packages/blitz-dom/src/node/serialize.rs
++++ b/packages/blitz-dom/src/node/serialize.rs
+@@ -3,6 +3,8 @@
+ use crate::nsname;
+ use html_escape::{encode_quoted_attribute_to_string, encode_text_to_string};
+ use markup5ever::{Namespace, QualName, local_name, ns};
++use style::properties::ComputedValues;
++use style::values::computed::{SVGPaint, SVGPaintKind};
+ use style_traits::values::ToCss;
+ use stylo_taffy::CopyStyleGetters;
+ 
+@@ -19,6 +21,8 @@ struct SerializeOpts {
+     style: OutputStyle,
+     /// Replace `currentColor` in attribute values with the element's computed `color`
+     resolve_current_color: bool,
++    /// Write each element's computed fill and stroke into its `style`
++    computed_paint: bool,
+     /// Write the `xmlns` declarations that XML needs and HTML serialization leaves out, so that
+     /// the element and attribute namespaces in the output match the DOM
+     xml_namespaces: bool,
+@@ -33,6 +37,7 @@ impl SerializeOpts {
+         Self {
+             style,
+             resolve_current_color: false,
++            computed_paint: false,
+             xml_namespaces: false,
+             skip_root_transform: false,
+             skip_root_background: false,
+@@ -157,13 +162,15 @@ impl Node {
+     }
+ 
+     /// Serializes this `<svg>` subtree as a standalone SVG document for usvg, with
+-    /// `currentColor` resolved against each element's computed `color`.
++    /// `currentColor` resolved against each element's computed `color` and the paint
++    /// that CSS gives it.
+     #[cfg(feature = "svg")]
+     pub fn svg_source(&self) -> String {
+         let mut output = String::new();
+         let opts = SerializeOpts {
+             style: OutputStyle::Normal,
+             resolve_current_color: true,
++            computed_paint: true,
+             xml_namespaces: true,
+             skip_root_transform: true,
+             skip_root_background: true,
+@@ -246,6 +253,15 @@ impl Node {
+                     }
+                 }
+ 
++                // Declarations after the element's own `style`, which usvg puts above its attributes
++                let mut declarations = String::new();
++                if opts.computed_paint {
++                    self.write_computed_paint(nesting, &mut declarations);
++                }
++                if opts.skip_root_background && nesting == 0 {
++                    declarations.push_str("background-color:initial!important");
++                }
++
+                 let mut declared_prefixes = Vec::new();
+                 for attr in data.attrs() {
+                     if opts.skip_root_transform
+@@ -273,22 +289,18 @@ impl Node {
+                     } else {
+                         encode_quoted_attribute_to_string(&attr.value, writer);
+                     }
+-                    if opts.skip_root_background
+-                        && nesting == 0
+-                        && attr.name.expanded() == nsname!("style")
+-                    {
++                    if !declarations.is_empty() && attr.name.expanded() == nsname!("style") {
+                         if !attr.value.trim().is_empty() {
+                             writer.push(';');
+                         }
+-                        writer.push_str("background-color:initial!important");
++                        encode_quoted_attribute_to_string(&declarations, writer);
+                     }
+                     writer.push('"');
+                 }
+-                if opts.skip_root_background
+-                    && nesting == 0
+-                    && data.attr(local_name!("style")).is_none()
+-                {
+-                    writer.push_str(" style=\"background-color:initial!important\"");
++                if !declarations.is_empty() && data.attr(local_name!("style")).is_none() {
++                    writer.push_str(" style=\"");
++                    encode_quoted_attribute_to_string(&declarations, writer);
++                    writer.push('"');
+                 }
+                 if !has_children {
+                     writer.push_str(" /");
+@@ -318,6 +330,83 @@ impl Node {
+             }
+         }
+     }
++
++    /// What repeats the parent's is left for a `<use>` copy to inherit from the `<use>`, unless an
++    /// attribute sets it, which usvg would read where a browser drops it as invalid.
++    fn write_computed_paint(&self, nesting: usize, writer: &mut String) {
++        let Some(style) = self.primary_styles() else {
++            return;
++        };
++        let attrs = self.attrs().unwrap_or_default();
++        let authored = |name: &str| {
++            attrs
++                .iter()
++                .any(|attr| attr.name.ns == ns!() && &*attr.name.local == name)
++        };
++        let parent = (nesting > 0)
++            .then(|| self.parent.and_then(|id| self.tree()[id].primary_styles()))
++            .flatten();
++        if let Some(parent) = &parent
++            && std::ptr::eq(style.get_inherited_svg(), parent.get_inherited_svg())
++            && style.clone_color() == parent.clone_color()
++            && !PAINT.iter().any(|name| authored(name))
++        {
++            return;
++        }
++
++        let inherited = parent.map(|parent| paint_values(&parent));
++        for (i, (name, value)) in PAINT.iter().zip(paint_values(&style)).enumerate() {
++            let Some(value) = value else {
++                continue;
++            };
++            let repeats = inherited
++                .as_ref()
++                .is_some_and(|values| values[i].as_ref() == Some(&value));
++            if !repeats || authored(name) {
++                writer.push_str(name);
++                writer.push(':');
++                writer.push_str(&value);
++                writer.push(';');
++            }
++        }
++    }
++}
++
++const PAINT: [&str; 11] = [
++    "fill",
++    "fill-opacity",
++    "fill-rule",
++    "stroke",
++    "stroke-opacity",
++    "stroke-width",
++    "stroke-dasharray",
++    "stroke-dashoffset",
++    "stroke-linecap",
++    "stroke-linejoin",
++    "stroke-miterlimit",
++];
++
++/// `url()` paint stays with the attributes, as written.
++fn paint_values(style: &ComputedValues) -> [Option<String>; PAINT.len()] {
++    let svg = style.get_inherited_svg();
++    let paint = |paint: SVGPaint| match paint.kind {
++        SVGPaintKind::Color(color) => Some(style.resolve_color(&color).to_css_string()),
++        SVGPaintKind::PaintServer(_) => None,
++        kind => Some(kind.to_css_string()),
++    };
++    [
++        paint(svg.slow_clone_fill()),
++        Some(svg.slow_clone_fill_opacity().to_css_string()),
++        Some(svg.slow_clone_fill_rule().to_css_string()),
++        paint(svg.slow_clone_stroke()),
++        Some(svg.slow_clone_stroke_opacity().to_css_string()),
++        Some(svg.slow_clone_stroke_width().to_css_string()),
++        Some(svg.slow_clone_stroke_dasharray().to_css_string()),
++        Some(svg.slow_clone_stroke_dashoffset().to_css_string()),
++        Some(svg.slow_clone_stroke_linecap().to_css_string()),
++        Some(svg.slow_clone_stroke_linejoin().to_css_string()),
++        Some(svg.slow_clone_stroke_miterlimit().to_css_string()),
++    ]
+ }
+ 
+ #[cfg(all(test, feature = "svg"))]
 diff --git a/packages/blitz-dom/src/node/stylo_data.rs b/packages/blitz-dom/src/node/stylo_data.rs
 index 7323ebf..d150f80 100644
 --- a/packages/blitz-dom/src/node/stylo_data.rs
