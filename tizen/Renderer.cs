@@ -34,6 +34,8 @@ namespace Renderer.Tizen
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Send(IntPtr running, byte[] text);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Stop(IntPtr running);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Toggle(IntPtr running, int on);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate float Measure(IntPtr running);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void CutPage(IntPtr running, float left, float top, float width, float height, float topRadius, float bottomRadius);
 
         [StructLayout(LayoutKind.Sequential)]
         struct Start
@@ -58,11 +60,14 @@ namespace Renderer.Tizen
         public event Action<string, string, bool> Field;
         /// <summary>"dlopen", or "own loader" on TVs that refuse our library's file.</summary>
         public readonly string LoadedBy;
+        /// <summary>The window's pixels to a CSS pixel.</summary>
+        public readonly float Scale;
 
         readonly Tell tell;
         readonly Send post, type;
         readonly Stop stop, focus;
         readonly Toggle seeThrough;
+        readonly CutPage cut;
         IntPtr running;
 
         Renderer(string libraries, Page page, Action<string> doing)
@@ -87,6 +92,8 @@ namespace Renderer.Tizen
             stop = Function<Stop>("renderer_stop");
             focus = Function<Stop>("renderer_focus");
             seeThrough = Function<Toggle>("renderer_see_through");
+            cut = Function<CutPage>("renderer_cut");
+            var scale = Function<Measure>("renderer_scale");
 
             tell = OnTell;
             var texts = new List<IntPtr>();
@@ -120,6 +127,7 @@ namespace Renderer.Tizen
                 foreach (IntPtr at in texts) Marshal.FreeHGlobal(at);
             }
             if (running == IntPtr.Zero) throw new InvalidOperationException("the page did not start");
+            Scale = scale(running);
         }
 
         /// <summary>`libraries` holds libscript.so and librenderer.so. `doing` hears each step, as a crash ends the process without a word.</summary>
@@ -184,6 +192,10 @@ namespace Renderer.Tizen
 
         /// <summary>Whether what the page leaves unpainted shows the app's windows beneath.</summary>
         public void SeeThrough(bool on) => seeThrough(running, on ? 1 : 0);
+
+        /// <summary>Leaves part of the page clear, in the window's pixels, or with a width of 0 fills it in again.</summary>
+        public void Cut(float left, float top, float width, float height, float topRadius, float bottomRadius) =>
+            cut(running, left, top, width, height, topRadius, bottomRadius);
 
         public void Dispose()
         {

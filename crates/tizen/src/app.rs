@@ -1,6 +1,6 @@
 //! What the .NET host calls, all on the thread that runs Ecore's main loop.
 use crate::Tv;
-use browser::{App, Field, Folder, Handle, Setup};
+use browser::{App, Field, Folder, Handle, Hole, Setup};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -45,6 +45,7 @@ impl App for Host {
 pub struct Running {
     tv: Tv,
     page: Handle,
+    scale: f32,
 }
 
 #[repr(C)]
@@ -83,13 +84,14 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
         }
     };
     let size = tv.size();
+    // A TV draws its menus at 1920 by 1080, a CSS pixel being 1.5 of those.
+    let scale = size.1 as f32 / 720.0;
     let page = browser::start(Setup {
         files: Arc::new(Folder(PathBuf::from(text(start.folder)))),
         app: Box::new(Host(tell)),
         screen: tv.screen(),
         size,
-        // A TV draws its menus at 1920 by 1080, a CSS pixel being 1.5 of those.
-        scale: size.1 as f32 / 720.0,
+        scale,
         pointer: tv.pointer(),
         address: text(start.address),
         start_script: text(start.start_script),
@@ -105,7 +107,7 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
         flags: String::new(),
     });
     tv.show(page.clone());
-    Box::into_raw(Box::new(Running { tv, page }))
+    Box::into_raw(Box::new(Running { tv, page, scale }))
 }
 
 #[unsafe(no_mangle)]
@@ -124,6 +126,33 @@ pub unsafe extern "C" fn renderer_see_through(running: &mut Running, is_see_thro
     running.page.see_through(is_see_through != 0);
 }
 
+/// The window's pixels to a CSS pixel.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_scale(running: &Running) -> f32 {
+    running.scale
+}
+
+/// In the window's pixels; a width of 0 fills the hole in again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_cut(
+    running: &Running,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    top_radius: f32,
+    bottom_radius: f32,
+) {
+    let hole = Hole {
+        left,
+        top,
+        width,
+        height,
+        radii: [top_radius, top_radius, bottom_radius, bottom_radius],
+    };
+    running.page.cut((width > 0.0).then_some(hole));
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_focus(running: &mut Running) {
     running.tv.focus();
@@ -131,7 +160,7 @@ pub unsafe extern "C" fn renderer_focus(running: &mut Running) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_stop(running: *mut Running) {
-    let Running { tv, page } = *unsafe { Box::from_raw(running) };
+    let Running { tv, page, .. } = *unsafe { Box::from_raw(running) };
     drop(tv);
     page.stop_and_wait();
 }

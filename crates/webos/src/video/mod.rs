@@ -41,27 +41,47 @@ impl VideoPlane {
         }
     }
 
-    pub fn place(&self, video: &Value, area: (u32, u32)) {
-        let side = |name: &str| {
-            video[name]
-                .as_u64()
-                .filter(|&side| side > 0)
-                .map(|side| side as u32)
+    /// Letterboxes the video the pipeline's `videoInfo` tells of in `area`, the whole screen without one. What lies
+    /// past the screen's edges is cut off, which webOS 4 and older can only do by squeezing the picture.
+    pub fn place(&self, video: &Value, area: Option<[f32; 4]>, screen: (u32, u32)) {
+        let (screen_w, screen_h) = (screen.0 as f64, screen.1 as f64);
+        let [x, y, area_w, area_h] = area
+            .map(|area| area.map(f64::from))
+            .unwrap_or([0.0, 0.0, screen_w, screen_h]);
+        let side = |name: &str| video[name].as_f64().filter(|&side| side > 0.0);
+        let (w, h) = side("width")
+            .zip(side("height"))
+            .unwrap_or((area_w, area_h));
+        let (w, h) = (w.max(1.0), h.max(1.0));
+        let scale = (area_w / w).min(area_h / h).max(f64::MIN_POSITIVE);
+        let (left, top) = (
+            x + (area_w - w * scale) / 2.0,
+            y + (area_h - h * scale) / 2.0,
+        );
+        let (from_x, from_y) = (left.max(0.0), top.max(0.0));
+        let (to_x, to_y) = (
+            (left + w * scale).min(screen_w),
+            (top + h * scale).min(screen_h),
+        );
+        let rect = |x: f64, y: f64, w: f64, h: f64| Rect {
+            x: x.round() as c_int,
+            y: y.round() as c_int,
+            w: w.max(1.0).round() as c_int,
+            h: h.max(1.0).round() as c_int,
         };
-        let size = side("width").zip(side("height")).unwrap_or(area);
-        let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
-        let scale = (area.0 as f64 / w).min(area.1 as f64 / h);
-        let (shown_w, shown_h) = ((w * scale).round() as c_int, (h * scale).round() as c_int);
-        let (area_w, area_h) = (area.0 as c_int, area.1 as c_int);
-        let shown = Rect {
-            x: (area_w - shown_w) / 2,
-            y: (area_h - shown_h) / 2,
-            w: shown_w,
-            h: shown_h,
-        };
+        let shown = rect(from_x, from_y, to_x - from_x, to_y - from_y);
+        let source = rect(
+            (from_x - left) / scale,
+            (from_y - top) / scale,
+            (to_x - from_x) / scale,
+            (to_y - from_y) / scale,
+        );
         match self {
-            Self::Window(window) => window.place(size, shown),
-            Self::Acb(acb) => acb.place(video, shown, (shown_w, shown_h) == (area_w, area_h)),
+            Self::Window(window) => window.place(source, shown),
+            Self::Acb(acb) => {
+                let is_whole = (shown.w, shown.h) == (screen.0 as c_int, screen.1 as c_int);
+                acb.place(video, shown, is_whole)
+            }
         }
     }
 

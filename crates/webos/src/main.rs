@@ -9,9 +9,10 @@
 //!   answered with `{"type":"log-tail","text":…}`, its last lines.
 //! - `{"type":"luna-call","id":…,"uri":…,"payload":{…},"subscribe":…}` calls a Luna service and is answered with
 //!   `{"type":"luna-reply","id":…,"payload":{…}}`, once, or for each reply until `{"type":"luna-cancel","id":…}`.
-//! - `{"type":"video-window","video":{…}}` letterboxes on the whole screen the video the pipeline's `videoInfo`, if
-//!   any yet, tells of, and is answered with `{"type":"video-window","id":…}`, the window a load names, or a null id
-//!   where the TV has none.
+//! - `{"type":"video-window","video":{…}}` letterboxes the video the pipeline's `videoInfo`, if any yet, tells of, and is
+//!   answered with `{"type":"video-window","id":…}`, the window a load names, or a null id where the TV has none.
+//! - `{"type":"player-frame","frame":{…}}` letterboxes it in the page's frame for it instead of the whole screen, in the
+//!   page's pixels, beneath a hole through the page unless the frame is `hidden`; a null frame ends that.
 //! - `{"type":"video-bind","mediaId":…,"paused":…}` tells of a load the pipeline completed, which webOS 4 and older
 //!   show only once it is bound to the window, and with a null `mediaId` ends a bind under way.
 //! - `{"type":"loopback","url":…}` is answered with `{"type":"loopback","url":…}`, where the TV's player can fetch it.
@@ -29,7 +30,7 @@ fn main() {}
 mod run {
     extern crate emutls;
 
-    use browser::{App, Field, Folder, Handle, Setup};
+    use browser::{App, Field, Folder, Handle, Hole, Setup};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::fs;
@@ -43,13 +44,22 @@ mod run {
 
     type Started = Arc<OnceLock<Handle>>;
 
+    /// In the screen's pixels.
+    #[derive(Default)]
+    struct Placing {
+        video: Value,
+        frame: Option<[f32; 4]>,
+    }
+
     struct Host {
         id: String,
         page: Started,
         keyboard: Keyboard,
         tasks: Tasks,
         video: Arc<Mutex<Option<VideoPlane>>>,
+        placing: Arc<Mutex<Placing>>,
         screen: (u32, u32),
+        scale: f32,
         bus_names: Vec<String>,
         subscriptions: Mutex<HashMap<u64, Subscription>>,
         loopback: Mutex<Option<Loopback>>,
@@ -109,8 +119,13 @@ mod run {
         }
 
         fn show_video(&self, message: &Value) {
-            let info = message["video"].clone();
-            let (video, page, screen) = (self.video.clone(), self.page.clone(), self.screen);
+            self.placing.lock().unwrap().video = message["video"].clone();
+            let (video, placing, page, screen) = (
+                self.video.clone(),
+                self.placing.clone(),
+                self.page.clone(),
+                self.screen,
+            );
             let app_id = self.id.clone();
             self.tasks.run(move || {
                 let mut video = video.lock().unwrap();
@@ -121,11 +136,41 @@ mod run {
                     }
                 }
                 let id = video.as_ref().map(|plane| {
-                    plane.place(&info, screen);
+                    let placing = placing.lock().unwrap();
+                    plane.place(&placing.video, placing.frame, screen);
                     plane.id().to_string()
                 });
                 post(&page, json!({ "type": "video-window", "id": id }));
             });
+        }
+
+        fn frame_video(&self, message: &Value) {
+            let frame = &message["frame"];
+            let px = |key: &str| frame[key].as_f64().unwrap_or_default() as f32 * self.scale;
+            let area = frame
+                .is_object()
+                .then(|| [px("x"), px("y"), px("width"), px("height")]);
+            self.placing.lock().unwrap().frame = area;
+            let (video, placing, screen) = (self.video.clone(), self.placing.clone(), self.screen);
+            self.tasks.run(move || {
+                if let Some(plane) = video.lock().unwrap().as_ref() {
+                    let placing = placing.lock().unwrap();
+                    plane.place(&placing.video, placing.frame, screen);
+                }
+            });
+            let (radius, bottom) = (px("radius"), px("bottomRadius"));
+            let hole = area
+                .filter(|_| frame["hidden"].as_bool() != Some(true))
+                .map(|[left, top, width, height]| Hole {
+                    left,
+                    top,
+                    width,
+                    height,
+                    radii: [radius, radius, bottom, bottom],
+                });
+            if let Some(page) = self.page.get() {
+                page.cut(hole);
+            }
         }
 
         fn bind_video(&self, message: &Value) {
@@ -186,6 +231,7 @@ mod run {
                 "luna-cancel" => self.cancel(&message),
                 "video-window" => self.show_video(&message),
                 "video-bind" => self.bind_video(&message),
+                "player-frame" => self.frame_video(&message),
                 "loopback" => self.serve(&message),
                 _ => {}
             }
@@ -245,6 +291,7 @@ mod run {
             }
         };
         let size = tv.size();
+        let scale = size.1 as f32 / 720.0;
         let language = std::env::var("LANG").unwrap_or_default();
         let language = language.split('.').next().unwrap_or("en").replace('_', "-");
         let start_script = read("start.js")
@@ -261,7 +308,9 @@ mod run {
             keyboard: tv.keyboard(),
             tasks: tv.tasks(),
             video: Arc::clone(&video),
+            placing: Arc::default(),
             screen: size,
+            scale,
             // What a native app's role lets it take on the bus, the second while the hub still holds the first
             // for a process that died.
             bus_names: vec![
@@ -278,7 +327,7 @@ mod run {
             app: Box::new(host),
             screen: tv.screen(),
             size,
-            scale: size.1 as f32 / 720.0,
+            scale,
             pointer: tv.pointer(),
             address: page_info["address"].as_str().unwrap_or_default().into(),
             start_script,

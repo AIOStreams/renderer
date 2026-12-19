@@ -38,13 +38,8 @@ impl ExportedWindow {
         self.id.to_str().unwrap_or_default()
     }
 
-    pub(super) fn place(&self, size: (u32, u32), mut shown: Rect) {
-        let mut source = Rect {
-            x: 0,
-            y: 0,
-            w: size.0.max(1) as c_int,
-            h: size.1.max(1) as c_int,
-        };
+    /// `source` is the part of the video to show, in its own pixels.
+    pub(super) fn place(&self, mut source: Rect, mut shown: Rect) {
         unsafe { (self.place)(self.id.as_ptr(), &mut source, &mut shown) };
     }
 }
