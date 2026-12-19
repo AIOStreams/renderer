@@ -41,7 +41,13 @@ float inside(vec4 b, vec4 radii) {
   return clamp(0.5 - edge(b, radii), 0.0, 1.0);
 }
 
+// A row past the 256 ramps repeats its gradient past the ends, or past 512 reflects it.
 mediump vec4 ramp(float at, float row) {
+  if (row >= 256.0) {
+    float spread = floor(row / 256.0);
+    at = spread == 1.0 ? fract(at) : 1.0 - abs(mod(at, 2.0) - 1.0);
+    row -= spread * 256.0;
+  }
   return texture(uRamps, vec2(at, (row + 0.5) / 256.0));
 }
 

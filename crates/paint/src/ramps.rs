@@ -1,5 +1,5 @@
-use peniko::Gradient;
 use peniko::color::Srgb;
+use peniko::{Extend, Gradient};
 use std::collections::HashMap;
 
 pub const WIDTH: usize = 256;
@@ -33,7 +33,17 @@ impl Ramps {
         (from < self.rows.len()).then(|| (from, self.rows[from..].to_vec()))
     }
 
+    /// Its row, with how it goes on past its ends, as `ramp` in shared.frag reads it.
     pub fn row(&mut self, gradient: &Gradient) -> u16 {
+        let spread = match gradient.extend {
+            Extend::Pad => 0,
+            Extend::Repeat => 1,
+            Extend::Reflect => 2,
+        };
+        self.baked(gradient) + spread * ROWS as u16
+    }
+
+    fn baked(&mut self, gradient: &Gradient) -> u16 {
         let mut key = Vec::with_capacity(gradient.stops.len() * 5);
         for stop in gradient.stops.iter() {
             key.push(stop.offset.to_bits());
