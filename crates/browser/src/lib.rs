@@ -25,8 +25,9 @@ pub use repeats::Repeats;
 use script::Script;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub struct Window {
     pub native: *mut c_void,
@@ -170,6 +171,7 @@ pub struct Handle {
     to: Sender<Message>,
     /// The page's number, as one that was loaded before may still be sent answers.
     page: u32,
+    ended: Arc<Mutex<Receiver<()>>>,
 }
 
 impl Handle {
@@ -232,17 +234,34 @@ impl Handle {
     pub fn stop(&self) {
         self.tell(Message::Stop);
     }
+
+    /// Before the process ends, whose exit handlers would pull the JavaScript engine from under the page.
+    pub fn stop_and_wait(&self) {
+        self.stop();
+        let _ = self.ended.lock().unwrap().recv_timeout(STOP_LIMIT);
+    }
 }
+
+const STOP_LIMIT: Duration = Duration::from_secs(2);
 
 /// Starts the page on a thread of its own. One to a process.
 pub fn start(setup: Setup) -> Handle {
     let (to, from) = channel();
-    let handle = Handle { to, page: 0 };
+    let (end, ended) = channel();
+    let handle = Handle {
+        to,
+        page: 0,
+        ended: Arc::new(Mutex::new(ended)),
+    };
     let own = handle.clone();
     std::thread::Builder::new()
         .name("page".into())
         .stack_size(8 << 20)
-        .spawn(move || page::run(setup, from, own))
+        .spawn(move || {
+            // Hangs up as the thread ends.
+            let _end = end;
+            page::run(setup, from, own)
+        })
         .unwrap();
     handle
 }

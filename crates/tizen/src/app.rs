@@ -133,5 +133,5 @@ pub unsafe extern "C" fn renderer_focus(running: &mut Running) {
 pub unsafe extern "C" fn renderer_stop(running: *mut Running) {
     let Running { tv, page } = *unsafe { Box::from_raw(running) };
     drop(tv);
-    page.stop();
+    page.stop_and_wait();
 }

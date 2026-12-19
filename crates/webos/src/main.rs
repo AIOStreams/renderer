@@ -297,7 +297,7 @@ mod run {
         let _ = started.set(page.clone());
         tv.run(&page);
         runs.end();
-        page.stop();
+        page.stop_and_wait();
         video.lock().unwrap().take();
         luna::close();
     }
