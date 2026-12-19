@@ -4724,7 +4724,7 @@ index fa8956d..995e68d 100644
          }
      }
 diff --git a/packages/blitz-paint/src/render/border.rs b/packages/blitz-paint/src/render/border.rs
-index aa1597d..345a069 100644
+index aa1597d..6c80aa0 100644
 --- a/packages/blitz-paint/src/render/border.rs
 +++ b/packages/blitz-paint/src/render/border.rs
 @@ -155,6 +155,10 @@ struct BorderSide {
@@ -4738,7 +4738,7 @@ index aa1597d..345a069 100644
          let border = self.style.get_border();
          let current_color = self.style.clone_color();
          let side = |style: BorderStyle, color: &StyloColor| BorderSide {
-@@ -170,6 +174,80 @@ impl ElementCx<'_, '_> {
+@@ -170,6 +174,85 @@ impl ElementCx<'_, '_> {
          self.draw_border_frame(scene, &self.frame, sides);
      }
  
@@ -4777,7 +4777,12 @@ index aa1597d..345a069 100644
 +                    && corners[i].x == corners[i].y
 +                    && corners[i].x >= widths[a].max(widths[b]))
 +        });
-+        if !is_one || !is_simple || shows == [true; 4] {
++        // A side meets a hidden one that has width on a diagonal.
++        let is_square = (0..4).all(|i| {
++            let (a, b) = ((i + 3) % 4, i);
++            shows[a] == shows[b] || widths[if shows[a] { b } else { a }] == 0.0
++        });
++        if !is_one || !is_simple || !is_square || shows == [true; 4] {
 +            return false;
 +        }
 +        // Past the sides that aren't there, where the clip cuts it off.
@@ -4819,7 +4824,7 @@ index aa1597d..345a069 100644
      /// Draw the border region of `frame`, with `sides` giving the style and colour of
      /// its top, right, bottom and left edges. Paints both borders and outlines.
      fn draw_border_frame(
-@@ -256,6 +334,10 @@ impl ElementCx<'_, '_> {
+@@ -256,6 +339,10 @@ impl ElementCx<'_, '_> {
              }
          }
  
@@ -4830,7 +4835,7 @@ index aa1597d..345a069 100644
          // (colour, path) pairs to be filled. Several entries may share a colour;
          // they are grouped before filling so that adjacent same-coloured regions
          // are drawn together, avoiding anti-aliasing seams between them.
-@@ -267,7 +349,7 @@ impl ElementCx<'_, '_> {
+@@ -267,7 +354,7 @@ impl ElementCx<'_, '_> {
          let edges = [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left];
          for (edge, side) in edges.into_iter().zip(sides) {
              let color = side.color;
