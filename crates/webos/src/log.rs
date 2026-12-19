@@ -5,8 +5,10 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::Mutex;
 
+use browser::Repeats;
+
 /// The TV sends a native app's own output nowhere.
-struct FileLog(Mutex<File>);
+struct FileLog(Mutex<(File, Repeats)>);
 
 impl Log for FileLog {
     fn enabled(&self, metadata: &Metadata) -> bool {
@@ -15,13 +17,15 @@ impl Log for FileLog {
 
     fn log(&self, record: &Record) {
         if self.enabled(record.metadata()) {
-            let mut file = self.0.lock().unwrap();
-            let _ = writeln!(file, "{} {}", record.level(), record.args());
+            let (file, repeats) = &mut *self.0.lock().unwrap();
+            for line in repeats.take(&format!("{} {}", record.level(), record.args())) {
+                let _ = writeln!(file, "{line}");
+            }
         }
     }
 
     fn flush(&self) {
-        let _ = self.0.lock().unwrap().flush();
+        let _ = self.0.lock().unwrap().0.flush();
     }
 }
 
@@ -30,7 +34,7 @@ pub fn log_to(path: &Path) {
         return;
     };
     browser::crashes::log_to(file.as_raw_fd());
-    if log::set_boxed_logger(Box::new(FileLog(Mutex::new(file)))).is_ok() {
+    if log::set_boxed_logger(Box::new(FileLog(Mutex::new((file, Repeats::default()))))).is_ok() {
         log::set_max_level(LevelFilter::Info);
     }
     std::panic::set_hook(Box::new(|info| log::error!("{info}")));

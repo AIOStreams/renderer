@@ -10,6 +10,7 @@ mod inspect;
 mod net;
 mod page;
 mod pictures;
+mod repeats;
 mod saved;
 mod sockets;
 #[cfg(feature = "libass")]
@@ -20,6 +21,7 @@ mod trace;
 pub use document::{Phase, Pointer};
 pub use folder::Folder;
 pub use paint::Hole;
+pub use repeats::Repeats;
 use script::Script;
 use std::ffi::c_void;
 use std::path::PathBuf;
