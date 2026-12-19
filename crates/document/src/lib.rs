@@ -393,6 +393,12 @@ impl Document {
         self.time()
     }
 
+    pub fn run_animations(&mut self) {
+        if !self.doc.animations().sets.read().is_empty() {
+            self.settle();
+        }
+    }
+
     pub fn prepare(&mut self) -> Next {
         self.settle();
         motion::begin(&self.doc, self.last_begun + SAME, self.now);

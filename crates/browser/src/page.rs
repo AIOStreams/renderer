@@ -423,6 +423,9 @@ impl Running {
         let now = with(|page| page.document.begin_frame());
         // A listener may ask for a callback in this frame.
         self.script.call(c"hostScrolled", &[]);
+        // Before painting, or an animation that has ended is shown at rest until its listeners remove it.
+        with(|page| page.document.run_animations());
+        self.tell_moved();
         let callbacks = self
             .script
             .call(c"hostFrameStart", &[Arg::Number(now)])
@@ -432,17 +435,8 @@ impl Running {
         }
         self.script.call(c"hostFramePaint", &[]);
         let next = view.draw(now);
-        let (moved, resized) =
-            with(|page| (page.document.take_moved(), page.document.take_resized()));
-        for e in moved {
-            let args = [
-                Arg::Number(e.node as f64),
-                Arg::Text(e.event),
-                Arg::Text(&e.name),
-            ];
-            self.script.call(c"hostMoved", &args);
-        }
-        for r in resized {
+        self.tell_moved();
+        for r in with(|page| page.document.take_resized()) {
             let numbers = [
                 r.client_size.0,
                 r.client_size.1,
@@ -456,6 +450,17 @@ impl Running {
         let next = if next.is_now { Some(now) } else { next.at };
         self.script
             .call(c"hostFrameEnd", &[Arg::Number(next.unwrap_or(-1.0))]);
+    }
+
+    fn tell_moved(&self) {
+        for e in with(|page| page.document.take_moved()) {
+            let args = [
+                Arg::Number(e.node as f64),
+                Arg::Text(e.event),
+                Arg::Text(&e.name),
+            ];
+            self.script.call(c"hostMoved", &args);
+        }
     }
 }
 
