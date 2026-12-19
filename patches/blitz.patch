@@ -1,5 +1,5 @@
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..71f18e7 100644
+index 7cf4f49..b8f520a 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
 @@ -1,6 +1,8 @@
@@ -97,7 +97,25 @@ index 7cf4f49..71f18e7 100644
              pending_critical_resources: HashSet::new(),
              controls_to_form: HashMap::new(),
              net_provider,
-@@ -1493,7 +1518,46 @@ impl BaseDocument {
+@@ -1210,9 +1235,17 @@ impl BaseDocument {
+     /// it so that stale NodeIds are never dereferenced after the slot is freed.
+     pub(crate) fn remove_node_from_tree(&mut self, node_id: NodeId) -> Option<Node> {
+         self.clear_interaction_state_for_removed_node(node_id);
++        self.leave_containing_block(node_id);
+         self.nodes.remove(node_id)
+     }
+ 
++    fn leave_containing_block(&self, node_id: NodeId) {
++        let block = self.nodes.get(node_id).and_then(|node| node.oof_containing_block.get());
++        if let Some(block) = block.and_then(|id| self.nodes.get(id)) {
++            block.hoisted_children.borrow_mut().retain(|&id| id != node_id);
++        }
++    }
++
+     /// The nearest element ancestor of `node_id` that is still in the
+     /// document. Used to retarget hover/active state when the node they
+     /// reference is removed. Tolerates already-removed ancestors (subtree
+@@ -1493,7 +1526,46 @@ impl BaseDocument {
          // HTML raw text and XML CDATA must retain literal entity spellings.
          let css = self.nodes[target_id].text_content();
          let sheet = self.make_stylesheet(&css, Origin::Author);
@@ -145,7 +163,7 @@ index 7cf4f49..71f18e7 100644
      }
  
      pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-@@ -1849,6 +1913,7 @@ impl BaseDocument {
+@@ -1849,6 +1921,7 @@ impl BaseDocument {
          // makes Stylo's invalidation unwrap its (absent) primary style and panic.
          let has_been_styled = node.primary_styles().is_some();
          if !has_been_styled {
@@ -153,7 +171,7 @@ index 7cf4f49..71f18e7 100644
              return;
          }
  
-@@ -2836,6 +2901,7 @@ impl BaseDocument {
+@@ -2836,6 +2909,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -161,7 +179,7 @@ index 7cf4f49..71f18e7 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -3228,6 +3294,31 @@ impl BaseDocument {
+@@ -3228,6 +3302,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -193,7 +211,7 @@ index 7cf4f49..71f18e7 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3272,7 +3363,7 @@ impl BaseDocument {
+@@ -3272,7 +3371,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };
