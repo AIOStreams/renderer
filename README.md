@@ -134,7 +134,7 @@ scripts/tv.sh webos      # .../release/renderer
 
 ## Releases
 
-A tag `v*` builds `renderer.aar`, `renderer-tizen.tar.gz` with `librenderer.so` and `libscript.so`, and `renderer-webos.tar.gz` with `renderer` and `libscript.so`, and publishes them with a `SHA256SUMS`. For a new V8, change `v8/version.txt`, run the V8 workflow for Android's processors and for `linux-arm`, which publishes `v8-<version>`, and put both hashes in `v8/SHA256SUMS`. A new libass is another release of AIOStreams/libs in `libass/version.txt`, with its hash in `libass/SHA256SUMS`.
+A tag `v*` builds `renderer.aar`, `renderer-tizen.tar.gz` with `librenderer.so` and `libscript.so`, and `renderer-webos.tar.gz` with `renderer` and `libscript.so`, and publishes them with a `SHA256SUMS`. Each carries the licences of what it holds, in the apps' list shape: `renderer-licenses.json` in the AAR's assets, `licenses.json` in each tarball. They come from `about.toml` for the crates, `scripts/licenses.mjs`, and the V8 release's lists. For a new V8, change `v8/version.txt`, run the V8 workflow for Android's processors and for `linux-arm`, which publishes `v8-<version>` with each one's licence list, and put the hashes of the libraries and lists in `v8/SHA256SUMS`. A new libass is another release of AIOStreams/libs in `libass/version.txt`, with its hash in `libass/SHA256SUMS`.
 
 ## Licence
 

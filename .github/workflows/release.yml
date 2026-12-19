@@ -27,12 +27,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "v8-$(cat v8/version.txt)" -p libscript-android.tar.gz
+          gh release download "v8-$(cat v8/version.txt)" -p libscript-android.tar.gz -p libscript-android-licenses.json
           sha256sum -c --ignore-missing v8/SHA256SUMS
           mkdir -p v8/prebuilt
           tar -xzf libscript-android.tar.gz -C v8/prebuilt
       - run: npm ci --prefix dom
       - run: node scripts/sources.mjs
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: Licences
+        run: |
+          cargo about generate --format json --manifest-path crates/android/Cargo.toml --target aarch64-linux-android -o "$RUNNER_TEMP/crates.json"
+          mkdir -p android/src/main/assets
+          node scripts/licenses.mjs android/src/main/assets/renderer-licenses.json --renderer "${GITHUB_REF_NAME#v}" \
+            --crates "$RUNNER_TEMP/crates.json" libscript-android-licenses.json
       - name: Native libraries
         run: node scripts/android.mjs
         env:
@@ -65,7 +74,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "v8-$(cat v8/version.txt)" -p libscript-linux-arm.tar.gz
+          gh release download "v8-$(cat v8/version.txt)" -p libscript-linux-arm.tar.gz -p libscript-linux-arm-licenses.json
           sha256sum -c --ignore-missing v8/SHA256SUMS
           mkdir -p v8/prebuilt libass/prebuilt
           tar -xzf libscript-linux-arm.tar.gz -C v8/prebuilt
@@ -74,6 +83,9 @@ jobs:
           unzip -q libs-linux-softfp-armv7l.zip -d libass/prebuilt/linux-arm
       - run: npm ci --prefix dom && npm run build --prefix dom
       - run: node scripts/sources.mjs
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
       - name: Libraries
         run: |
           scripts/tv.sh tizen
@@ -85,6 +97,10 @@ jobs:
           "$strip" -o "$RUNNER_TEMP/webos/renderer" "$built/renderer"
           for app in tizen webos; do
             "$strip" -o "$RUNNER_TEMP/$app/libscript.so" v8/prebuilt/linux-arm/libscript.so
+            cargo about generate --format json --manifest-path "crates/$app/Cargo.toml" \
+              --target armv7-unknown-linux-gnueabi -o "$RUNNER_TEMP/$app-crates.json"
+            node scripts/licenses.mjs "$RUNNER_TEMP/$app/licenses.json" --renderer "${GITHUB_REF_NAME#v}" \
+              --crates "$RUNNER_TEMP/$app-crates.json" --libs libass/prebuilt/linux-arm/licenses libscript-linux-arm-licenses.json
             tar -czf "dist/renderer-$app.tar.gz" -C "$RUNNER_TEMP/$app" .
           done
       - uses: actions/upload-artifact@v4

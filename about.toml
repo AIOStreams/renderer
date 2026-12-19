@@ -1,0 +1,31 @@
+# The licences of the Rust crates in the libraries, for `cargo about generate`.
+# Listed in order of preference, so a crate offering several is listed under MIT.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "ISC",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "Zlib",
+    "MPL-2.0",
+    "CDLA-Permissive-2.0",
+    "0BSD",
+    "Unlicense",
+    "CC0-1.0",
+    "MIT-0",
+    "IJG",
+]
+# Android's processors, and the TVs' under the name of the standard target nearest theirs.
+targets = [
+    "aarch64-linux-android",
+    "armv7-linux-androideabi",
+    "x86_64-linux-android",
+    "armv7-unknown-linux-gnueabi",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# The renderer's own crates, which are not published.
+[private]
+ignore = true

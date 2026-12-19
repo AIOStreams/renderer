@@ -6,6 +6,10 @@ on:
       targets:
         description: Processors, as JSON. arm64, arm and x64 are Android's, linux-arm the TVs'.
         default: '["arm64", "arm", "x64"]'
+      licenses_only:
+        description: Only the licence lists, for a version whose libraries are out already.
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -31,6 +35,8 @@ jobs:
           sudo bash v8/sysroot.sh "$RUNNER_TEMP/sysroot"
           echo "SYSROOT=$RUNNER_TEMP/sysroot" >> "$GITHUB_ENV"
       - run: bash v8/build.sh "$RUNNER_TEMP/v8" out ${{ matrix.cpu }}
+        env:
+          LICENSES_ONLY: ${{ inputs.licenses_only && '1' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: v8-${{ matrix.cpu }}
@@ -51,6 +57,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           files=()
+          if [ -f out/licenses-linux-arm.json ]; then
+            mv out/licenses-linux-arm.json libscript-linux-arm-licenses.json
+            files+=(libscript-linux-arm-licenses.json)
+          fi
+          android=(out/licenses-*.json)
+          if [ -e "${android[0]}" ]; then
+            node scripts/licenses.mjs libscript-android-licenses.json "${android[@]}"
+            rm "${android[@]}"
+            files+=(libscript-android-licenses.json)
+          fi
           if [ -d out/linux-arm ]; then
             tar -czf libscript-linux-arm.tar.gz -C out linux-arm
             rm -r out/linux-arm

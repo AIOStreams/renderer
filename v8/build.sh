@@ -4,6 +4,7 @@
 # Builds libscript.so, V8 with script.h as its only interface, for Android, and with linux-arm for the TVs.
 # Runs on x64 Linux, where arm needs 32-bit libraries (libc6-i386 and lib32gcc-s1 on Debian and Ubuntu).
 # linux-arm takes SYSROOT (see sysroot.sh), and is built on its own.
+# Each processor's licences go to licenses-<processor>.json; LICENSES_ONLY lists them without building.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -89,6 +90,8 @@ for target in "$@"; do
     v8_enable_webassembly=false
     v8_use_external_startup_data=false
   "
+  node "$here/licenses.mjs" . "out/$target" "$out/licenses-$target.json"
+  [ -z "${LICENSES_ONLY:-}" ] || continue
   ninja -C "out/$target" ${JOBS:+-j "$JOBS"} renderer:script
   mkdir -p "$out/${abis[$target]}"
   cp "out/$target/libscript.so" "$out/${abis[$target]}/"
