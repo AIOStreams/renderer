@@ -149,7 +149,12 @@ impl Atlas {
         self.place_above(placement, data, SIZE)
     }
 
-    fn place_above(&mut self, placement: zeno::Placement, data: &[u8], rows: usize) -> Option<Entry> {
+    fn place_above(
+        &mut self,
+        placement: zeno::Placement,
+        data: &[u8],
+        rows: usize,
+    ) -> Option<Entry> {
         let (width, height) = (placement.width as usize, placement.height as usize);
         if width == 0 || height == 0 {
             return None;

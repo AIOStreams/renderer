@@ -750,11 +750,17 @@ impl<'a> Scene<'a> {
                 let Some(blurred) = self.memory.atlas.blur(sharp, shade.sigma.max(0.3)) else {
                     continue;
                 };
-                let corner = [a.pos[0] + blurred.left as f32, a.pos[1] - blurred.top as f32];
+                let corner = [
+                    a.pos[0] + blurred.left as f32,
+                    a.pos[1] - blurred.top as f32,
+                ];
                 let (width, height) = blurred.size();
                 let place = blurred.uv();
                 (
-                    [corner, [corner[0] + width as f32, corner[1] + height as f32]],
+                    [
+                        corner,
+                        [corner[0] + width as f32, corner[1] + height as f32],
+                    ],
                     [[place.x0, place.y0], [place.x1, place.y1]].map(|p| p.map(|v| v as f32)),
                 )
             } else if a.kind == PICTURE {
@@ -766,7 +772,10 @@ impl<'a> Scene<'a> {
                 if u1 <= u0 || v1 <= v0 {
                     continue;
                 }
-                let whole = [(d.pos[0] - a.pos[0]) / (u1 - u0), (d.pos[1] - a.pos[1]) / (v1 - v0)];
+                let whole = [
+                    (d.pos[0] - a.pos[0]) / (u1 - u0),
+                    (d.pos[1] - a.pos[1]) / (v1 - v0),
+                ];
                 let reach = 3.0 * shade.sigma;
                 let room = whole.map(|side| reach / side);
                 let blur = Blur {
@@ -792,7 +801,10 @@ impl<'a> Scene<'a> {
                 cast.kind = SHADOW;
                 cast.blur = [shade.sigma, -1.0];
                 (cast.clip, cast.clip_radii) = placed(None);
-                ([a.pos.map(|v| v - reach), d.pos.map(|v| v + reach)], [a.uv, d.uv])
+                (
+                    [a.pos.map(|v| v - reach), d.pos.map(|v| v + reach)],
+                    [a.uv, d.uv],
+                )
             } else {
                 continue;
             };

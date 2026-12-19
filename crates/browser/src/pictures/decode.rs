@@ -136,7 +136,8 @@ fn jpeg_at_least(file: &[u8], (width, height): (u32, u32)) -> Option<Opened> {
 
 fn with_room(picture: &DynamicImage, room: [f32; 2]) -> DynamicImage {
     let (width, height) = (picture.width(), picture.height());
-    let [x, y] = [(width, room[0]), (height, room[1])].map(|(side, share)| (side as f32 * share).round() as u32);
+    let [x, y] = [(width, room[0]), (height, room[1])]
+        .map(|(side, share)| (side as f32 * share).round() as u32);
     let mut roomy = RgbaImage::new(width + 2 * x, height + 2 * y);
     image::imageops::replace(&mut roomy, &picture.to_rgba8(), x as i64, y as i64);
     DynamicImage::ImageRgba8(roomy)

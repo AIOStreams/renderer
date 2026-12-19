@@ -381,7 +381,9 @@ impl Document {
         let with_frame = self.painted - SAME..=self.painted + SAME;
         motion::begin(&self.doc, with_frame.clone(), at);
         let tracks = self.tracks.values_mut().flatten();
-        let mut begun = tracks.filter(|t| with_frame.contains(&t.span.start)).peekable();
+        let mut begun = tracks
+            .filter(|t| with_frame.contains(&t.span.start))
+            .peekable();
         let has_any = begun.peek().is_some();
         for track in begun {
             track.span.start += late;
