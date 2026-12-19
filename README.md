@@ -121,11 +121,11 @@ adb forward tcp:21480 tcp:21480
 printf 'document.activeElement.outerHTML\0' | nc localhost 21480
 ```
 
-The TVs' builds take Linux, Rust nightly with `rust-src`, and [zig](https://ziglang.org) as their C compiler. They need V8 for `linux-arm` in `v8/prebuilt/linux-arm`, from `libscript-linux-arm.tar.gz` in the same release as Android's, and libass from the `linux-softfp` platform of [AIOStreams/libs](https://github.com/AIOStreams/libs), unpacked into `libass/prebuilt/linux-arm`. The LG program also links SDL2, from a folder given to the linker in `RUSTFLAGS`.
+The TVs' builds take Linux, Rust nightly with `rust-src`, and [zig](https://ziglang.org) as their C compiler. They need V8 for `linux-arm` in `v8/prebuilt/linux-arm`, from `libscript-linux-arm.tar.gz` in the same release as Android's, and libass from the `linux-softfp` platform of [AIOStreams/libs](https://github.com/AIOStreams/libs), unpacked into `libass/prebuilt/linux-arm`. The LG program links against stubs of SDL2 that `tv.sh` makes, and runs with the TV's own.
 
 ```sh
 scripts/tv.sh tizen      # target/armv7-tv-linux-gnueabi/release/librenderer.so
-RUSTFLAGS="-L native=<folder with libSDL2.so>" scripts/tv.sh webos   # .../release/renderer
+scripts/tv.sh webos      # .../release/renderer
 ```
 
 ## Releases

@@ -33,6 +33,9 @@ mkdir -p "$tools/lib"
 for name in dlog ecore ecore_input ecore_wl2 EGL wayland-egl; do
   "$tools/cc" -shared -x c /dev/null -o "$tools/lib/lib$name.so"
 done
+# Stubs under the soname of the TV's own SDL2, which the LG program runs with.
+sed -n 's/^ *pub fn \(SDL_[A-Za-z0-9_]*\)(.*/void \1(void) {}/p' "$root/crates/webos/src/sdl.rs" > "$tools/sdl.c"
+"$tools/cc" -shared "$tools/sdl.c" -Wl,-soname,libSDL2-2.0.so.0 -o "$tools/lib/libSDL2.so"
 
 export CC_armv7_tv_linux_gnueabi="$tools/cc" AR_armv7_tv_linux_gnueabi="$tools/ar"
 export CARGO_TARGET_ARMV7_TV_LINUX_GNUEABI_LINKER="$tools/cc"
