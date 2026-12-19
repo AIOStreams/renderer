@@ -121,16 +121,20 @@ adb forward tcp:21480 tcp:21480
 printf 'document.activeElement.outerHTML\0' | nc localhost 21480
 ```
 
-The TVs' builds take Linux, Rust nightly with `rust-src`, and [zig](https://ziglang.org) as their C compiler. They need V8 for `linux-arm` in `v8/prebuilt/linux-arm`, from `libscript-linux-arm.tar.gz` in the same release as Android's, and libass from the `linux-softfp` platform of [AIOStreams/libs](https://github.com/AIOStreams/libs), unpacked into `libass/prebuilt/linux-arm`. The LG program links against stubs of SDL2 that `tv.sh` makes, and runs with the TV's own.
+The TVs' builds take Linux, Rust nightly with `rust-src`, and [zig](https://ziglang.org) as their C compiler. They need V8 for `linux-arm` in `v8/prebuilt/linux-arm`, from `libscript-linux-arm.tar.gz` in the same release as Android's, and libass from the `linux-softfp` platform of [AIOStreams/libs](https://github.com/AIOStreams/libs), in the release `libass/version.txt` names, unpacked into `libass/prebuilt/linux-arm`. The LG program links against stubs of SDL2 that `tv.sh` makes, and runs with the TV's own.
 
 ```sh
+mkdir -p v8/prebuilt libass/prebuilt
+gh release download "v8-$(cat v8/version.txt)" -p libscript-linux-arm.tar.gz -O - | tar -xz -C v8/prebuilt
+gh release download "$(cat libass/version.txt)" -R AIOStreams/libs -p libs-linux-softfp-armv7l.zip
+unzip libs-linux-softfp-armv7l.zip -d libass/prebuilt/linux-arm
 scripts/tv.sh tizen      # target/armv7-tv-linux-gnueabi/release/librenderer.so
 scripts/tv.sh webos      # .../release/renderer
 ```
 
 ## Releases
 
-A tag `v*` builds `renderer.aar` and publishes it with a `SHA256SUMS`. For a new V8, change `v8/version.txt`, run the V8 workflow for Android's processors and for `linux-arm`, which publishes `v8-<version>`, and put both hashes in `v8/SHA256SUMS`. The TVs' builds aren't released yet.
+A tag `v*` builds `renderer.aar`, `renderer-tizen.tar.gz` with `librenderer.so` and `libscript.so`, and `renderer-webos.tar.gz` with `renderer` and `libscript.so`, and publishes them with a `SHA256SUMS`. For a new V8, change `v8/version.txt`, run the V8 workflow for Android's processors and for `linux-arm`, which publishes `v8-<version>`, and put both hashes in `v8/SHA256SUMS`. A new libass is another release of AIOStreams/libs in `libass/version.txt`, with its hash in `libass/SHA256SUMS`.
 
 ## Licence
 
