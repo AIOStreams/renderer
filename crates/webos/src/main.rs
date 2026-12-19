@@ -15,6 +15,8 @@
 //! - `{"type":"video-bind","mediaId":…,"paused":…}` tells of a load the pipeline completed, which webOS 4 and older
 //!   show only once it is bound to the window, and with a null `mediaId` ends a bind under way.
 //! - `{"type":"loopback","url":…}` is answered with `{"type":"loopback","url":…}`, where the TV's player can fetch it.
+//! - `{"type":"crash-report"}` is answered with the last run's `at`, `cause` and `log` where it ended without quitting,
+//!   until `{"type":"crash-seen","at":…}`.
 #[cfg(target_os = "linux")]
 fn main() {
     run::main();
@@ -34,7 +36,7 @@ mod run {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
     use webos::luna::{self, Subscription};
-    use webos::{Keyboard, Loopback, Tasks, Tv, VideoPlane, log_to, quit};
+    use webos::{Keyboard, Loopback, Runs, Tasks, Tv, VideoPlane, log_to, quit};
 
     const OS_INFO: &str = "/var/run/nyx/os_info.json";
     const LOG_TAIL_LINES: usize = 80;
@@ -52,6 +54,7 @@ mod run {
         subscriptions: Mutex<HashMap<u64, Subscription>>,
         loopback: Mutex<Option<Loopback>>,
         log: PathBuf,
+        runs: Arc<Runs>,
     }
 
     fn post(page: &Started, message: Value) {
@@ -173,6 +176,12 @@ mod run {
                     }
                 }
                 "log-tail" => self.log_tail(),
+                "crash-report" => {
+                    let mut report = self.runs.report();
+                    report["type"] = "crash-report".into();
+                    post(&self.page, report);
+                }
+                "crash-seen" => self.runs.seen(message["at"].as_f64().unwrap_or_default()),
                 "luna-call" => self.call(&message),
                 "luna-cancel" => self.cancel(&message),
                 "video-window" => self.show_video(&message),
@@ -225,6 +234,7 @@ mod run {
         let app_info = object(&read("appinfo.json"));
         let id = app_info["id"].as_str().unwrap_or_default().to_string();
         let data = data_folder(&id);
+        let runs = Arc::new(Runs::start(&data));
         let log = data.join("renderer.log");
         log_to(&log);
         let tv = match Tv::open(&id) {
@@ -261,6 +271,7 @@ mod run {
             subscriptions: Mutex::default(),
             loopback: Mutex::default(),
             log,
+            runs: Arc::clone(&runs),
         };
         let page = browser::start(Setup {
             files: Arc::new(Folder(here.join("web"))),
@@ -285,6 +296,7 @@ mod run {
         });
         let _ = started.set(page.clone());
         tv.run(&page);
+        runs.end();
         page.stop();
         video.lock().unwrap().take();
         luna::close();
