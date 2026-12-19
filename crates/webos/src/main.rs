@@ -9,8 +9,11 @@
 //!   answered with `{"type":"log-tail","text":…}`, its last lines.
 //! - `{"type":"luna-call","id":…,"uri":…,"payload":{…},"subscribe":…}` calls a Luna service and is answered with
 //!   `{"type":"luna-reply","id":…,"payload":{…}}`, once, or for each reply until `{"type":"luna-cancel","id":…}`.
-//! - `{"type":"video-window","width":…,"height":…}` letterboxes video of that size on the whole screen, and is
-//!   answered with `{"type":"video-window","id":…}`, the window a load names, or a null id where the TV has none.
+//! - `{"type":"video-window","video":{…}}` letterboxes on the whole screen the video the pipeline's `videoInfo`, if
+//!   any yet, tells of, and is answered with `{"type":"video-window","id":…}`, the window a load names, or a null id
+//!   where the TV has none.
+//! - `{"type":"video-bind","mediaId":…,"paused":…}` tells of a load the pipeline completed, which webOS 4 and older
+//!   show only once it is bound to the window, and with a null `mediaId` ends a bind under way.
 //! - `{"type":"loopback","url":…}` is answered with `{"type":"loopback","url":…}`, where the TV's player can fetch it.
 #[cfg(target_os = "linux")]
 fn main() {
@@ -31,7 +34,7 @@ mod run {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
     use webos::luna::{self, Subscription};
-    use webos::{Keyboard, Loopback, Tasks, Tv, VideoWindow, log_to, quit};
+    use webos::{Keyboard, Loopback, Tasks, Tv, VideoPlane, log_to, quit};
 
     const OS_INFO: &str = "/var/run/nyx/os_info.json";
     const LOG_TAIL_LINES: usize = 80;
@@ -39,10 +42,11 @@ mod run {
     type Started = Arc<OnceLock<Handle>>;
 
     struct Host {
+        id: String,
         page: Started,
         keyboard: Keyboard,
         tasks: Tasks,
-        video: Arc<Mutex<Option<VideoWindow>>>,
+        video: Arc<Mutex<Option<VideoPlane>>>,
         screen: (u32, u32),
         bus_names: Vec<String>,
         subscriptions: Mutex<HashMap<u64, Subscription>>,
@@ -102,26 +106,32 @@ mod run {
         }
 
         fn show_video(&self, message: &Value) {
-            let side = |name: &str| message[name].as_u64().unwrap_or(0) as u32;
-            let size = match (side("width"), side("height")) {
-                (0, _) | (_, 0) => self.screen,
-                size => size,
-            };
+            let info = message["video"].clone();
             let (video, page, screen) = (self.video.clone(), self.page.clone(), self.screen);
+            let app_id = self.id.clone();
             self.tasks.run(move || {
                 let mut video = video.lock().unwrap();
                 if video.is_none() {
-                    match VideoWindow::open() {
-                        Ok(window) => *video = Some(window),
-                        Err(error) => log::warn!("no video window: {error}"),
+                    match VideoPlane::open(&app_id) {
+                        Ok(plane) => *video = Some(plane),
+                        Err(error) => log::warn!("no video plane: {error}"),
                     }
                 }
-                let id = video.as_ref().map(|window| {
-                    window.place(size, screen);
-                    window.id().to_string()
+                let id = video.as_ref().map(|plane| {
+                    plane.place(&info, screen);
+                    plane.id().to_string()
                 });
                 post(&page, json!({ "type": "video-window", "id": id }));
             });
+        }
+
+        fn bind_video(&self, message: &Value) {
+            if let Some(plane) = self.video.lock().unwrap().as_ref() {
+                plane.bind(
+                    message["mediaId"].as_str(),
+                    message["paused"].as_bool().unwrap_or(false),
+                );
+            }
         }
 
         fn serve(&self, message: &Value) {
@@ -166,6 +176,7 @@ mod run {
                 "luna-call" => self.call(&message),
                 "luna-cancel" => self.cancel(&message),
                 "video-window" => self.show_video(&message),
+                "video-bind" => self.bind_video(&message),
                 "loopback" => self.serve(&message),
                 _ => {}
             }
@@ -235,6 +246,7 @@ mod run {
         let started = Started::default();
         let video = Arc::default();
         let host = Host {
+            id: id.clone(),
             page: started.clone(),
             keyboard: tv.keyboard(),
             tasks: tv.tasks(),

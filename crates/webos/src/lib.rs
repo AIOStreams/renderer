@@ -10,7 +10,7 @@ mod video;
 
 pub use log::log_to;
 pub use loopback::Loopback;
-pub use video::VideoWindow;
+pub use video::VideoPlane;
 
 use browser::{Field, Handle, Key, Phase, Pointer, PointerInput, PointerKind, Wheel, Window};
 use screen::Screen;
