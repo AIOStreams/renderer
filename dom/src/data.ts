@@ -107,6 +107,21 @@ export class File extends Blob {
   }
 }
 
+export class FileList {
+  readonly length: number;
+  [index: number]: File;
+  constructor(files: File[] = []) {
+    files.forEach((file, i) => (this[i] = file));
+    this.length = files.length;
+  }
+  item(index: number): File | null {
+    return this[index] ?? null;
+  }
+  *[Symbol.iterator]() {
+    for (let i = 0; i < this.length; i++) yield this[i];
+  }
+}
+
 export class FileReader extends EventTarget {
   result: string | ArrayBuffer | null = null;
   readonly error = null;

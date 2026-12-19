@@ -3,7 +3,8 @@ import { Event, EventTarget } from './events';
 import { DOMException } from './exceptions';
 import { Metric, metricOf } from './geometry';
 import { resolveUrl } from './location';
-import { RATIO } from './host';
+import { File, FileList } from './data';
+import { RATIO, expose } from './host';
 import { loadedPicture, loadPicture, preparePicture, type Picture } from './pictures';
 import { pathInApp, runScript } from './scripts';
 import { queueTask, wake } from './tasks';
@@ -84,14 +85,34 @@ export class HTMLButtonElement extends HTMLElement {
 reflect(HTMLButtonElement, { name: 'name', value: 'value' });
 reflectFlags(HTMLButtonElement, ['disabled']);
 
+let picking: ((files: File[]) => void) | null = null;
+
+expose({
+  /** A name, a type and the bytes for each file picked: none when none were. */
+  hostPicked(...parts: (string | Uint8Array)[]) {
+    const files: File[] = [];
+    for (let i = 0; i + 2 < parts.length; i += 3) files.push(new File([parts[i + 2] as Uint8Array], parts[i] as string, { type: parts[i + 1] as string }));
+    const done = picking;
+    picking = null;
+    done?.(files);
+  },
+});
+
 export class HTMLInputElement extends HTMLElement {
   declare disabled: boolean;
+  declare multiple: boolean;
   #value: string | null = null;
   #checked: boolean | null = null;
+  #files = new FileList();
   get value(): string {
+    if (this.type === 'file') return this.#files.length ? `C:\\fakepath\\${this.#files[0].name}` : '';
     return this.#value ?? this.defaultValue;
   }
   set value(value: unknown) {
+    if (this.type === 'file') {
+      if (!value) this.#files = new FileList();
+      return;
+    }
     this.#value = String(value ?? '');
     if (this.number) host.setAttribute(this.number, 'value', this.#value);
     wake();
@@ -139,7 +160,21 @@ export class HTMLInputElement extends HTMLElement {
   get selectionEnd() {
     return this.value.length;
   }
-  readonly files = [];
+  get files(): FileList | null {
+    return this.type === 'file' ? this.#files : null;
+  }
+  set files(files: FileList | null) {
+    if (this.type === 'file' && files) this.#files = files;
+  }
+  showPicker() {
+    if (this.type !== 'file' || this.disabled || picking || !host.pickFiles(this.multiple)) return;
+    picking = (files) => {
+      if (!files.length) return void this.dispatchEvent(new Event('cancel', { bubbles: true }));
+      this.#files = new FileList(files);
+      this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      this.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+  }
   setSelectionRange() {}
   select() {}
 }

@@ -82,6 +82,8 @@ interface Host {
   /** Starts the page again once the script returns. */
   reload(): void;
   field(kind: string | undefined, text: string, showsKeyboard: boolean): void;
+  /** False where the app has no way to pick files. */
+  pickFiles(multiple: boolean): boolean;
 
   now(): number;
   log(text: string): void;

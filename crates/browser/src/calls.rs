@@ -156,6 +156,9 @@ pub const ALL: &[(&str, Handler)] = &[
     ("openLink", |p, c| p.app.on_link(c.text(0))),
     ("reload", |p, _| p.is_reloading = true),
     ("field", field),
+    ("pickFiles", |p, c| {
+        c.give_bool(p.app.on_pick_files(c.flag(0)))
+    }),
     // Odds and ends
     ("now", |p, c| c.give(p.began.elapsed().as_secs_f64() * 1e3)),
     ("log", |_, c| log::info!(target: "page", "{}", c.text(0))),

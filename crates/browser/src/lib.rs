@@ -64,6 +64,18 @@ pub trait App: Send {
     fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool);
     /// The page can't be shown, now or any more.
     fn on_failed(&self, reason: &str);
+    /// Asks for files, which come to [`Handle::picked`]. False where the app has no way to pick any.
+    fn on_pick_files(&self, multiple: bool) -> bool {
+        let _ = multiple;
+        false
+    }
+}
+
+pub struct Picked {
+    pub name: String,
+    /// Its MIME type, or empty.
+    pub kind: String,
+    pub bytes: Vec<u8>,
 }
 
 pub struct Setup {
@@ -144,6 +156,7 @@ enum Message {
     Cut(Option<Hole>),
     SeeThrough(bool),
     Type(String),
+    Picked(Vec<Picked>),
     /// What another thread has for the page with this number.
     Answer(u32, Answer),
     Stop,
@@ -207,6 +220,11 @@ impl Handle {
     /// What a keyboard made of the focused field's text.
     pub fn type_text(&self, text: String) {
         self.tell(Message::Type(text));
+    }
+
+    /// None when the person picked none.
+    pub fn picked(&self, files: Vec<Picked>) {
+        self.tell(Message::Picked(files));
     }
 
     pub fn stop(&self) {

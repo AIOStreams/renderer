@@ -6,11 +6,12 @@ mod logcat;
 
 use assets::Assets;
 use browser::{
-    App, Field, Handle, Hole, Key, Phase, Pointer, PointerInput, PointerKind, Setup, Wheel, Window,
+    App, Field, Handle, Hole, Key, Phase, Picked, Pointer, PointerInput, PointerKind, Setup, Wheel,
+    Window,
 };
 use egl::Egl;
-use jni::{Listener, text};
-use jni_sys::{JNIEnv, jboolean, jfloat, jint, jlong, jobject, jstring};
+use jni::{Listener, bytes, each, text};
+use jni_sys::{JNIEnv, jboolean, jfloat, jint, jlong, jobject, jobjectArray, jstring};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,6 +42,11 @@ impl App for Listener {
 
     fn on_failed(&self, reason: &str) {
         self.call(&self.on_failed, &[Some(reason)], false);
+    }
+
+    fn on_pick_files(&self, multiple: bool) -> bool {
+        self.call(&self.on_pick_files, &[], multiple);
+        true
     }
 }
 
@@ -245,6 +251,29 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_type(
     value: jstring,
 ) {
     unsafe { page(handle).type_text(text(env, value)) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_picked(
+    env: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    names: jobjectArray,
+    kinds: jobjectArray,
+    contents: jobjectArray,
+) {
+    let files = unsafe {
+        let names = each(env, names, |s| text(env, s));
+        let kinds = each(env, kinds, |s| text(env, s));
+        let contents = each(env, contents, |b| bytes(env, b));
+        names
+            .into_iter()
+            .zip(kinds)
+            .zip(contents)
+            .map(|((name, kind), bytes)| Picked { name, kind, bytes })
+            .collect()
+    };
+    unsafe { page(handle).picked(files) };
 }
 
 #[unsafe(no_mangle)]

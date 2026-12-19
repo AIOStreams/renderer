@@ -1,5 +1,6 @@
 use jni_sys::{
-    JNI_VERSION_1_6, JNIEnv, JavaVM, JavaVMAttachArgs, jmethodID, jobject, jstring, jvalue,
+    JNI_VERSION_1_6, JNIEnv, JavaVM, JavaVMAttachArgs, jbyteArray, jmethodID, jobject,
+    jobjectArray, jstring, jvalue,
 };
 use std::ffi::CStr;
 use std::ptr::null_mut;
@@ -19,6 +20,33 @@ pub unsafe fn text(env: *mut JNIEnv, s: jstring) -> String {
     }
 }
 
+pub unsafe fn bytes(env: *mut JNIEnv, array: jbyteArray) -> Vec<u8> {
+    unsafe {
+        let f = &(**env).v1_6;
+        let mut bytes = vec![0u8; (f.GetArrayLength)(env, array) as usize];
+        (f.GetByteArrayRegion)(env, array, 0, bytes.len() as i32, bytes.as_mut_ptr().cast());
+        bytes
+    }
+}
+
+pub unsafe fn each<T>(
+    env: *mut JNIEnv,
+    array: jobjectArray,
+    read: impl Fn(jobject) -> T,
+) -> Vec<T> {
+    unsafe {
+        let f = &(**env).v1_6;
+        (0..(f.GetArrayLength)(env, array))
+            .map(|i| {
+                let element = (f.GetObjectArrayElement)(env, array, i);
+                let value = read(element);
+                (f.DeleteLocalRef)(env, element);
+                value
+            })
+            .collect()
+    }
+}
+
 unsafe fn new_text(env: *mut JNIEnv, s: &str) -> jstring {
     let wide: Vec<u16> = s.encode_utf16().collect();
     unsafe { ((**env).v1_6.NewString)(env, wide.as_ptr(), wide.len() as i32) }
@@ -32,6 +60,7 @@ pub struct Listener {
     pub on_link: jmethodID,
     pub on_field: jmethodID,
     pub on_failed: jmethodID,
+    pub on_pick_files: jmethodID,
     on_read: jmethodID,
 }
 
@@ -53,6 +82,7 @@ impl Listener {
                 on_link: method(c"onLink", c"(Ljava/lang/String;)V"),
                 on_field: method(c"onField", c"(Ljava/lang/String;Ljava/lang/String;Z)V"),
                 on_failed: method(c"onFailed", c"(Ljava/lang/String;)V"),
+                on_pick_files: method(c"onPickFiles", c"(Z)V"),
                 on_read: method(c"onRead", c"(Ljava/lang/String;)[B"),
                 object: (f.NewGlobalRef)(env, object),
             }
@@ -109,12 +139,7 @@ impl Listener {
                 l: new_text(env, path),
             }];
             let file = (f.CallObjectMethodA)(env, self.object, self.on_read, args.as_ptr());
-            let bytes = (!file.is_null()).then(|| {
-                let mut bytes = vec![0u8; (f.GetArrayLength)(env, file) as usize];
-                let size = bytes.len() as i32;
-                (f.GetByteArrayRegion)(env, file, 0, size, bytes.as_mut_ptr().cast());
-                bytes
-            });
+            let bytes = (!file.is_null()).then(|| bytes(env, file));
             (f.PopLocalFrame)(env, null_mut());
             bytes
         }

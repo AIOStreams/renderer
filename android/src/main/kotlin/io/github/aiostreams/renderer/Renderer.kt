@@ -17,6 +17,8 @@ internal abstract class Renderer {
 
     abstract fun onFailed(reason: String)
 
+    abstract fun onPickFiles(multiple: Boolean)
+
     /** Gives the handle that the others take until [stop]. */
     external fun start(
         assets: AssetManager,
@@ -48,6 +50,9 @@ internal abstract class Renderer {
     external fun wheel(handle: Long, x: Float, y: Float, dx: Float, dy: Float)
     external fun post(handle: Long, message: String)
     external fun type(handle: Long, value: String)
+
+    /** Side by side, each a file. */
+    external fun picked(handle: Long, names: Array<String>, kinds: Array<String>, contents: Array<ByteArray>)
 
     /** In the pixels the page is drawn in. Without a width there is no hole. */
     external fun cut(

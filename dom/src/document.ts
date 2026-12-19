@@ -191,6 +191,7 @@ export class Document extends ParentNode {
       if (at.localName === 'a' && at.hasAttribute('href')) {
         return navigate((at as HTMLAnchorElement).href);
       }
+      if (at instanceof HTMLInputElement && at.type === 'file') return at.showPicker();
       if (at instanceof HTMLInputElement && /^(checkbox|radio)$/.test(at.type)) {
         at.checked = at.type === 'radio' || !at.checked;
         at.dispatchEvent(new Event('input', { bubbles: true }));

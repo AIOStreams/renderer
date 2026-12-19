@@ -335,6 +335,16 @@ impl Running {
             }
             Message::SeeThrough(is_see_through) => view.display.see_through(is_see_through),
             Message::Type(text) => drop(self.script.call(c"hostType", &[Arg::Text(&text)])),
+            Message::Picked(files) => {
+                let args = files.iter().flat_map(|file| {
+                    [
+                        Arg::Text(&file.name),
+                        Arg::Text(&file.kind),
+                        Arg::Bytes(&file.bytes),
+                    ]
+                });
+                self.script.call(c"hostPicked", &args.collect::<Vec<_>>());
+            }
             Message::Answer(page, answer) if page == self.number => {
                 section(c"answer", || answer(self.script))
             }

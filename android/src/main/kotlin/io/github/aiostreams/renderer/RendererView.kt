@@ -31,6 +31,9 @@ class WebPage(
     val files: (path: String) -> ByteArray? = { null },
 )
 
+/** `type` is its MIME type, or empty. */
+class PickedFile(val name: String, val type: String, val bytes: ByteArray)
+
 /**
  * Draws a web app's page over the rest of the window, which shows wherever the page has no background.
  * To be used on the main thread, where its [Listener] hears too.
@@ -44,6 +47,9 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
         /** The page can't be shown, now or any more. */
         fun onFailed(reason: String)
+
+        /** The page asks for files, which go to [picked], none if none were picked. */
+        fun onPickFiles(multiple: Boolean)
     }
 
     private val keyboard = context.getSystemService(InputMethodManager::class.java)
@@ -64,6 +70,8 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
         override fun onField(kind: String?, text: String?, showsKeyboard: Boolean) =
             tell { showField(kind?.let { Field(it, text.orEmpty()) }, showsKeyboard) }
+
+        override fun onPickFiles(multiple: Boolean) = tell { listener?.onPickFiles(multiple) }
     }
 
     init {
@@ -114,6 +122,15 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         val area = RectF(hole ?: RectF())
         area.set(area.left * scale, area.top * scale, area.right * scale, area.bottom * scale)
         renderer.cut(it, area.left, area.top, area.width(), area.height(), topRadius * scale, bottomRadius * scale)
+    }
+
+    fun picked(files: List<PickedFile>) = ifOpen {
+        renderer.picked(
+            it,
+            files.map { file -> file.name }.toTypedArray(),
+            files.map { file -> file.type }.toTypedArray(),
+            files.map { file -> file.bytes }.toTypedArray(),
+        )
     }
 
     /** Offers words for the focused field above the keyboard. */
