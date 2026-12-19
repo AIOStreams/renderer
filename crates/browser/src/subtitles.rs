@@ -22,13 +22,21 @@ struct Shared {
     /// The pictures of layers that are gone, for the display to let go of.
     closed: Vec<u64>,
     on_gpu: Option<bool>,
+    cache_mb: i32,
 }
 
 /// By the canvases' nodes.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Layers(Arc<Mutex<Shared>>);
 
 impl Layers {
+    pub fn new(cache_mb: i32) -> Self {
+        Self(Arc::new(Mutex::new(Shared {
+            cache_mb,
+            ..Default::default()
+        })))
+    }
+
     /// Starts libass for the canvas or gives it another picture; false if libass can't start.
     pub fn open(
         &self,
@@ -49,7 +57,7 @@ impl Layers {
             return true;
         }
         let font = document::sans_serif_file().and_then(|path| path.to_str().map(String::from));
-        let Some(layer) = Layer::new(font, wake) else {
+        let Some(layer) = Layer::new(font, shared.cache_mb, wake) else {
             return false;
         };
         layer.order(Order::FrameSize(size.0 as i32, size.1 as i32));

@@ -140,7 +140,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         pictures: pictures.clone(),
     });
     #[cfg(feature = "libass")]
-    let subtitles = crate::subtitles::Layers::default();
+    let subtitles = crate::subtitles::Layers::new(setup.subtitle_cache_mb);
     let mut view = View {
         display: Display::new(
             setup.screen,

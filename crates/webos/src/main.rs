@@ -278,6 +278,7 @@ mod run {
             language,
             cache: data.join("cache"),
             picture_cache_bytes: 64 << 20,
+            subtitle_cache_mb: 32,
             data,
             is_see_through: true,
             flags: String::new(),

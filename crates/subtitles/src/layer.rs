@@ -102,13 +102,19 @@ pub struct Layer {
 
 impl Layer {
     /// `wake` asks the display to look again, as a moment is ready that it may be waiting for.
-    pub fn new(default_font: Option<String>, wake: impl Fn() + Send + 'static) -> Option<Self> {
+    pub fn new(
+        default_font: Option<String>,
+        cache_mb: i32,
+        wake: impl Fn() + Send + 'static,
+    ) -> Option<Self> {
         let (to, from) = channel();
         let queue: Arc<Mutex<Queue>> = Default::default();
         let masks = MaskStore::new(KEPT_BYTES);
         let retired = masks.retired();
+        let mut ass = ass::Ass::new(default_font.as_deref())?;
+        ass.set_cache_mb(cache_mb);
         let worker = Worker {
-            ass: ass::Ass::new(default_font.as_deref())?,
+            ass,
             masks,
             queue: queue.clone(),
             frame_ms: FRAME_MS,

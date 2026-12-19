@@ -99,6 +99,7 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
         cache: PathBuf::from(text(start.cache)),
         // The TVs give all their apps together under a gigabyte.
         picture_cache_bytes: 48 << 20,
+        subtitle_cache_mb: 32,
         data: PathBuf::from(text(start.data)),
         is_see_through,
         flags: String::new(),

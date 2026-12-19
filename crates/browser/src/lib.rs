@@ -86,6 +86,8 @@ pub struct Setup {
     pub cache: PathBuf,
     /// Checked as the app starts.
     pub picture_cache_bytes: u64,
+    /// What libass keeps of what it drew, for each subtitle track, or 0 for its own default.
+    pub subtitle_cache_mb: i32,
     pub data: PathBuf,
     pub is_see_through: bool,
     /// For the JavaScript engine.
