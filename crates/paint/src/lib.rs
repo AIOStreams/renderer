@@ -25,6 +25,6 @@ mod subtitles;
 mod tint;
 
 pub use painter::{Fetched, FrameStats, Hole, Painter};
-pub use pictures::{Pictures, Pixels};
+pub use pictures::{Blur, Pictures, Pixels};
 pub use recorder::{Recorder, Recording};
 pub use scene::Scene;

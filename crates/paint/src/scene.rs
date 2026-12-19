@@ -6,7 +6,7 @@ use crate::drawing::{
 };
 use crate::glass::{Glass, Recipe, uncovered};
 use crate::painted;
-use crate::pictures::{blurred_id, id_of};
+use crate::pictures::{Blur, blurred_id, id_of};
 use crate::recorder::Memory;
 use crate::shapes::{Rounded, is_closed, is_upright, rounded, rounded_outline, scale_of};
 use crate::tint::Tint;
@@ -394,7 +394,7 @@ impl<'a> Scene<'a> {
                 width: map.width,
                 height: map.height,
                 drawn: (map.width, map.height),
-                blur: 0.0,
+                blur: Blur::NONE,
             });
             let grown = |at: f64, edge: f64, by: f64| {
                 if (at - edge).abs() < 0.01 {
@@ -523,6 +523,10 @@ impl<'a> Scene<'a> {
                     height as f64,
                 ));
                 let rect = shape.0;
+                let blur = Blur {
+                    sigma: blur,
+                    ..Blur::NONE
+                };
                 let id = blurred_id(id_of(&image.image.data), blur);
                 let used = self.drawing.use_picture(id, || PictureUse {
                     data: image.image.data.clone(),
@@ -619,7 +623,7 @@ impl<'a> Scene<'a> {
             width: painted.width,
             height: painted.height,
             drawn: (painted.width, painted.height),
-            blur: 0.0,
+            blur: Blur::NONE,
         });
         let look = Look {
             uv: Rect::new(0.0, 0.0, 1.0, 1.0),
@@ -715,9 +719,8 @@ impl<'a> Scene<'a> {
                 tint: None,
                 ..*quad
             };
-            let (mut area, mut uv) = ([a.pos, d.pos], [a.uv, d.uv]);
             let mut cast = Vertex { color, ..*a };
-            if a.kind == MASK {
+            let (area, uv) = if a.kind == MASK {
                 let place = |v: f32| (v * atlas::SIZE as f32).round() as u16;
                 let sharp = Entry {
                     x: place(a.uv[0]),
@@ -733,30 +736,50 @@ impl<'a> Scene<'a> {
                 };
                 let corner = [a.pos[0] + blurred.left as f32, a.pos[1] - blurred.top as f32];
                 let (width, height) = blurred.size();
-                area = [corner, [corner[0] + width as f32, corner[1] + height as f32]];
                 let place = blurred.uv();
-                uv = [[place.x0, place.y0], [place.x1, place.y1]].map(|p| p.map(|v| v as f32));
+                (
+                    [corner, [corner[0] + width as f32, corner[1] + height as f32]],
+                    [[place.x0, place.y0], [place.x1, place.y1]].map(|p| p.map(|v| v as f32)),
+                )
             } else if a.kind == PICTURE {
                 let mut known = self.drawing.pictures.iter();
                 let Some((_, sharp)) = known.find(|p| Some(p.0) == quad.picture).cloned() else {
                     continue;
                 };
-                let blur = shade.sigma;
+                let ([u0, v0], [u1, v1]) = (a.uv, d.uv);
+                if u1 <= u0 || v1 <= v0 {
+                    continue;
+                }
+                let whole = [(d.pos[0] - a.pos[0]) / (u1 - u0), (d.pos[1] - a.pos[1]) / (v1 - v0)];
+                let reach = 3.0 * shade.sigma;
+                let room = whole.map(|side| reach / side);
+                let blur = Blur {
+                    sigma: shade.sigma,
+                    room,
+                };
                 let id = blurred_id(id_of(&sharp.data), blur);
                 self.drawing
                     .use_picture(id, || PictureUse { blur, ..sharp });
                 quad.picture = Some(id);
                 // Only its outline is drawn, in the shadow's colour.
                 cast.blur = [0.0, 1.0];
+                let fit = |u: f32, room: f32| (u + room) / (1.0 + 2.0 * room);
+                (
+                    [a.pos.map(|v| v - reach), d.pos.map(|v| v + reach)],
+                    [
+                        [fit(u0 - room[0], room[0]), fit(v0 - room[1], room[1])],
+                        [fit(u1 + room[0], room[0]), fit(v1 + room[1], room[1])],
+                    ],
+                )
             } else if a.kind != SHADOW && a.kind != GLASS {
                 let reach = 3.0 * shade.sigma;
-                area = [a.pos.map(|v| v - reach), d.pos.map(|v| v + reach)];
                 cast.kind = SHADOW;
                 cast.blur = [shade.sigma, -1.0];
                 (cast.clip, cast.clip_radii) = placed(None);
+                ([a.pos.map(|v| v - reach), d.pos.map(|v| v + reach)], [a.uv, d.uv])
             } else {
                 continue;
-            }
+            };
             cast.shape[0] += dx;
             cast.shape[1] += dy;
             let [[x0, y0], [x1, y1]] = area.map(|[x, y]| [x + dx, y + dy]);
@@ -1032,7 +1055,7 @@ impl PaintScene for Scene<'_> {
                         width: glyph.width,
                         height: glyph.height,
                         drawn: (glyph.width, glyph.height),
-                        blur: 0.0,
+                        blur: Blur::NONE,
                     });
                     let look = Look {
                         uv: Rect::new(0.0, 0.0, 1.0, 1.0),

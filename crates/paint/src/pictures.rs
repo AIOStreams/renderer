@@ -1,3 +1,5 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 /// A decoded picture, its colours multiplied by their alpha.
 pub struct Pixels {
     pub width: u32,
@@ -17,11 +19,35 @@ impl Pixels {
     }
 }
 
+/// How a picture is blurred: by `sigma`, in pixels of the size it is drawn at, into `room` around it on each
+/// side, as shares of its width and height.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Blur {
+    pub sigma: f32,
+    pub room: [f32; 2],
+}
+
+impl Blur {
+    pub const NONE: Self = Self {
+        sigma: 0.0,
+        room: [0.0; 2],
+    };
+
+    pub fn is_blurred(&self) -> bool {
+        self.sigma > 0.0
+    }
+
+    pub fn key(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (self.sigma.to_bits(), self.room.map(f32::to_bits)).hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
 /// Where the painter gets pictures that the scene only knows the key of.
 pub trait Pictures {
-    /// The picture, once it is decoded at about the size it is drawn at. `blur` is the standard deviation
-    /// of a blur, in pixels of that size.
-    fn take(&self, key: u64, size: (u32, u32), blur: f32) -> Option<Pixels>;
+    /// The picture, once it is decoded at about the size it is drawn at.
+    fn take(&self, key: u64, size: (u32, u32), blur: Blur) -> Option<Pixels>;
 }
 
 /// A picture as the scene names it. Those the host decodes have a key for their data.
@@ -36,8 +62,11 @@ pub(crate) fn hosted_id(key: u64) -> u64 {
 }
 
 /// A blurred picture is another one to the GPU.
-pub(crate) fn blurred_id(id: u64, blur: f32) -> u64 {
-    id ^ ((blur.to_bits() as u64) << 24)
+pub(crate) fn blurred_id(id: u64, blur: Blur) -> u64 {
+    match blur.is_blurred() {
+        true => id ^ (blur.key() & !HOSTED),
+        false => id,
+    }
 }
 
 pub(crate) fn key_of(data: &[u8]) -> Option<u64> {

@@ -4,7 +4,7 @@ use crate::gl::{bytes_of, fill, texture};
 use crate::offscreen::{Offscreen, Part, View};
 #[cfg(feature = "subtitles")]
 use crate::pictures::hosted_id;
-use crate::pictures::{Pictures, key_of, premultiplied};
+use crate::pictures::{Blur, Pictures, key_of, premultiplied};
 use crate::programs::Programs;
 use crate::recorder::{Patch, Recording};
 use crate::tint::Tint;
@@ -43,7 +43,7 @@ impl GlassParts {
 struct Held {
     texture: glow::Texture,
     width: u32,
-    blur: f32,
+    blur: Blur,
     is_opaque: bool,
     bytes: usize,
     used: u64,
@@ -317,7 +317,7 @@ impl Painter {
                 if held.is_surface {
                     continue;
                 }
-                let is_large_enough = held.blur > 0.0 || held.width * 5 / 4 >= needed;
+                let is_large_enough = held.blur.is_blurred() || held.width * 5 / 4 >= needed;
                 if held.blur == picture.blur && is_large_enough {
                     continue;
                 }
@@ -631,7 +631,7 @@ impl Painter {
         let held = Held {
             texture: surface.texture,
             width: size.0,
-            blur: 0.0,
+            blur: Blur::NONE,
             is_opaque: false,
             bytes: size.0 as usize * size.1 as usize * 4,
             used: self.frames,

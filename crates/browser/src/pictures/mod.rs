@@ -8,7 +8,7 @@ use copies::Copies;
 use decode::{decode, fit};
 use document::Picture;
 use image::{DynamicImage, ImageReader, RgbaImage};
-use paint::Pixels;
+use paint::{Blur, Pixels};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
@@ -41,8 +41,8 @@ struct Entry {
     name: String,
     size: (u32, u32),
     source: Source,
-    /// By the bits of their blur. Those still being decoded have nothing.
-    decodes: HashMap<u32, Option<Pixels>>,
+    /// By the key of their blur. Those still being decoded have nothing.
+    decodes: HashMap<u64, Option<Pixels>>,
 }
 
 #[derive(Default)]
@@ -51,11 +51,11 @@ struct Store {
     entries: HashMap<u64, Entry>,
     next_key: u64,
     /// What has been decoded and not drawn since, the oldest first: its key, blur and bytes.
-    unused: VecDeque<(u64, u32, usize)>,
+    unused: VecDeque<(u64, u64, usize)>,
 }
 
 impl Store {
-    fn keep(&mut self, key: u64, blur: u32, pixels: Pixels) {
+    fn keep(&mut self, key: u64, blur: u64, pixels: Pixels) {
         let Some(entry) = self.entries.get_mut(&key) else {
             return;
         };
@@ -254,7 +254,7 @@ impl Pictures {
     pub fn prepare(&self, name: &str, size: (u32, u32), done: impl FnOnce() + Send + 'static) {
         let key = self.store.lock().unwrap().keys.get(name).copied();
         match key {
-            Some(key) => self.decode_soon(key, name, size, 0.0, done),
+            Some(key) => self.decode_soon(key, name, size, Blur::NONE, done),
             None => done(),
         }
     }
@@ -264,7 +264,7 @@ impl Pictures {
         key: u64,
         name: &str,
         size: (u32, u32),
-        blur: f32,
+        blur: Blur,
         done: impl FnOnce() + Send + 'static,
     ) {
         let path = self.cache.join(name);
@@ -273,7 +273,7 @@ impl Pictures {
             // Without pixels it would be asked for on every frame.
             let decoded = section(c"decode", || decode(&path, size, blur, &copies));
             let pixels = decoded.unwrap_or_else(|| Pixels::clear(size));
-            store.lock().unwrap().keep(key, blur.to_bits(), pixels);
+            store.lock().unwrap().keep(key, blur.key(), pixels);
             done();
         });
     }
@@ -295,7 +295,7 @@ impl Pictures {
 }
 
 impl paint::Pictures for Pictures {
-    fn take(&self, key: u64, size: (u32, u32), blur: f32) -> Option<Pixels> {
+    fn take(&self, key: u64, size: (u32, u32), blur: Blur) -> Option<Pixels> {
         let mut store = self.store.lock().unwrap();
         let entry = store.entries.get_mut(&key)?;
         #[cfg(feature = "libass")]
@@ -311,14 +311,14 @@ impl paint::Pictures for Pictures {
                 opaque: is_opaque,
             });
         }
-        let bits = blur.to_bits();
-        if let Some(decoded) = entry.decodes.get_mut(&bits) {
+        let look = blur.key();
+        if let Some(decoded) = entry.decodes.get_mut(&look) {
             let pixels = decoded.take()?;
-            entry.decodes.remove(&bits);
-            store.unused.retain(|one| (one.0, one.1) != (key, bits));
+            entry.decodes.remove(&look);
+            store.unused.retain(|one| (one.0, one.1) != (key, look));
             return Some(pixels);
         }
-        entry.decodes.insert(bits, None);
+        entry.decodes.insert(look, None);
         let name = entry.name.clone();
         drop(store);
         self.decode_soon(key, &name, size, blur, || ());

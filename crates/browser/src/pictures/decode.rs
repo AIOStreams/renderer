@@ -2,7 +2,7 @@ use super::copies::Copies;
 use crate::trace::section;
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, RgbaImage};
-use paint::Pixels;
+use paint::{Blur, Pixels};
 use std::path::Path;
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
@@ -13,7 +13,7 @@ use zune_jpeg::JpegDecoder;
 pub fn decode(
     path: &Path,
     (width, height): (u32, u32),
-    blur: f32,
+    blur: Blur,
     copies: &Copies,
 ) -> Option<Pixels> {
     // In steps, as one growing into focus asks for every size on the way.
@@ -24,7 +24,7 @@ pub fn decode(
     let Opened {
         mut picture,
         whole,
-        opaque,
+        mut opaque,
     } = section(c"read picture", || open(&copy).or_else(|| open(path)))?;
     if picture.width() as f32 > wanted as f32 * 1.2 {
         picture = section(c"shrink", || shrink(&picture, (wanted, height), opaque));
@@ -32,11 +32,16 @@ pub fn decode(
     if whole > wanted * 3 / 2 {
         copies.keep(copy, &picture, opaque);
     }
-    if blur > 0.0 {
+    if blur.is_blurred() {
         // A blurred picture has no detail to lose, and a small one blurs in no time.
-        let less = (blur / 2.0).max(1.0);
+        let less = (blur.sigma / 2.0).max(1.0);
         let size = [wanted, height].map(|v| ((v as f32 / less) as u32).max(1));
-        picture = shrink(&picture, size.into(), opaque).fast_blur(blur / less);
+        picture = shrink(&picture, size.into(), opaque);
+        if blur.room != [0.0; 2] {
+            picture = with_room(&picture, blur.room);
+            opaque = false;
+        }
+        picture = picture.fast_blur(blur.sigma / less);
     }
     let opaque = opaque || !picture.color().has_alpha();
     let mut rgba = picture.into_rgba8();
@@ -127,6 +132,14 @@ fn jpeg_at_least(file: &[u8], (width, height): (u32, u32)) -> Option<Opened> {
         whole: whole as u32,
         opaque: true,
     })
+}
+
+fn with_room(picture: &DynamicImage, room: [f32; 2]) -> DynamicImage {
+    let (width, height) = (picture.width(), picture.height());
+    let [x, y] = [(width, room[0]), (height, room[1])].map(|(side, share)| (side as f32 * share).round() as u32);
+    let mut roomy = RgbaImage::new(width + 2 * x, height + 2 * y);
+    image::imageops::replace(&mut roomy, &picture.to_rgba8(), x as i64, y as i64);
+    DynamicImage::ImageRgba8(roomy)
 }
 
 fn shrink(picture: &DynamicImage, (width, height): (u32, u32), opaque: bool) -> DynamicImage {

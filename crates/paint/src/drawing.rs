@@ -1,5 +1,6 @@
 //! What the page's thread hands over to be drawn: quads, and between them the drawings that are kept or move.
 use crate::glass::Glass;
+use crate::pictures::Blur;
 use crate::shapes::Rounded;
 use crate::tint::Tint;
 use anyrender::Motion;
@@ -114,7 +115,7 @@ pub struct PictureUse {
     pub height: u32,
     /// The whole picture's size on screen where it is drawn largest.
     pub drawn: (u32, u32),
-    pub blur: f32,
+    pub blur: Blur,
 }
 
 pub type Rounds = [Option<Rounded>; 2];
