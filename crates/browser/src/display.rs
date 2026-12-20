@@ -225,7 +225,10 @@ impl Shown {
                 let _ = done.send(());
             }
             Order::Show(recording, began) => {
-                self.began = began;
+                // Another page's clock starts over.
+                if began != self.began {
+                    (self.began, self.pace.last) = (began, 0.0);
+                }
                 if let Some(painter) = &mut self.painter {
                     let elapsed = began.elapsed().as_secs_f64() * 1e3;
                     let now = self.pace.next(elapsed, recording.time());
@@ -316,7 +319,7 @@ impl Shown {
     }
 }
 
-/// Puts frames whole refreshes apart, as they are seen, however unevenly they are drawn.
+/// Puts frames whole refreshes apart, as they are seen, however unevenly they are drawn, and never back in time.
 #[derive(Default)]
 struct Pace {
     /// In ms.
@@ -327,8 +330,11 @@ struct Pace {
 impl Pace {
     fn next(&mut self, now: f64, earliest: f64) -> f64 {
         let refreshes = ((now - self.last) / self.refresh).round();
-        let next = if refreshes.abs() > 4.0 {
+        let next = if refreshes > 4.0 {
             now
+        } else if refreshes < -4.0 {
+            // Frames come faster than the display shows them.
+            self.last
         } else {
             self.last + refreshes.max(1.0) * self.refresh
         };
