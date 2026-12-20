@@ -311,19 +311,27 @@ export class HTMLImageElement extends HTMLElement {
     const url = this.src;
     const held = loadedPicture(url);
     this.complete = false;
-    if (held) this.#take(held);
+    if (held) void this.#take(held);
     // Not before the code that set it is done.
     void loadPicture(url).then((picture) => queueTask(() => {
       if (this.src !== url) return;
-      if (!held) this.#take(picture);
+      if (!held) void this.#take(picture);
       this.dispatchEvent(new Event(picture ? 'load' : 'error'));
     }));
   }
-  #take(picture: Picture | null) {
+  async #take(picture: Picture | null) {
     this.complete = true;
     this.naturalWidth = picture?.width ?? 0;
     this.naturalHeight = picture?.height ?? 0;
-    if (picture) this.#show(picture.name);
+    if (!picture) return;
+    const { src } = this;
+    // Nothing is drawn of one that isn't decoded.
+    if (this.picture && this.picture !== picture.name) await this.#decode(picture);
+    if (this.src === src) this.#show(picture.name);
+  }
+  async #decode(picture: Picture) {
+    const across = Math.max(this.offsetWidth, (this.offsetHeight * picture.width) / picture.height) * RATIO;
+    if (across) await preparePicture(picture, Math.min(picture.width, Math.round(across)));
   }
   #show(name: string) {
     this.picture = name;
@@ -354,8 +362,7 @@ export class HTMLImageElement extends HTMLElement {
   async decode() {
     const picture = await loadPicture(this.src);
     if (!picture) throw new DOMException('The source image cannot be decoded.', 'EncodingError');
-    const across = Math.max(this.offsetWidth, (this.offsetHeight * picture.width) / picture.height) * RATIO;
-    if (across) await preparePicture(picture, Math.min(picture.width, Math.round(across)));
+    await this.#decode(picture);
   }
 }
 reflectUrl(HTMLImageElement, 'src');
