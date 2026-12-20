@@ -30,7 +30,7 @@ fn main() {}
 mod run {
     extern crate emutls;
 
-    use browser::{App, Field, Folder, Handle, Hole, Setup};
+    use browser::{App, Field, Folder, Handle, Hole, Setup, Shape};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::fs;
@@ -332,8 +332,11 @@ mod run {
             files: Arc::new(Folder(here.join("web"))),
             app: Box::new(host),
             screen: tv.screen(),
-            size,
-            scale,
+            shape: Shape {
+                size,
+                scale,
+                insets: [0.0; 4],
+            },
             pointer: tv.pointer(),
             address: page_info["address"].as_str().unwrap_or_default().into(),
             start_script,
@@ -354,8 +357,7 @@ mod run {
         runs.end();
         let stopped = page.stop_and_wait();
         video.lock().unwrap().take();
-        // The display thread detaches its GL context again on shutdown. Keep SDL and
-        // the window alive until then, even if the page outlasts the wait.
+        // The display thread calls SDL as it ends, which can be after the wait.
         if stopped {
             drop(tv);
         } else {

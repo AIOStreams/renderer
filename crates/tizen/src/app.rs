@@ -1,6 +1,6 @@
 //! What the .NET host calls, all on the thread that runs Ecore's main loop.
 use crate::Tv;
-use browser::{App, Field, Folder, Handle, Hole, Setup};
+use browser::{App, Field, Folder, Handle, Hole, Setup, Shape};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -90,8 +90,11 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
         files: Arc::new(Folder(PathBuf::from(text(start.folder)))),
         app: Box::new(Host(tell)),
         screen: tv.screen(),
-        size,
-        scale,
+        shape: Shape {
+            size,
+            scale,
+            insets: [0.0; 4],
+        },
         pointer: tv.pointer(),
         address: text(start.address),
         start_script: text(start.start_script),

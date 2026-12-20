@@ -1,3 +1,32 @@
+diff --git a/style/device/servo.rs b/style/device/servo.rs
+index 11c4029..2533316 100644
+--- a/style/device/servo.rs
++++ b/style/device/servo.rs
+@@ -42,6 +42,9 @@ use style_traits::{CSSPixel, DevicePixel};
+ 
+ use crate::device::Device;
+ 
++/// What `env(safe-area-inset-*)` answers with: top, right, bottom and left, in CSS pixels.
++static SAFE_AREA_INSETS: RwLock<[f32; 4]> = RwLock::new([0.; 4]);
++
+ /// A trait used to query font metrics in clients of Stylo. This is used by Device to
+ /// query font metrics in a way that is specific to the client using Stylo.
+ pub trait FontMetricsProvider: Debug + Sync {
+@@ -561,7 +564,13 @@ impl Device {
+ 
+     /// Returns safe area insets
+     pub fn safe_area_insets(&self) -> SideOffsets2D<f32, CSSPixel> {
+-        SideOffsets2D::zero()
++        let [top, right, bottom, left] = *SAFE_AREA_INSETS.read();
++        SideOffsets2D::new(top, right, bottom, left)
++    }
++
++    /// Sets the insets of every device: top, right, bottom and left, in CSS pixels.
++    pub fn set_safe_area_insets(insets: [f32; 4]) {
++        *SAFE_AREA_INSETS.write() = insets;
+     }
+ 
+     /// Returns true if the given MIME type is supported
 diff --git a/style/dom.rs b/style/dom.rs
 index c2a1cf3..8efc5a2 100644
 --- a/style/dom.rs

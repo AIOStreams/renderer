@@ -112,8 +112,12 @@ export function define(name: string, value: unknown): void {
   Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 }
 
-export const WIDTH = host.numbers[0];
-export const HEIGHT = host.numbers[1];
-export const RATIO = host.numbers[2];
+/** The window's size in CSS pixels, and how many device pixels one of those is. */
+export let WIDTH = host.numbers[0];
+export let HEIGHT = host.numbers[1];
+export let RATIO = host.numbers[2];
+export function setShape(width: number, height: number, ratio: number): void {
+  [WIDTH, HEIGHT, RATIO] = [width, height, ratio];
+}
 /** 0 for no pointer, 1 for a finger, 2 for a mouse. */
 export const POINTER = host.numbers[3];

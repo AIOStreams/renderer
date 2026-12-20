@@ -18,7 +18,7 @@ mod subtitles;
 mod threads;
 mod trace;
 
-pub use document::{Phase, Pointer};
+pub use document::{Phase, Pointer, Shape};
 pub use folder::Folder;
 pub use paint::Hole;
 pub use repeats::Repeats;
@@ -85,9 +85,7 @@ pub struct Setup {
     pub files: Arc<dyn Files>,
     pub app: Box<dyn App>,
     pub screen: Box<dyn Screen>,
-    /// What the drawing takes of a window, in device pixels, and how many of those a CSS pixel is.
-    pub size: (u32, u32),
-    pub scale: f32,
+    pub shape: Shape,
     pub pointer: Pointer,
     /// The address the page believes it was loaded from.
     pub address: String,
@@ -152,6 +150,7 @@ enum Message {
     Detach(Sender<()>),
     /// The display is ready for another recording, and first showed the last at this time of its clock.
     Shown(f64),
+    Resize(Shape),
     Key(Key),
     Pointer(PointerInput),
     Wheel(Wheel),
@@ -192,6 +191,10 @@ impl Handle {
         let (done, is_done) = channel();
         self.tell(Message::Detach(done));
         let _ = is_done.recv();
+    }
+
+    pub fn resize(&self, shape: Shape) {
+        self.tell(Message::Resize(shape));
     }
 
     pub fn key(&self, key: Key) {
@@ -236,7 +239,7 @@ impl Handle {
     }
 
     /// Before the process ends, whose exit handlers would pull the JavaScript engine from under the page.
-    /// Returns true once the page and its display thread have ended.
+    /// Whether the page and its display thread ended within the wait.
     pub fn stop_and_wait(&self) -> bool {
         self.stop();
         matches!(

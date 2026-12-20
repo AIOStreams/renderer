@@ -11,9 +11,9 @@ import * as events from './events';
 import { DOMException } from './exceptions';
 import * as fetching from './fetch';
 import { DOMRect, DOMRectReadOnly, Metric, metricOf, type ScrollOptions } from './geometry';
-import { HEIGHT, POINTER, RATIO, WIDTH, define } from './host';
+import { HEIGHT, POINTER, RATIO, WIDTH, define, setShape } from './host';
 import { history, location, resolveUrl } from './location';
-import { MediaQueryList } from './media';
+import { MediaQueryList, tellMediaQueries } from './media';
 import { MutationObserver } from './mutations';
 import * as observers from './observers';
 import { WebSocket } from './sockets';
@@ -44,6 +44,46 @@ class MessageChannel {
     this.port2.other = this.port1;
   }
 }
+
+class ScreenOrientation extends EventTarget {
+  get type() {
+    return WIDTH > HEIGHT ? 'landscape-primary' : 'portrait-primary';
+  }
+  get angle() {
+    return 0;
+  }
+}
+const screen = {
+  get width() {
+    return WIDTH;
+  },
+  get height() {
+    return HEIGHT;
+  },
+  get availWidth() {
+    return WIDTH;
+  },
+  get availHeight() {
+    return HEIGHT;
+  },
+  colorDepth: 24,
+  orientation: new ScreenOrientation(),
+};
+
+class VisualViewport extends EventTarget {
+  readonly scale = 1;
+  readonly offsetLeft = 0;
+  readonly offsetTop = 0;
+  readonly pageLeft = 0;
+  readonly pageTop = 0;
+  get width() {
+    return WIDTH;
+  }
+  get height() {
+    return HEIGHT;
+  }
+}
+const visualViewport = new VisualViewport();
 
 class Image extends elements.HTMLImageElement {
   constructor() {
@@ -154,22 +194,10 @@ export function setUpWindow(userAgent: string, language: string): void {
     structuredClone,
     origin: location.origin,
     isSecureContext: true,
-    innerWidth: WIDTH,
-    innerHeight: HEIGHT,
-    outerWidth: WIDTH,
-    outerHeight: HEIGHT,
-    devicePixelRatio: RATIO,
     screenX: 0,
     screenY: 0,
-    screen: {
-      width: WIDTH,
-      height: HEIGHT,
-      availWidth: WIDTH,
-      availHeight: HEIGHT,
-      colorDepth: 24,
-      orientation: Object.assign(new EventTarget(), { type: 'landscape-primary', angle: 0 }),
-    },
-    visualViewport: Object.assign(new EventTarget(), { width: WIDTH, height: HEIGHT, scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0 }),
+    screen,
+    visualViewport,
     navigator: {
       userAgent,
       language,
@@ -220,7 +248,22 @@ export function setUpWindow(userAgent: string, language: string): void {
   };
   for (const [name, value] of Object.entries(all)) define(name, value);
   for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent'] as const) define(name, EventTarget.prototype[name]);
+  const sizes = { innerWidth: () => WIDTH, innerHeight: () => HEIGHT, outerWidth: () => WIDTH, outerHeight: () => HEIGHT, devicePixelRatio: () => RATIO };
+  for (const [name, get] of Object.entries(sizes)) Object.defineProperty(globalThis, name, { configurable: true, get });
   const scrollPositions = { scrollX: Metric.ScrollLeft, pageXOffset: Metric.ScrollLeft, scrollY: Metric.ScrollTop, pageYOffset: Metric.ScrollTop };
   for (const [name, metric] of Object.entries(scrollPositions))
     Object.defineProperty(globalThis, name, { configurable: true, get: () => metricOf(document.documentElement, metric) });
+}
+
+export function resizeWindow(width: number, height: number, ratio: number): void {
+  const wasWide = WIDTH > HEIGHT;
+  setShape(width, height, ratio);
+  tellMediaQueries();
+  const tell = (type: string) => EventTarget.prototype.dispatchEvent.call(globalThis, new events.Event(type));
+  if (wasWide !== WIDTH > HEIGHT) {
+    screen.orientation.dispatchEvent(new events.Event('change'));
+    tell('orientationchange');
+  }
+  tell('resize');
+  visualViewport.dispatchEvent(new events.Event('resize'));
 }

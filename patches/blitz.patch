@@ -12,7 +12,7 @@ index 219bf74..5efb57f 100644
  woff = ["dep:wuff"]
  accessibility = ["accesskit"]
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..77b831d 100644
+index 7cf4f49..3e5d5ef 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
 @@ -1,6 +1,8 @@
@@ -173,14 +173,14 @@ index 7cf4f49..77b831d 100644
 +            url.clone(),
 +            self.shell_provider.clone(),
 +            ImageHandler::new(image_type, self.font_ctx.clone()),
-         );
++        );
 +        self.pending_images.insert(
 +            url.as_str().to_string(),
 +            PendingImage {
 +                request_id: handler.request_id(),
 +                waiters: vec![waiting],
 +            },
-+        );
+         );
 +        self.net_provider
 +            .fetch(self.id(), request, Box::new(handler));
 +    }
@@ -411,7 +411,21 @@ index 7cf4f49..77b831d 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -3228,6 +3355,31 @@ impl BaseDocument {
+@@ -2946,6 +3073,13 @@ impl BaseDocument {
+         }
+     }
+ 
++    /// Works every style out again, as when what `env()` answers with has changed.
++    pub fn restyle_all(&mut self) {
++        self.needs_layout = true;
++        self.stylist
++            .force_stylesheet_origins_dirty(style::stylesheets::OriginSet::all());
++    }
++
+     pub fn stylist_device(&mut self) -> &Device {
+         self.flush_pending_device_changes();
+         self.stylist.device()
+@@ -3228,6 +3362,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -443,7 +457,7 @@ index 7cf4f49..77b831d 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3272,7 +3424,7 @@ impl BaseDocument {
+@@ -3272,7 +3431,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };

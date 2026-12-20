@@ -26,6 +26,7 @@ use resources::Provider;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use style::device::Device;
 
 /// The system's sans-serif font file, once a page has started.
 pub fn sans_serif_file() -> Option<std::path::PathBuf> {
@@ -53,6 +54,26 @@ pub struct Moved {
     pub name: String,
 }
 
+/// What the page takes of its window.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Shape {
+    /// In device pixels, with how many of those a CSS pixel is.
+    pub size: (u32, u32),
+    pub scale: f32,
+    /// What bars, corners and the like cover of each side, in device pixels: top, right, bottom and left.
+    pub insets: [f32; 4],
+}
+
+impl Shape {
+    fn viewport(&self, pointer: Option<Pointer>) -> Viewport {
+        Device::set_safe_area_insets(self.insets.map(|inset| inset / self.scale));
+        Viewport {
+            pointer,
+            ..Viewport::new(self.size.0, self.size.1, self.scale, ColorScheme::Dark)
+        }
+    }
+}
+
 /// When the page has to be painted again.
 pub struct Next {
     pub is_now: bool,
@@ -70,7 +91,7 @@ pub struct Document {
     /// Scrolled by a layout, which the page is yet to be told.
     held: Vec<u32>,
     tracks: HashMap<NodeId, Vec<Track>>,
-    size: (u32, u32),
+    shape: Shape,
     /// Whether styles and layout have what scripts changed.
     is_settled: bool,
     /// Whether they are as of `now`.
@@ -92,18 +113,14 @@ fn attribute(name: &str) -> QualName {
 }
 
 impl Document {
-    /// An empty page, its size in device pixels.
+    /// An empty page.
     pub fn new(
-        size: (u32, u32),
-        scale: f32,
+        shape: Shape,
         pointer: Pointer,
         resources: Arc<dyn Resources>,
         began: Instant,
     ) -> Self {
-        let viewport = Viewport {
-            pointer: Some(pointer),
-            ..Viewport::new(size.0, size.1, scale, ColorScheme::Dark)
-        };
+        let viewport = shape.viewport(Some(pointer));
         let config = DocumentConfig {
             base_url: Some("file:///".into()),
             net_provider: Some(Arc::new(Provider(resources))),
@@ -126,7 +143,7 @@ impl Document {
             scrolled: HashSet::new(),
             held: Vec::new(),
             tracks: HashMap::new(),
-            size,
+            shape,
             is_settled: false,
             is_current: false,
             began,
@@ -137,6 +154,16 @@ impl Document {
             last_begun: 0.0,
             doc,
         }
+    }
+
+    pub fn resize(&mut self, shape: Shape) {
+        let pointer = self.doc.viewport().pointer;
+        self.doc.set_viewport(shape.viewport(pointer));
+        if shape.insets != self.shape.insets || shape.scale != self.shape.scale {
+            self.doc.restyle_all();
+        }
+        self.shape = shape;
+        self.is_settled = false;
     }
 
     pub fn len(&self) -> usize {
@@ -466,7 +493,7 @@ impl Document {
     }
 
     pub fn paint(&mut self, scene: &mut impl anyrender::PaintScene) {
-        let (width, height) = self.size;
+        let (width, height) = self.shape.size;
         blitz_paint::paint_scene(scene, &mut self.doc, 1.0, width, height, 0, 0);
     }
 }

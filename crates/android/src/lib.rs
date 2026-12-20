@@ -6,8 +6,8 @@ mod logcat;
 
 use assets::Assets;
 use browser::{
-    App, Field, Handle, Hole, Key, Phase, Picked, Pointer, PointerInput, PointerKind, Setup, Wheel,
-    Window,
+    App, Field, Handle, Hole, Key, Phase, Picked, Pointer, PointerInput, PointerKind, Setup, Shape,
+    Wheel, Window,
 };
 use egl::Egl;
 use jni::{Listener, bytes, each, text};
@@ -81,8 +81,11 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
             )),
             app: Box::new(Listener::new(env, this)),
             screen: Box::new(Egl::new(std::ptr::null_mut(), Some(release))),
-            size: (width as u32, height as u32),
-            scale,
+            shape: Shape {
+                size: (width as u32, height as u32),
+                scale,
+                insets: [0.0; 4],
+            },
             pointer: match pointer {
                 1 => Pointer::Coarse,
                 2 => Pointer::Fine,
@@ -129,6 +132,28 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_attach(
         native,
         refresh_rate,
     });
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_resize(
+    _: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    width: jint,
+    height: jint,
+    scale: jfloat,
+    top: jfloat,
+    right: jfloat,
+    bottom: jfloat,
+    left: jfloat,
+) {
+    let shape = Shape {
+        size: (width as u32, height as u32),
+        scale,
+        insets: [top, right, bottom, left],
+    };
+    unsafe { page(handle).resize(shape) };
 }
 
 #[unsafe(no_mangle)]

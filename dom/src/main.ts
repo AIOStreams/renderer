@@ -13,7 +13,7 @@ import { tellObservers } from './observers';
 import { afterScripts, runScript } from './scripts';
 import { currentFrame, wake, wakeAt } from './tasks';
 import { dropStrays, nodeOf } from './tree';
-import { setUpWindow } from './window';
+import { resizeWindow, setUpWindow } from './window';
 import { HTMLScriptElement } from './elements';
 import type { Element } from './element';
 import type { Node } from './tree';
@@ -61,6 +61,11 @@ expose({
 
   hostMessage(text: string) {
     port.dispatchEvent(new MessageEvent('message', { data: text }));
+  },
+
+  hostResize(width: number, height: number, ratio: number) {
+    resizeWindow(width, height, ratio);
+    wake();
   },
 
   hostScrolled() {

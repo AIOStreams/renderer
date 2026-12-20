@@ -40,6 +40,18 @@ internal abstract class Renderer {
 
     external fun attach(handle: Long, surface: Surface, refreshRate: Float)
     external fun detach(handle: Long)
+
+    /** In the pixels the page is drawn in, with how many of those a CSS one is and what is covered of each side. */
+    external fun resize(
+        handle: Long,
+        width: Int,
+        height: Int,
+        scale: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        left: Float,
+    )
     external fun key(handle: Long, name: String, code: Int, isDown: Boolean, repeats: Int)
 
     /** In the pixels the page is drawn in. `kind` 0 to 2 for a mouse, a finger and a pen, `phase` 0 to 4 for down, move,

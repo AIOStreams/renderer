@@ -1,6 +1,8 @@
 package io.github.aiostreams.renderer
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Insets
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.view.InputDevice
@@ -8,6 +10,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.WindowInsets
 import android.view.inputmethod.CompletionInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -52,6 +55,12 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     }
 
     private val keyboard = context.getSystemService(InputMethodManager::class.java)
+    private val onTv = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+
+    /** What the page is drawn in: what a TV draws its menus at, or the view's own pixels elsewhere. */
+    private var drawn = if (onTv) Size(TV_WIDTH, TV_HEIGHT) else displaySize(context)
+    private val scale = if (onTv) TV_SCALE else resources.displayMetrics.density
+    private var covered = Insets.NONE
     private var listener: Listener? = null
 
     @Volatile
@@ -75,7 +84,7 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
     init {
         holder.setFormat(PixelFormat.TRANSLUCENT)
-        holder.setFixedSize(WIDTH, HEIGHT)
+        if (onTv) holder.setFixedSize(TV_WIDTH, TV_HEIGHT)
         holder.addCallback(this)
         setZOrderOnTop(true)
         isFocusable = true
@@ -90,9 +99,9 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         handle = renderer.start(
             assets = context.applicationContext.assets,
             folder = page.folder,
-            width = WIDTH,
-            height = HEIGHT,
-            scale = SCALE,
+            width = drawn.width,
+            height = drawn.height,
+            scale = scale,
             address = page.address,
             startScript = page.startScript,
             port = page.port,
@@ -103,8 +112,26 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             isSeeThrough = true,
             pointer = pointerKind(),
         )
+        resize()
         if (holder.surface.isValid) attach()
         requestFocus()
+    }
+
+    private fun resize() = ifOpen {
+        val (top, right, bottom, left) = with(covered) { listOf(top, right, bottom, left).map(Int::toFloat) }
+        renderer.resize(it, drawn.width, drawn.height, scale, top, right, bottom, left)
+    }
+
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        // A TV's page keeps its own distance from the edges.
+        if (!onTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val next = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            if (next != covered) {
+                covered = next
+                resize()
+            }
+        }
+        return super.onApplyWindowInsets(insets)
     }
 
     private fun attach() = ifOpen { renderer.attach(it, holder.surface, display?.refreshRate ?: DEFAULT_REFRESH_RATE) }
@@ -113,11 +140,11 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     fun send(message: String) = ifOpen { renderer.post(it, message) }
 
     /** How many of the view's pixels one of the page's is. */
-    val pixelRatio: Float get() = width * SCALE / WIDTH
+    val pixelRatio: Float get() = width * scale / drawn.width
 
     /** Cuts a hole in the page for what is beneath it, in the view's pixels, or fills it in again. */
     fun cut(hole: RectF?, topRadius: Float = 0f, bottomRadius: Float = 0f) = ifOpen {
-        val scale = WIDTH / width.toFloat()
+        val scale = drawn.width / width.toFloat()
         val area = RectF(hole ?: RectF())
         area.set(area.left * scale, area.top * scale, area.right * scale, area.bottom * scale)
         renderer.cut(it, area.left, area.top, area.width(), area.height(), topRadius * scale, bottomRadius * scale)
@@ -166,7 +193,14 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
     override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = attach()
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        val next = Size(width, height)
+        if (!onTv && next != drawn) {
+            drawn = next
+            resize()
+        }
+        attach()
+    }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) = ifOpen { renderer.detach(it) }
 
@@ -199,8 +233,8 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> sendPointer(event, 0, MOVE)
             MotionEvent.ACTION_HOVER_EXIT -> sendPointer(event, 0, LEAVE)
             MotionEvent.ACTION_SCROLL -> ifOpen {
-                val across = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_STEP
-                val down = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_STEP
+                val across = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_STEP * scale
+                val down = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_STEP * scale
                 renderer.wheel(it, pageX(event.x), pageY(event.y), across, down)
             }
             else -> return super.onGenericMotionEvent(event)
@@ -234,8 +268,8 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         }
     }
 
-    private fun pageX(x: Float) = x * WIDTH / width
-    private fun pageY(y: Float) = y * HEIGHT / height
+    private fun pageX(x: Float) = x * drawn.width / width
+    private fun pageY(y: Float) = y * drawn.height / height
 
     override fun onCheckIsTextEditor() = field != null
 
@@ -252,9 +286,9 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
     companion object {
         /** What a TV draws its menus at, and how many of those pixels a CSS one is. */
-        private const val WIDTH = 1920
-        private const val HEIGHT = 1080
-        private const val SCALE = 1.5f
+        private const val TV_WIDTH = 1920
+        private const val TV_HEIGHT = 1080
+        private const val TV_SCALE = 1.5f
         private const val DEFAULT_REFRESH_RATE = 60f
 
         private const val MOUSE = 0
@@ -266,7 +300,14 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         private const val CANCEL = 3
         private const val LEAVE = 4
 
-        private const val WHEEL_STEP = 100 * SCALE
+        /** In CSS pixels. */
+        private const val WHEEL_STEP = 100
+
+        /** Until the view has a size of its own. */
+        private fun displaySize(context: Context): Size {
+            val metrics = context.resources.displayMetrics
+            return Size(metrics.widthPixels, metrics.heightPixels)
+        }
 
         private fun dataFolder(context: Context) = File(context.filesDir, "renderer")
 

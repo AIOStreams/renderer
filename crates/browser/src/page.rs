@@ -8,11 +8,11 @@ use crate::trace::section;
 use crate::{
     App, Files, Handle, Key, Message, PointerInput, PointerKind, Setup, Wheel, Window, calls,
 };
-use document::{Document, Next, Phase, Picture, Pointer, Resources};
+use document::{Document, Next, Phase, Picture, Pointer, Resources, Shape};
 use image::RgbaImage;
 use paint::{FrameStats, Hole, Recorder};
 use script::{Arg, Script};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -87,7 +87,7 @@ impl Resources for PageResources {
 struct View {
     display: Display,
     recorder: Recorder,
-    size: (u32, u32),
+    shape: Shape,
     hole: Option<Hole>,
     is_attached: bool,
     /// Whether the display has taken the last recording.
@@ -111,8 +111,9 @@ impl View {
             let next = section(c"layout", || page.document.prepare());
             let recording = section(c"record", || {
                 let hole = self.hole.clone();
-                self.recorder
-                    .record(self.size, now, hole, |scene| page.document.paint(scene))
+                self.recorder.record(self.shape.size, now, hole, |scene| {
+                    page.document.paint(scene)
+                })
             });
             page.stats = self.display.stats();
             (next, recording, page.began)
@@ -132,7 +133,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
     let pictures = Pictures::new(
         &setup.cache,
         setup.picture_cache_bytes,
-        setup.size,
+        setup.shape.size,
         client.clone(),
     );
     let resources = Arc::new(PageResources {
@@ -152,7 +153,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             subtitles.clone(),
         ),
         recorder: Recorder::default(),
-        size: setup.size,
+        shape: setup.shape,
         hole: None,
         is_attached: false,
         is_free: true,
@@ -171,13 +172,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         let began = Instant::now();
         PAGE.set(Some(Page {
             script,
-            document: Document::new(
-                setup.size,
-                setup.scale,
-                setup.pointer,
-                resources.clone(),
-                began,
-            ),
+            document: Document::new(view.shape, setup.pointer, resources.clone(), began),
             files: setup.files.clone(),
             app: app.clone(),
             client: client.clone(),
@@ -207,15 +202,15 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             script,
             began,
             cache: setup.cache.clone(),
-            scale: setup.scale,
+            scale: Cell::new(view.shape.scale),
         };
-        let size = [setup.size.0, setup.size.1].map(|v| (v as f32 / setup.scale) as f64);
+        let [width, height, scale] = numbers_of(view.shape);
         let pointer = match setup.pointer {
             Pointer::None => 0.0,
             Pointer::Coarse => 1.0,
             Pointer::Fine => 2.0,
         };
-        script.set_numbers(&[size[0], size[1], setup.scale as f64, pointer]);
+        script.set_numbers(&[width, height, scale, pointer]);
         page.run_script("host.js", HOST);
         page.script.call(
             c"hostStart",
@@ -241,6 +236,13 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
     view.detach();
 }
 
+/// The width and height in CSS pixels, and how many device pixels one is.
+fn numbers_of(shape: Shape) -> [f64; 3] {
+    let (width, height) = shape.size;
+    let scale = shape.scale as f64;
+    [width as f64 / scale, height as f64 / scale, scale]
+}
+
 #[derive(PartialEq)]
 enum End {
     Stop,
@@ -251,7 +253,7 @@ struct Running {
     script: Script,
     began: Instant,
     cache: PathBuf,
-    scale: f32,
+    scale: Cell<f32>,
 }
 
 impl Running {
@@ -325,6 +327,13 @@ impl Running {
                     self.script.call(c"hostBeganLate", &[Arg::Number(late)]);
                 }
             }
+            Message::Resize(shape) => {
+                view.shape = shape;
+                self.scale.set(shape.scale);
+                with(|page| page.document.resize(shape));
+                let args = numbers_of(shape).map(Arg::Number);
+                self.script.call(c"hostResize", &args);
+            }
             Message::Key(key) => section(c"key", || self.key(key)),
             Message::Pointer(input) => section(c"pointer", || self.pointer(input)),
             Message::Wheel(wheel) => section(c"pointer", || self.wheel(wheel)),
@@ -368,7 +377,8 @@ impl Running {
     }
 
     fn pointer(&self, input: PointerInput) {
-        let (x, y) = (input.x / self.scale, input.y / self.scale);
+        let scale = self.scale.get();
+        let (x, y) = (input.x / scale, input.y / scale);
         let target = with(|page| page.document.point(input.phase, x, y));
         let kind = match input.kind {
             PointerKind::Mouse => "mouse",
@@ -395,7 +405,8 @@ impl Running {
     }
 
     fn wheel(&self, wheel: Wheel) {
-        let [x, y, dx, dy] = [wheel.x, wheel.y, wheel.dx, wheel.dy].map(|v| v / self.scale);
+        let scale = self.scale.get();
+        let [x, y, dx, dy] = [wheel.x, wheel.y, wheel.dx, wheel.dy].map(|v| v / scale);
         let target = with(|page| page.document.at_point(x, y));
         let args = [x, y, dx, dy, target.unwrap_or(0) as f32].map(|v| Arg::Number(v as f64));
         self.script.call(c"hostWheel", &args);
