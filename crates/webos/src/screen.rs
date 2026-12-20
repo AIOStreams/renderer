@@ -34,6 +34,10 @@ impl browser::Screen for Screen {
             if self.context.is_null() {
                 self.context = sdl::SDL_GL_CreateContext(self.window);
                 if self.context.is_null() {
+                    sdl::SDL_GL_SetAttribute(sdl::GL_CONTEXT_MAJOR_VERSION, 2);
+                    self.context = sdl::SDL_GL_CreateContext(self.window);
+                }
+                if self.context.is_null() {
                     return Err(sdl::error());
                 }
             } else if sdl::SDL_GL_MakeCurrent(self.window, self.context) != 0 {

@@ -1,6 +1,6 @@
 use crate::drawing::{PictureUse, Vertex};
 use crate::frame::{Batch, Clock, Frame, Pane};
-use crate::gl::{bytes_of, fill, texture};
+use crate::gl::{Texels, bytes_of, fill, is_es2, texture};
 use crate::offscreen::{Offscreen, Part, View};
 #[cfg(feature = "subtitles")]
 use crate::pictures::hosted_id;
@@ -90,14 +90,28 @@ pub struct Hole {
 
 /// The GPU may still be reading the last frames' buffers.
 const BUFFERS: usize = 3;
+/// The quads that 16-bit indices reach from where a vertex array starts.
+const WINDOW: usize = 1 << 14;
+/// How many numbers each field of `Vertex` has, with `kind` and `blur` read as one.
+const FIELDS: [i32; 8] = [2, 2, 4, 3, 4, 4, 4, 4];
+
+#[derive(Debug)]
+struct QuadArray {
+    array: glow::VertexArray,
+    buffer: glow::Buffer,
+    /// The quad its attributes start at.
+    start: usize,
+}
 
 pub struct Painter {
     gl: glow::Context,
     programs: Programs,
     glass_parts: GlassParts,
-    arrays: [(glow::VertexArray, glow::Buffer); BUFFERS],
+    arrays: [QuadArray; BUFFERS],
     indices: glow::Buffer,
     indexed_quads: usize,
+    /// For OpenGL ES 2, which lacks 32-bit indices.
+    is_short: bool,
     atlas: glow::Texture,
     ramps: glow::Texture,
     /// Drawn in place of a picture that isn't there yet.
@@ -129,18 +143,29 @@ impl Painter {
         is_see_through: bool,
         cache: Option<PathBuf>,
     ) -> Result<Self, String> {
+        let driver =
+            [glow::VERSION, glow::RENDERER].map(|name| unsafe { gl.get_parameter_string(name) });
+        log::info!("{} on {}", driver[0], driver[1]);
+        let is_short = is_es2(&gl);
+        let extensions = gl.supported_extensions();
+        if is_short && !extensions.contains("GL_OES_vertex_array_object") {
+            return Err("OpenGL ES 2 without vertex array objects".into());
+        }
+        // OpenGL ES 2 gives no binaries of programs, which the cache keeps.
+        let cache = cache.filter(|_| !is_short);
         unsafe {
             let folder = cache.clone();
             let programs = Programs::new(&gl, cache)?;
             let indices = gl.create_buffer()?;
             let mut arrays = Vec::with_capacity(BUFFERS);
             for _ in 0..BUFFERS {
-                arrays.push(vertex_array(&gl, indices)?);
+                arrays.push(QuadArray::new(&gl, indices)?);
             }
-            let atlas = texture(&gl, glow::R8, atlas::SIZE as u32, atlas::SIZE as u32)?;
-            let ramps = texture(&gl, glow::RGBA8, ramps::WIDTH as u32, ramps::ROWS as u32)?;
-            let blank = texture(&gl, glow::RGBA8, 1, 1)?;
-            fill(&gl, 0, 1, 1, glow::RGBA, &[0; 4]);
+            let size = atlas::SIZE as u32;
+            let atlas = texture(&gl, Texels::Coverage, size, size)?;
+            let ramps = texture(&gl, Texels::Rgba, ramps::WIDTH as u32, ramps::ROWS as u32)?;
+            let blank = texture(&gl, Texels::Rgba, 1, 1)?;
+            fill(&gl, 0, 1, 1, Texels::Rgba, &[0; 4]);
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
@@ -150,6 +175,7 @@ impl Painter {
                 arrays: arrays.try_into().unwrap(),
                 indices,
                 indexed_quads: 0,
+                is_short,
                 atlas,
                 ramps,
                 blank,
@@ -285,20 +311,21 @@ impl Painter {
             if self.generation != patch.generation {
                 self.generation = patch.generation;
                 // The GPU may still be drawing a frame with what the old one held.
-                if let Ok(atlas) = texture(gl, glow::R8, atlas::SIZE as u32, atlas::SIZE as u32) {
+                let size = atlas::SIZE as u32;
+                if let Ok(atlas) = texture(gl, Texels::Coverage, size, size) {
                     gl.delete_texture(std::mem::replace(&mut self.atlas, atlas));
                 }
             }
             if let Some((from, rows)) = &patch.atlas {
                 let (width, height) = (atlas::SIZE as u32, (rows.len() / atlas::SIZE) as u32);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
-                fill(gl, *from, width, height, glow::RED, rows);
+                fill(gl, *from, width, height, Texels::Coverage, rows);
             }
             if let Some((from, rows)) = &patch.ramps {
                 let (width, height) = (ramps::WIDTH as u32, rows.len() as u32);
                 let rows = rows.as_flattened().as_flattened();
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.ramps));
-                fill(gl, *from, width, height, glow::RGBA, rows);
+                fill(gl, *from, width, height, Texels::Rgba, rows);
             }
         }
     }
@@ -349,10 +376,10 @@ impl Painter {
                 }
             };
             unsafe {
-                let Ok(texture) = texture(&self.gl, glow::RGBA8, width, height) else {
+                let Ok(texture) = texture(&self.gl, Texels::Rgba, width, height) else {
                     continue;
                 };
-                fill(&self.gl, 0, width, height, glow::RGBA, rgba);
+                fill(&self.gl, 0, width, height, Texels::Rgba, rgba);
                 uploaded += rgba.len();
                 let held = Held {
                     texture,
@@ -396,23 +423,34 @@ impl Painter {
     unsafe fn upload_quads(&mut self, vertices: &[Vertex]) {
         let gl = &self.gl;
         let quads = vertices.len() / 4;
+        let reached = if self.is_short {
+            quads.min(WINDOW)
+        } else {
+            quads
+        };
         unsafe {
-            if quads > self.indexed_quads {
-                self.indexed_quads = quads.next_power_of_two().max(2048);
+            if reached > self.indexed_quads {
+                self.indexed_quads = reached.next_power_of_two().max(2048);
                 let corners = |q: u32| [0, 1, 2, 2, 1, 3].map(|i| q * 4 + i);
                 let list: Vec<u32> = (0..self.indexed_quads as u32).flat_map(corners).collect();
-                gl.bind_vertex_array(Some(self.arrays[0].0));
+                let short: Vec<u16>;
+                let bytes = if self.is_short {
+                    short = list.iter().map(|&i| i as u16).collect();
+                    bytes_of(&short)
+                } else {
+                    bytes_of(&list)
+                };
+                gl.bind_vertex_array(Some(self.arrays[0].array));
                 gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
-                gl.buffer_data_u8_slice(
-                    glow::ELEMENT_ARRAY_BUFFER,
-                    bytes_of(&list),
-                    glow::STATIC_DRAW,
-                );
+                gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
             }
-            let (array, buffer) = self.arrays[self.frames as usize % BUFFERS];
-            gl.bind_vertex_array(Some(array));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+            let array = &mut self.arrays[self.frames as usize % BUFFERS];
+            gl.bind_vertex_array(Some(array.array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(array.buffer));
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes_of(vertices), glow::STREAM_DRAW);
+            if array.start != 0 {
+                array.point(gl, 0);
+            }
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
             gl.active_texture(glow::TEXTURE2);
@@ -513,7 +551,7 @@ impl Painter {
                     key.add(&behind.unwrap_or(0).to_le_bytes());
                     key.add(&cut.unwrap_or(0).to_le_bytes());
                     key.add(bytes_of(&batch.masks.values()));
-                    key.add(bytes_of(&[batch.tint.unwrap_or(Tint::NONE).columns()]));
+                    key.add(bytes_of(batch.tint.unwrap_or(Tint::NONE).rows()));
                     if let Some((texture, from_upper)) = under {
                         key.add(&texture.unwrap_or(0).to_le_bytes());
                         key.add(bytes_of(&from_upper));
@@ -527,6 +565,8 @@ impl Painter {
 
     unsafe fn draw_batches(&mut self, view: [f32; 4], batches: &[Batch], frame: &Frame) {
         let gl = &self.gl;
+        let array = &mut self.arrays[self.frames as usize % BUFFERS];
+        unsafe { gl.bind_vertex_array(Some(array.array)) };
         let (mut drawing, mut masks, mut cut, mut tint) = (None, None, None, None);
         for batch in batches {
             let program = self.programs.of(batch);
@@ -584,17 +624,17 @@ impl Painter {
                     tint = Some(batch.tint);
                     let shown = batch.tint.filter(|tint| *tint != Tint::NONE);
                     gl.uniform_1_i32(program.is_tinted.as_ref(), shown.is_some() as i32);
-                    if let Some(columns) = shown.map(|tint| tint.columns()) {
-                        let place = program.tint.as_ref();
-                        gl.uniform_matrix_4x3_f32_slice(place, false, columns.as_flattened());
+                    if let Some(tint) = shown {
+                        let rows = tint.rows().as_flattened();
+                        gl.uniform_4_f32_slice(program.tint.as_ref(), rows);
                     }
                 }
                 // Blending has the GPU read and draw what is beneath, for nothing here.
                 if is_opaque {
                     gl.disable(glow::BLEND);
                 }
-                let (first, count) = (batch.first as i32 * 24, batch.count as i32 * 6);
-                gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, first);
+                let (first, count) = (batch.first as usize, batch.count as usize);
+                array.draw(gl, self.is_short, first, count);
                 if is_opaque {
                     gl.enable(glow::BLEND);
                 }
@@ -602,15 +642,16 @@ impl Painter {
         }
     }
 
-    unsafe fn clear_quad(&self, view: [f32; 4], quad: usize) {
+    unsafe fn clear_quad(&mut self, view: [f32; 4], quad: usize) {
         let (gl, program) = (&self.gl, &self.programs.any);
+        let array = &mut self.arrays[self.frames as usize % BUFFERS];
         unsafe {
             gl.use_program(Some(program.program));
             gl.uniform_4_f32_slice(program.view.as_ref(), &view);
             gl.uniform_1_i32(program.masks.as_ref(), 0);
             gl.uniform_1_i32(program.is_cut.as_ref(), 0);
             gl.blend_func(glow::ZERO, glow::ONE_MINUS_SRC_ALPHA);
-            gl.draw_elements(glow::TRIANGLES, 6, glow::UNSIGNED_INT, quad as i32 * 24);
+            array.draw(gl, self.is_short, quad, 1);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         }
     }
@@ -708,36 +749,67 @@ impl Key {
     }
 }
 
-unsafe fn vertex_array(
-    gl: &glow::Context,
-    indices: glow::Buffer,
-) -> Result<(glow::VertexArray, glow::Buffer), String> {
-    unsafe {
-        let array = gl.create_vertex_array()?;
-        let buffer = gl.create_buffer()?;
-        gl.bind_vertex_array(Some(array));
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-        let mut offset = 0;
-        // The fields of `Vertex`, with `kind` and `blur` read as one.
-        for (i, size) in [2, 2, 4, 3, 4, 4, 4, 4].into_iter().enumerate() {
-            let is_color = i == 2;
-            let kind = if is_color {
-                glow::UNSIGNED_BYTE
-            } else {
-                glow::FLOAT
+impl QuadArray {
+    unsafe fn new(gl: &glow::Context, indices: glow::Buffer) -> Result<Self, String> {
+        unsafe {
+            let mut made = Self {
+                array: gl.create_vertex_array()?,
+                buffer: gl.create_buffer()?,
+                start: 0,
             };
-            gl.enable_vertex_attrib_array(i as u32);
-            gl.vertex_attrib_pointer_f32(
-                i as u32,
-                size,
-                kind,
-                is_color,
-                size_of::<Vertex>() as i32,
-                offset,
-            );
-            offset += if is_color { 4 } else { size * 4 };
+            gl.bind_vertex_array(Some(made.array));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
+            for i in 0..FIELDS.len() {
+                gl.enable_vertex_attrib_array(i as u32);
+            }
+            made.point(gl, 0);
+            Ok(made)
         }
-        Ok((array, buffer))
+    }
+
+    /// Starts the bound array's attributes at a quad.
+    unsafe fn point(&mut self, gl: &glow::Context, start: usize) {
+        self.start = start;
+        let mut offset = (start * 4 * size_of::<Vertex>()) as i32;
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.buffer));
+            for (i, size) in FIELDS.into_iter().enumerate() {
+                let is_color = i == 2;
+                let kind = if is_color {
+                    glow::UNSIGNED_BYTE
+                } else {
+                    glow::FLOAT
+                };
+                let stride = size_of::<Vertex>() as i32;
+                gl.vertex_attrib_pointer_f32(i as u32, size, kind, is_color, stride, offset);
+                offset += if is_color { 4 } else { size * 4 };
+            }
+        }
+    }
+
+    /// From the bound array.
+    unsafe fn draw(&mut self, gl: &glow::Context, is_short: bool, first: usize, count: usize) {
+        unsafe {
+            if !is_short {
+                let (from, count) = (first as i32 * 24, count as i32 * 6);
+                gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, from);
+                return;
+            }
+            let (mut first, mut left) = (first, count);
+            while left > 0 {
+                let count = left.min(WINDOW);
+                if first < self.start || first + count > self.start + WINDOW {
+                    self.point(gl, first);
+                }
+                let from = (first - self.start) as i32 * 12;
+                gl.draw_elements(
+                    glow::TRIANGLES,
+                    count as i32 * 6,
+                    glow::UNSIGNED_SHORT,
+                    from,
+                );
+                (first, left) = (first + count, left - count);
+            }
+        }
     }
 }

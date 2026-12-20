@@ -36,7 +36,7 @@ pub struct Window {
 }
 unsafe impl Send for Window {}
 
-/// An OpenGL ES 3 context that can move between windows. Used on one thread alone, the display's.
+/// An OpenGL ES 2 or 3 context that can move between windows. Used on one thread alone, the display's.
 pub trait Screen: Send {
     /// Makes the context current for a window. Its first call creates it.
     fn attach(&mut self, window: Window) -> Result<(), String>;

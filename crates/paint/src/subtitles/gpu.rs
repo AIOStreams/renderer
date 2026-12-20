@@ -1,6 +1,6 @@
 use super::{Surface, Tint};
-use crate::gl::{bytes_of, program, texture};
-use glow::{HasContext, PixelUnpackData};
+use crate::gl::{Texels, bytes_of, fill, program, texture};
+use glow::HasContext;
 use std::collections::HashMap;
 use std::path::Path;
 use subtitles::{BLOCK_TALLEST, BLOCK_WIDTH, Mask, Picture, Placed, Shelves, Source};
@@ -18,13 +18,12 @@ const FLOATS: usize = 8;
 /// The masks a draw is bringing in count as in this block, which has no rows.
 const INCOMING: usize = 0;
 
-const VERTEX: &str = "#version 300 es
-layout(location = 0) in vec2 aCorner;
-layout(location = 1) in vec2 aTexel;
-layout(location = 2) in vec4 aTint;
+const VERTEX: &str = "IN vec2 aCorner;
+IN vec2 aTexel;
+IN vec4 aTint;
 uniform vec2 uSize;
-out vec2 vAt;
-out vec4 vTint;
+OUT vec2 vAt;
+OUT vec4 vTint;
 void main() {
     vAt = aTexel;
     vTint = aTint;
@@ -32,12 +31,9 @@ void main() {
 }
 ";
 
-const FRAGMENT: &str = "#version 300 es
-precision highp float;
-in vec2 vAt;
-in vec4 vTint;
+const FRAGMENT: &str = "IN vec2 vAt;
+IN vec4 vTint;
 uniform sampler2D uMask;
-out vec4 oColor;
 void main() {
     float k = texture(uMask, vAt).r * vTint.a;
     oColor = vec4(vTint.rgb * k, k);
@@ -109,12 +105,13 @@ pub struct GpuMasks {
 impl GpuMasks {
     pub unsafe fn new(gl: &glow::Context, cache: Option<&Path>) -> Result<Self, String> {
         unsafe {
-            let program = program(gl, VERTEX, FRAGMENT, cache)?;
+            let attributes = ["aCorner", "aTexel", "aTint"];
+            let program = program(gl, VERTEX, FRAGMENT, &attributes, cache)?;
             gl.use_program(Some(program));
             gl.uniform_1_i32(gl.get_uniform_location(program, "uMask").as_ref(), 0);
             let largest = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) as usize;
             let rows = if largest >= ROWS { ROWS } else { ROWS_SMALL };
-            let atlas = texture(gl, glow::R8, BLOCK_WIDTH as u32, rows as u32)?;
+            let atlas = texture(gl, Texels::Coverage, BLOCK_WIDTH as u32, rows as u32)?;
             nearest(gl);
             let array = gl.create_vertex_array()?;
             let buffer = gl.create_buffer()?;
@@ -242,9 +239,10 @@ impl GpuMasks {
         height: usize,
         pixels: &[u8],
     ) {
+        let (width, height) = (width as u32, height as u32);
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
-            sub_image(gl, 0, top, width as i32, height as i32, pixels);
+            fill(gl, top as usize, width, height, Texels::Coverage, pixels);
         }
     }
 
@@ -268,14 +266,15 @@ impl GpuMasks {
         let own = match best {
             Some(i) => self.pool.swap_remove(i),
             None => unsafe {
-                let made = texture(gl, glow::R8, rounded(w) as u32, rounded(h) as u32).ok()?;
+                let made =
+                    texture(gl, Texels::Coverage, rounded(w) as u32, rounded(h) as u32).ok()?;
                 nearest(gl);
                 (made, rounded(w), rounded(h))
             },
         };
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(own.0));
-            sub_image(gl, 0, 0, w, h, pixels);
+            fill(gl, 0, width as u32, height as u32, Texels::Coverage, pixels);
         }
         Some(Place::own(own))
     }
@@ -579,21 +578,4 @@ unsafe fn nearest(gl: &glow::Context) {
             gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::NEAREST as i32);
         }
     }
-}
-
-unsafe fn sub_image(gl: &glow::Context, x: i32, y: i32, width: i32, height: i32, pixels: &[u8]) {
-    let pixels = PixelUnpackData::Slice(Some(pixels));
-    unsafe {
-        gl.tex_sub_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            x,
-            y,
-            width,
-            height,
-            glow::RED,
-            glow::UNSIGNED_BYTE,
-            pixels,
-        )
-    };
 }

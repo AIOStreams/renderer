@@ -7,7 +7,7 @@ uniform mat4 uColors;
 uniform vec4 uAdded;
 
 void main() {
-  vec2 at = vPos;
+  vec2 at = onPage();
   if (uBend != 0.0) {
     vec4 map = texture(uPicture, vUv);
     at += (map.xy - 0.5 * map.a) * uBend;
@@ -17,7 +17,7 @@ void main() {
   // Less than one step of the screen's colours, so that a strong blur leaves no bands.
   float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   c.rgb = clamp(c.rgb + (grain - 0.5) / 255.0, 0.0, c.a);
-  float cover = inside(vShape, vRadii) * masked();
-  if (vClip.z < 1e6) cover *= inside(vClip, vClipRadii);
+  float cover = inside(vPos, vShape.zw, vRadii) * masked();
+  if (vClip.z < 1e6) cover *= inClip();
   oColor = c * vColor * cover;
 }

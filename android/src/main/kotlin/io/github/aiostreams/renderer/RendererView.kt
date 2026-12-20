@@ -1,6 +1,5 @@
 package io.github.aiostreams.renderer
 
-import android.app.ActivityManager
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.RectF
@@ -256,7 +255,6 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         private const val WIDTH = 1920
         private const val HEIGHT = 1080
         private const val SCALE = 1.5f
-        private const val OPENGL_ES_3 = 0x30000
         private const val DEFAULT_REFRESH_RATE = 60f
 
         private const val MOUSE = 0
@@ -275,9 +273,5 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         /** What the last page left in `localStorage`, as a list of pairs in JSON. */
         fun savedStorage(context: Context): String? =
             File(dataFolder(context), "storage.json").takeIf(File::exists)?.readText()
-
-        /** Whether the device has the OpenGL ES 3 that drawing takes. */
-        fun isSupported(context: Context): Boolean =
-            context.getSystemService(ActivityManager::class.java).deviceConfigurationInfo.reqGlEsVersion >= OPENGL_ES_3
     }
 }

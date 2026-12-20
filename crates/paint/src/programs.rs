@@ -14,6 +14,17 @@ const VERTEX: &str = include_str!("shaders/quad.vert");
 const SHARED: &str = include_str!("shaders/shared.frag");
 const QUADS: &str = include_str!("shaders/quad.frag");
 const GLASS: &str = include_str!("shaders/glass.frag");
+/// In the order of the fields of `Vertex`, which the painter points them at.
+const ATTRIBUTES: [&str; 8] = [
+    "aPos",
+    "aUv",
+    "aColor",
+    "aKind",
+    "aShape",
+    "aRadii",
+    "aClip",
+    "aClipRadii",
+];
 /// Beside the programs in the cache, the sorts made before, a line each.
 const SORTS: &str = "sorts";
 
@@ -175,12 +186,17 @@ impl Program {
         fragment: &str,
         cache: Option<&Path>,
     ) -> Result<Self, String> {
-        let source = format!("#version 300 es\n{defines}{SHARED}{fragment}");
-        unsafe { Ok(Self::located(gl, program(gl, VERTEX, &source, cache)?)) }
+        let source = format!("{defines}{SHARED}{fragment}");
+        unsafe {
+            Ok(Self::located(
+                gl,
+                program(gl, VERTEX, &source, &ATTRIBUTES, cache)?,
+            ))
+        }
     }
 
     unsafe fn kept(gl: &glow::Context, defines: &str, cache: &Path) -> Option<Self> {
-        let source = format!("#version 300 es\n{defines}{SHARED}{QUADS}");
+        let source = format!("{defines}{SHARED}{QUADS}");
         unsafe { Some(Self::located(gl, kept_program(gl, VERTEX, &source, cache)?)) }
     }
 

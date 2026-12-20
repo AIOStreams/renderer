@@ -1,6 +1,6 @@
 # AIOStreams renderer
 
-Shows a web app without a browser. Its scripts run in V8 against a DOM written for this, its CSS and layout go through [Blitz](https://github.com/DioxusLabs/blitz), which is made of Servo's Stylo, Taffy and Parley, and OpenGL ES 3 draws the result.
+Shows a web app without a browser. Its scripts run in V8 against a DOM written for this, its CSS and layout go through [Blitz](https://github.com/DioxusLabs/blitz), which is made of Servo's Stylo, Taffy and Parley, and OpenGL ES 2 or 3 draws the result.
 
 It is made for the TV apps of [AIOStreams](https://github.com/Viren070/AIOStreams): on Android, where the system's WebView would otherwise show its web app, and on Samsung (Tizen) and LG (webOS) TVs. Cheap TVs have slow processors and little memory, and a browser engine spends much of both on things this one app never uses. It isn't a general browser: it runs one page, from files the app ships, and has the parts of the web platform that page needs.
 
@@ -14,7 +14,7 @@ It is made for the TV apps of [AIOStreams](https://github.com/Viren070/AIOStream
 
 ## In an Android app
 
-`RendererView` is a view like any other. It needs Android 7 and OpenGL ES 3, which `RendererView.isSupported` checks.
+`RendererView` is a view like any other. It needs Android 7.
 
 ```kotlin
 val view = RendererView(context)

@@ -1,4 +1,4 @@
-//! Draws AnyRender scenes with OpenGL ES 3, as batches of textured quads. Only masks and what a glass
+//! Draws AnyRender scenes with OpenGL ES 2 or 3, as batches of textured quads. Only masks and what a glass
 //! shows are drawn offscreen. A [`Recorder`] and the [`Painter`] it records for can be on different threads.
 #![cfg_attr(
     all(feature = "subtitles", target_arch = "arm", target_feature = "neon"),

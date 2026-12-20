@@ -38,7 +38,7 @@ impl Tint {
         [r, g, b, alpha]
     }
 
-    pub fn columns(&self) -> [[f32; 3]; 4] {
-        std::array::from_fn(|column| self.0.map(|row| row[column]))
+    pub fn rows(&self) -> &[[f32; 4]; 3] {
+        &self.0
     }
 }

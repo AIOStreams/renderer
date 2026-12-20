@@ -45,6 +45,7 @@ const RED_SIZE: i32 = 0x3024;
 const SURFACE_TYPE: i32 = 0x3033;
 const WINDOW_BIT: i32 = 0x4;
 const RENDERABLE_TYPE: i32 = 0x3040;
+const OPENGL_ES2_BIT: i32 = 0x4;
 const OPENGL_ES3_BIT: i32 = 0x40;
 const CONTEXT_CLIENT_VERSION: i32 = 0x3098;
 const NONE: i32 = 0x3038;
@@ -81,33 +82,35 @@ impl Egl {
             if eglInitialize(display, null_mut(), null_mut()) == 0 {
                 return Err(failed("no display"));
             }
-            let attributes = [
-                RED_SIZE,
-                8,
-                GREEN_SIZE,
-                8,
-                BLUE_SIZE,
-                8,
-                ALPHA_SIZE,
-                8,
-                RENDERABLE_TYPE,
-                OPENGL_ES3_BIT,
-                SURFACE_TYPE,
-                WINDOW_BIT,
-                NONE,
-            ];
-            let (mut config, mut count) = (null_mut(), 0);
-            eglChooseConfig(display, attributes.as_ptr(), &mut config, 1, &mut count);
-            if count == 0 {
-                return Err("OpenGL ES 3 is missing".into());
+            for (renderable, version) in [(OPENGL_ES3_BIT, 3), (OPENGL_ES2_BIT, 2)] {
+                let attributes = [
+                    RED_SIZE,
+                    8,
+                    GREEN_SIZE,
+                    8,
+                    BLUE_SIZE,
+                    8,
+                    ALPHA_SIZE,
+                    8,
+                    RENDERABLE_TYPE,
+                    renderable,
+                    SURFACE_TYPE,
+                    WINDOW_BIT,
+                    NONE,
+                ];
+                let (mut config, mut count) = (null_mut(), 0);
+                eglChooseConfig(display, attributes.as_ptr(), &mut config, 1, &mut count);
+                if count == 0 {
+                    continue;
+                }
+                let version = [CONTEXT_CLIENT_VERSION, version, NONE];
+                let context = eglCreateContext(display, config, null_mut(), version.as_ptr());
+                if !context.is_null() {
+                    (self.display, self.config, self.context) = (display, config, context);
+                    return Ok(());
+                }
             }
-            let version = [CONTEXT_CLIENT_VERSION, 3, NONE];
-            let context = eglCreateContext(display, config, null_mut(), version.as_ptr());
-            if context.is_null() {
-                return Err(failed("no OpenGL ES 3 context"));
-            }
-            (self.display, self.config, self.context) = (display, config, context);
-            Ok(())
+            Err(failed("no OpenGL ES context"))
         }
     }
 }

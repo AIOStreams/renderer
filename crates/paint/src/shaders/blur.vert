@@ -1,10 +1,8 @@
-#version 300 es
-precision highp float;
-uniform vec2 uDrawn;
-out vec2 vTexel;
+IN vec2 aCorner;
+uniform HIGHEST vec2 uDrawn;
+OUT vec2 vTexel;
 
 void main() {
-  vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-  vTexel = corner * uDrawn;
-  gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+  vTexel = aCorner * uDrawn;
+  gl_Position = vec4(aCorner * 2.0 - 1.0, 0.0, 1.0);
 }

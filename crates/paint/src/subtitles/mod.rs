@@ -4,7 +4,7 @@
 mod blend;
 mod gpu;
 
-use crate::gl::{bytes_of, texture};
+use crate::gl::{Texels, bytes_of, texture};
 use blend::blend_row;
 use glow::{HasContext, PixelUnpackData};
 use gpu::GpuMasks;
@@ -44,7 +44,7 @@ pub struct Surface {
 impl Surface {
     pub unsafe fn new(gl: &glow::Context, size: (u32, u32)) -> Result<Self, String> {
         unsafe {
-            let texture = texture(gl, glow::RGBA8, size.0, size.1)?;
+            let texture = texture(gl, Texels::Rgba, size.0, size.1)?;
             let framebuffer = gl.create_framebuffer()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.framebuffer_texture_2d(

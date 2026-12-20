@@ -17,11 +17,11 @@ uniform bool uIsTinted;
 #define PAIRED false
 #endif
 
-uniform mediump mat4x3 uTint;
+uniform mediump vec4 uTint[3];
 uniform vec4 uFromUpper;
 
 mediump vec4 tinted(mediump vec4 c) {
-  if (TINTED) c.rgb = clamp(uTint * c, 0.0, c.a);
+  if (TINTED) c.rgb = clamp(vec3(dot(uTint[0], c), dot(uTint[1], c), dot(uTint[2], c)), 0.0, c.a);
   return c;
 }
 
@@ -33,15 +33,15 @@ mediump vec4 picture() {
 }
 
 float shadow() {
-  float d = edge(vShape, vRadii);
+  float d = edge(vPos, vShape.zw, vRadii);
   float a = BLURRED ? 1.0 - smoothstep(-1.8 * vKind.y, 1.8 * vKind.y, d) : clamp(0.5 - d, 0.0, 1.0);
-  if (SIDE > 0) return (1.0 - a) * inside(vClip, vClipRadii);
-  return SIDE == 0 ? a * (1.0 - inside(vClip, vClipRadii)) : a;
+  if (SIDE > 0) return (1.0 - a) * inClip();
+  return SIDE == 0 ? a * (1.0 - inClip()) : a;
 }
 
 float shape() {
-  if (ROUND) return inside(vShape, vRadii);
-  vec2 past = abs(vPos - vShape.xy) - vShape.zw;
+  if (ROUND) return inside(vPos, vShape.zw, vRadii);
+  vec2 past = abs(vPos) - vShape.zw;
   return clamp(0.5 - max(past.x, past.y), 0.0, 1.0);
 }
 
@@ -54,7 +54,7 @@ void main() {
   else if (KIND == 4) c *= tinted(ramp(length(vUv), vKind.y));
   else if (!PLAIN) c *= tinted(ramp(vUv.x, vUv.y));
   if (EDGED) cover *= shape();
-  if (CLIPPED) cover *= inside(vClip, vClipRadii);
+  if (CLIPPED) cover *= inClip();
   if (COVERED) cover *= (1.0 + vKind.z) / (1.0 + cover * vKind.z);
   oColor = c * cover;
 }

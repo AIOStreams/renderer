@@ -1,14 +1,13 @@
-precision highp float;
-in vec2 vUv;
-in vec2 vPos;
+IN vec2 vUv;
+IN vec2 vPos;
 // Where in each mask's ramp the pixel is.
-in vec3 vMask;
-flat in lowp vec4 vColor;
-flat in vec3 vKind;
-flat in vec4 vShape;
-flat in vec4 vRadii;
-flat in vec4 vClip;
-flat in vec4 vClipRadii;
+IN vec3 vMask;
+FLAT IN lowp vec4 vColor;
+FLAT IN vec3 vKind;
+FLAT IN vec4 vShape;
+FLAT IN vec4 vRadii;
+FLAT IN vec4 vClip;
+FLAT IN vec4 vClipRadii;
 uniform mediump sampler2D uPicture;
 uniform mediump sampler2D uAtlas;
 uniform mediump sampler2D uRamps;
@@ -18,8 +17,7 @@ uniform mediump sampler2D uUnder;
 uniform mediump sampler2D uCut;
 uniform vec4 uCutFrom;
 uniform vec2 uCutLast;
-uniform vec4 uMask[3];
-out mediump vec4 oColor;
+uniform HIGHEST vec4 uMask[3];
 
 #ifndef SORTED
 uniform bool uIsCut;
@@ -28,17 +26,24 @@ uniform int uMasks;
 #define MASKS uMasks
 #endif
 
-// The signed distance to a rounded box's edge, in pixels.
-float edge(vec4 b, vec4 radii) {
-  vec2 p = vPos - b.xy;
+// The signed distance from `p` to the edge of a rounded box half `size` large around 0, in pixels.
+float edge(vec2 p, vec2 size, vec4 radii) {
   vec2 side = p.x < 0.0 ? radii.xw : radii.yz;
-  float r = min(p.y < 0.0 ? side.x : side.y, min(b.z, b.w));
-  vec2 q = abs(p) - b.zw + r;
+  float r = min(p.y < 0.0 ? side.x : side.y, min(size.x, size.y));
+  vec2 q = abs(p) - size + r;
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
-float inside(vec4 b, vec4 radii) {
-  return clamp(0.5 - edge(b, radii), 0.0, 1.0);
+float inside(vec2 p, vec2 size, vec4 radii) {
+  return clamp(0.5 - edge(p, size, radii), 0.0, 1.0);
+}
+
+float inClip() {
+  return inside(vPos - vClip.xy, vClip.zw, vClipRadii);
+}
+
+vec2 onPage() {
+  return vPos + vShape.xy;
 }
 
 // A row past the 256 ramps repeats its gradient past the ends, or past 512 reflects it.
@@ -53,7 +58,9 @@ mediump vec4 ramp(float at, float row) {
 
 float masked() {
   float cover = 1.0;
-  if (CUT) cover = texture(uCut, clamp((vPos - uCutFrom.xy) * uCutFrom.zw, vec2(0.0), uCutLast)).a;
-  for (int i = 0; i < MASKS; i++) cover *= ramp(vMask[i], uMask[i].w).a;
+  if (CUT) cover = texture(uCut, clamp((onPage() - uCutFrom.xy) * uCutFrom.zw, vec2(0.0), uCutLast)).a;
+  if (MASKS > 0) cover *= ramp(vMask.x, uMask[0].w).a;
+  if (MASKS > 1) cover *= ramp(vMask.y, uMask[1].w).a;
+  if (MASKS > 2) cover *= ramp(vMask.z, uMask[2].w).a;
   return cover;
 }

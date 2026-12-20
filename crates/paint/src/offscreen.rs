@@ -1,4 +1,4 @@
-use crate::gl::{program, texture};
+use crate::gl::{Texels, bytes_of, program, texture};
 use glow::HasContext;
 use kurbo::Rect;
 use std::path::Path;
@@ -77,14 +77,22 @@ pub struct Offscreen {
     along: Option<glow::UniformLocation>,
     taps: Option<glow::UniformLocation>,
     count: Option<glow::UniformLocation>,
+    corners: glow::VertexArray,
     slots: Vec<Slot>,
 }
 
 impl Offscreen {
     pub fn new(gl: &glow::Context, cache: Option<&Path>) -> Result<Self, String> {
         unsafe {
-            let program = program(gl, VERTEX, FRAGMENT, cache)?;
+            let program = program(gl, VERTEX, FRAGMENT, &["aCorner"], cache)?;
             let find = |name| gl.get_uniform_location(program, name);
+            let corners = gl.create_vertex_array()?;
+            gl.bind_vertex_array(Some(corners));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(gl.create_buffer()?));
+            let points: [f32; 6] = [0.0, 0.0, 2.0, 0.0, 0.0, 2.0];
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes_of(&points), glow::STATIC_DRAW);
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
             Ok(Self {
                 drawn: find("uDrawn"),
                 texel: find("uTexel"),
@@ -92,6 +100,7 @@ impl Offscreen {
                 taps: find("uTaps"),
                 count: find("uCount"),
                 program,
+                corners,
                 slots: Vec::new(),
             })
         }
@@ -163,7 +172,7 @@ impl Offscreen {
         })
     }
 
-    /// Blurs what has been drawn since `begin`. Any vertex array will do.
+    /// Blurs what has been drawn since `begin`, with its own vertex array bound.
     pub unsafe fn finish(&self, gl: &glow::Context, index: usize, part: &Part) {
         let Some(target) = &self.slots[index].target else {
             return;
@@ -176,6 +185,7 @@ impl Offscreen {
         let taps = taps(sigma);
         unsafe {
             gl.use_program(Some(self.program));
+            gl.bind_vertex_array(Some(self.corners));
             gl.disable(glow::BLEND);
             gl.viewport(0, 0, width as i32, height as i32);
             gl.uniform_2_f32(self.drawn.as_ref(), width as f32, height as f32);
@@ -234,7 +244,7 @@ impl Target {
     ) -> Result<Self, String> {
         let (width, height) = (width.next_multiple_of(STEP), height.next_multiple_of(STEP));
         let make = |_| unsafe {
-            let texture = texture(gl, glow::RGBA8, width, height)?;
+            let texture = texture(gl, Texels::Rgba, width, height)?;
             let buffer = gl.create_framebuffer()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(buffer));
             gl.framebuffer_texture_2d(
