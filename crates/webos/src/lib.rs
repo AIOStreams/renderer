@@ -93,6 +93,7 @@ impl Tv {
             }
         }
         hint(c"SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", c"true");
+        hint(c"SDL_WEBOS_CURSOR_SLEEP_TIME", c"5000");
         let title = CString::new(app_id).map_err(|e| e.to_string())?;
         unsafe {
             if sdl::SDL_Init(sdl::INIT_VIDEO) != 0 {
