@@ -224,6 +224,7 @@ pub struct Programs {
     sorted: HashMap<Sort, Option<Program>>,
     /// Asked for and not made yet.
     wanted: HashSet<Sort>,
+    listed: HashSet<Sort>,
     cache: Option<PathBuf>,
 }
 
@@ -239,6 +240,7 @@ impl Programs {
                 glass: Program::new(gl, "", GLASS, folder)?,
                 sorted: HashMap::new(),
                 wanted: HashSet::new(),
+                listed: HashSet::new(),
                 cache: cache.clone(),
             }
         };
@@ -246,6 +248,9 @@ impl Programs {
             cache.and_then(|cache| Some((std::fs::read_to_string(cache.join(SORTS)).ok()?, cache)));
         if let Some((list, cache)) = made {
             for sort in list.lines().filter_map(Sort::parse) {
+                if !programs.listed.insert(sort) {
+                    continue;
+                }
                 if let Some(program) = unsafe { Program::kept(gl, &sort.defines(), &cache) } {
                     programs.sorted.insert(sort, Some(program));
                 }
@@ -287,7 +292,9 @@ impl Programs {
         match &made {
             Err(reason) => log::warn!("no program for {sort:?}: {reason}"),
             Ok(_) => {
-                if let Some(cache) = &self.cache {
+                if let Some(cache) = &self.cache
+                    && self.listed.insert(sort)
+                {
                     let list = OpenOptions::new()
                         .create(true)
                         .append(true)
