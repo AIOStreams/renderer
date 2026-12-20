@@ -352,8 +352,15 @@ mod run {
         let _ = started.set(page.clone());
         tv.run(&page);
         runs.end();
-        page.stop_and_wait();
+        let stopped = page.stop_and_wait();
         video.lock().unwrap().take();
+        // The display thread detaches its GL context again on shutdown. Keep SDL and
+        // the window alive until then, even if the page outlasts the wait.
+        if stopped {
+            drop(tv);
+        } else {
+            std::mem::forget(tv);
+        }
         luna::close();
     }
 }
