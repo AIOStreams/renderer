@@ -1,0 +1,69 @@
+view-transition,
+view-transition-group,
+view-transition-image-pair,
+view-transition-old,
+view-transition-new {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+view-transition {
+  position: fixed;
+  inset: 0;
+}
+
+view-transition-group {
+  animation-duration: 0.25s;
+  animation-timing-function: ease;
+  animation-fill-mode: both;
+}
+
+view-transition-image-pair,
+view-transition-old,
+view-transition-new {
+  animation-duration: inherit;
+  animation-delay: inherit;
+  animation-timing-function: inherit;
+  animation-fill-mode: inherit;
+}
+
+view-transition-group[paired] {
+  animation-name: view-transition-group;
+}
+
+view-transition-old {
+  animation-name: view-transition-old;
+}
+
+view-transition-new {
+  animation-name: view-transition-new;
+}
+
+/* The new page covers it. */
+view-transition-group[name='root'][paired] view-transition-old {
+  animation-name: none;
+}
+
+@keyframes view-transition-group {
+  from {
+    transform: var(--from);
+  }
+}
+
+@keyframes view-transition-old {
+  to {
+    scale: var(--scale, 1);
+    opacity: 0;
+  }
+}
+
+@keyframes view-transition-new {
+  from {
+    scale: var(--scale, 1);
+    opacity: 0;
+  }
+}

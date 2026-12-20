@@ -165,6 +165,8 @@ pub struct Inner {
     /// How many of the outer one's quads are beneath it.
     pub above: usize,
     pub place: Place,
+    /// Whether it fades as one picture, and not each quad by itself.
+    pub is_flat: bool,
     pub clip: Clip,
     pub masks: Masks,
     pub cut: Option<u16>,

@@ -50,7 +50,7 @@ On LG TVs, `crates/webos` builds `renderer`, a program an app's `appinfo.json` n
 
 ## What a page can use
 
-Most of what a React app built for current browsers calls: the DOM with events, focus, selectors and mutation, pointer events, resize and intersection observers, `fetch`, WebSockets, `localStorage`, a simple IndexedDB, hash routing, timers, animations, `element.animate`, pictures, inline SVG, and a 2D canvas for reading and writing pixels. CSS is as complete as Blitz has it, with `:has()`, `anchor()`, and container queries by size and style.
+Most of what a React app built for current browsers calls: the DOM with events, focus, selectors and mutation, pointer events, resize and intersection observers, `fetch`, WebSockets, `localStorage`, a simple IndexedDB, hash routing, timers, animations, `element.animate`, view transitions, pictures, inline SVG, and a 2D canvas for reading and writing pixels. CSS is as complete as Blitz has it, with `:has()`, `anchor()`, and container queries by size and style.
 
 Where it is built with libass, which the TVs are, and Android with `--libass`, a canvas's `libass` context draws ASS subtitles over a video the app plays.
 

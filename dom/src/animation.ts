@@ -1,11 +1,12 @@
 /* `element.animate`. The CSS engine plays the sheet's own animations. */
 import { document, Document } from './document';
-import { Element } from './element';
+import { Element, HTML, pseudoElements } from './element';
 import { Event, EventTarget } from './events';
 import { DOMException } from './exceptions';
 import { expose } from './host';
 import { nameOf, propertyOf } from './style';
 import { currentFrame, run, wake } from './tasks';
+
 
 type Easing = (x: number) => number;
 
@@ -178,6 +179,7 @@ interface Timing {  id?: string;
   iterations?: number;
   fill?: string;
   easing?: string;
+  pseudoElement?: string;
 }
 
 const running = new Set<Animation>();
@@ -358,6 +360,8 @@ export class Animation extends EventTarget {
   updatePlaybackRate() {}
 }
 
+export const isAnimatedIn = (top: Element) => [...running].some(({ element }) => top.contains(element));
+
 /** Moves every animation on, and says when the page has to be painted for them next. */
 export function playAnimations(now: number): number {
   document.timeline.currentTime = now;
@@ -376,7 +380,8 @@ expose({
 
 Object.assign(Element.prototype, {
   animate(this: Element, keyframes: Keyframes, options?: number | Timing) {
-    return new Animation(this, keyframes, options);
+    const pseudo = typeof options === 'object' && options.pseudoElement;
+    return new Animation(pseudo ? (pseudoElements.get(pseudo) ?? new Element('', HTML)) : this, keyframes, options);
   },
   getAnimations(this: Element, options?: { subtree?: boolean }) {
     const own = this.number ? host.transitions(this.number).split('\n').filter(Boolean) : [];

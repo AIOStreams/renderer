@@ -9,7 +9,7 @@ pub fn prepare(css: &str, path: &str) -> String {
         .replace("-webkit-line-clamp", "line-clamp")
         .replace("-webkit-box;", "block;")
         .replace("-webkit-box}", "block}");
-    let css = register_resets(&css);
+    let css = select_views(&register_resets(&css));
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut out = String::with_capacity(css.len());
     let mut rest = css.as_str();
@@ -69,6 +69,30 @@ fn variables_for_all<'a>(selector: &str, rule: &'a str) -> Option<Vec<(&'a str, 
             (name.starts_with("--") && !value.contains("var(")).then_some((name, value))
         })
         .collect()
+}
+
+/// Selects the pseudo-elements of view transitions as the elements they are here.
+fn select_views(css: &str) -> String {
+    let mut parts = css.split("::view-transition");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(" view-transition");
+        let named = part.split_once('(').and_then(|(kind, rest)| {
+            let is_kind = matches!(kind, "-group" | "-image-pair" | "-old" | "-new");
+            let (name, rest) = rest.split_once(')').filter(|_| is_kind)?;
+            Some((kind, name.trim(), rest))
+        });
+        let Some((kind, name, rest)) = named else {
+            out.push_str(part);
+            continue;
+        };
+        out.push_str(kind);
+        if name != "*" {
+            out.push_str(&format!("[name=\"{name}\"]"));
+        }
+        out.push_str(rest);
+    }
+    out
 }
 
 fn rebase(css: &str, folder: &str, out: &mut String) {

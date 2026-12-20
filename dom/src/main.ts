@@ -13,6 +13,7 @@ import { tellObservers } from './observers';
 import { afterScripts, runScript } from './scripts';
 import { currentFrame, wake, wakeAt } from './tasks';
 import { dropStrays, nodeOf } from './tree';
+import { checkViewTransition } from './view-transition';
 import { resizeWindow, setUpWindow } from './window';
 import { HTMLScriptElement } from './elements';
 import type { Element } from './element';
@@ -94,6 +95,7 @@ expose({
   /** `next` is when styles need another frame, or less than nothing. */
   hostFrameEnd(next: number) {
     checkFocus();
+    checkViewTransition();
     tellObservers();
     wakeAt(next < 0 ? nextFrame : Math.min(next, nextFrame));
   },

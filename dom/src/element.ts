@@ -16,6 +16,9 @@ const UNDRAWN = new Set(['script', 'noscript', 'meta', 'title', 'base', 'iframe'
 /** Attributes whose effect doesn't come from the attribute. */
 const HANDLED = new Set(['src', 'srcset', 'style', 'loading']);
 
+/** The root's, by what scripts call them. */
+export const pseudoElements = new Map<string, Element>();
+
 export class Element extends ParentNode {
   readonly tagName: string;
   readonly attributeMap = new Map<string, string>();

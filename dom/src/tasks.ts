@@ -20,8 +20,15 @@ let due = new Map<number, Callback>();
 let lastId = 0;
 let frameTime = 0;
 
+let areFramesHeld = false;
+
 export function wake(): void {
-  host.numbers[WANTS_FRAME] = 1;
+  host.numbers[WANTS_FRAME] = areFramesHeld ? 0 : 1;
+}
+
+export function holdFrames(areHeld: boolean): void {
+  areFramesHeld = areHeld;
+  wake();
 }
 
 export function queueTask(task: () => unknown): void {

@@ -37,6 +37,14 @@ impl Part {
         Self { area, blur, shrink }
     }
 
+    pub fn whole(area: Rect) -> Self {
+        Self {
+            area,
+            blur: 0.0,
+            shrink: 1,
+        }
+    }
+
     fn size(&self) -> [u32; 2] {
         [self.area.width(), self.area.height()].map(|v| (v as u32).div_ceil(self.shrink).max(1))
     }
@@ -70,7 +78,7 @@ pub struct View {
     pub transform: [f32; 4],
 }
 
-pub struct Offscreen {
+pub struct Blurring {
     program: glow::Program,
     drawn: Option<glow::UniformLocation>,
     texel: Option<glow::UniformLocation>,
@@ -78,10 +86,9 @@ pub struct Offscreen {
     taps: Option<glow::UniformLocation>,
     count: Option<glow::UniformLocation>,
     corners: glow::VertexArray,
-    slots: Vec<Slot>,
 }
 
-impl Offscreen {
+impl Blurring {
     pub fn new(gl: &glow::Context, cache: Option<&Path>) -> Result<Self, String> {
         unsafe {
             let program = program(gl, VERTEX, FRAGMENT, &["aCorner"], cache)?;
@@ -101,11 +108,17 @@ impl Offscreen {
                 count: find("uCount"),
                 program,
                 corners,
-                slots: Vec::new(),
             })
         }
     }
+}
 
+#[derive(Default)]
+pub struct Offscreen {
+    slots: Vec<Slot>,
+}
+
+impl Offscreen {
     /// Whether a part has to be drawn again, for `key` to stand for it from now on.
     pub fn is_stale(&mut self, index: usize, key: u64, frame: u64) -> bool {
         if self.slots.len() <= index {
@@ -173,7 +186,7 @@ impl Offscreen {
     }
 
     /// Blurs what has been drawn since `begin`, with its own vertex array bound.
-    pub unsafe fn finish(&self, gl: &glow::Context, index: usize, part: &Part) {
+    pub unsafe fn blur(&self, gl: &glow::Context, blurring: &Blurring, index: usize, part: &Part) {
         let Some(target) = &self.slots[index].target else {
             return;
         };
@@ -184,23 +197,23 @@ impl Offscreen {
         let [width, height] = part.size();
         let taps = taps(sigma);
         unsafe {
-            gl.use_program(Some(self.program));
-            gl.bind_vertex_array(Some(self.corners));
+            gl.use_program(Some(blurring.program));
+            gl.bind_vertex_array(Some(blurring.corners));
             gl.disable(glow::BLEND);
             gl.viewport(0, 0, width as i32, height as i32);
-            gl.uniform_2_f32(self.drawn.as_ref(), width as f32, height as f32);
+            gl.uniform_2_f32(blurring.drawn.as_ref(), width as f32, height as f32);
             gl.uniform_2_f32(
-                self.texel.as_ref(),
+                blurring.texel.as_ref(),
                 1.0 / target.width as f32,
                 1.0 / target.height as f32,
             );
-            gl.uniform_2_f32_slice(self.taps.as_ref(), taps.as_flattened());
-            gl.uniform_1_i32(self.count.as_ref(), taps.len() as i32);
+            gl.uniform_2_f32_slice(blurring.taps.as_ref(), taps.as_flattened());
+            gl.uniform_1_i32(blurring.count.as_ref(), taps.len() as i32);
             for (from, to, x, y) in [(0, 1, 1.0, 0.0), (1, 0, 0.0, 1.0)] {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.textures[to].1));
                 gl.clear(glow::COLOR_BUFFER_BIT);
                 gl.bind_texture(glow::TEXTURE_2D, Some(target.textures[from].0));
-                gl.uniform_2_f32(self.along.as_ref(), x, y);
+                gl.uniform_2_f32(blurring.along.as_ref(), x, y);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
             }
             gl.enable(glow::BLEND);

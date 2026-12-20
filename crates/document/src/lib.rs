@@ -8,14 +8,16 @@ mod pointer;
 mod resources;
 mod select;
 mod sheet;
+mod views;
 
 pub use blitz_traits::shell::Pointer;
 pub use measure::{Metrics, Resized};
 pub use motion::Span;
 pub use pointer::Phase;
 pub use resources::{Picture, Resources};
+pub use views::Shown;
 
-use blitz_dom::{DocumentConfig, LocalName, QualName, local_name, ns};
+use blitz_dom::{DocumentConfig, LocalName, QualName, UserAgentStylesheet, local_name, ns};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::DomEventData;
 use blitz_traits::node_id::NodeId;
@@ -91,6 +93,7 @@ pub struct Document {
     /// Scrolled by a layout, which the page is yet to be told.
     held: Vec<u32>,
     tracks: HashMap<NodeId, Vec<Track>>,
+    parts: views::Parts,
     shape: Shape,
     /// Whether styles and layout have what scripts changed.
     is_settled: bool,
@@ -123,6 +126,10 @@ impl Document {
         let viewport = shape.viewport(Some(pointer));
         let config = DocumentConfig {
             base_url: Some("file:///".into()),
+            ua_stylesheets: vec![
+                UserAgentStylesheet::default_sheet(),
+                UserAgentStylesheet::parse(include_str!("views.css")),
+            ],
             net_provider: Some(Arc::new(Provider(resources))),
             viewport: Some(viewport),
             #[cfg(feature = "system-fonts")]
@@ -143,6 +150,7 @@ impl Document {
             scrolled: HashSet::new(),
             held: Vec::new(),
             tracks: HashMap::new(),
+            parts: views::Parts::default(),
             shape,
             is_settled: false,
             is_current: false,
@@ -164,6 +172,10 @@ impl Document {
         }
         self.shape = shape;
         self.is_settled = false;
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.shape.size
     }
 
     pub fn len(&self) -> usize {

@@ -35,6 +35,13 @@ interface Host {
   supports(condition: string): boolean;
   /** A line for each property on its way to another value: its name, a tab and that value. */
   transitions(node: number): string;
+  /** Whether a style sheet's animation runs on the node or in it. */
+  isAnimated(node: number): boolean;
+  /** Keeps what the root and the nodes in it look like, each without the others, to show as `old`. False if it can't. */
+  keepViews(nodes: string): boolean;
+  /** Shows `overlay` in place of the page. Each line has a node in it, `old` or `new`, and the node it shows. */
+  showViews(overlay: number, views: string): void;
+  endViews(): void;
   watchSize(node: number, isWatched: boolean): void;
   matches(node: number, selector: string): boolean;
   closest(node: number, selector: string): number;

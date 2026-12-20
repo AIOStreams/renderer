@@ -4,7 +4,7 @@ use crate::net::Request;
 use crate::page::{Page, with};
 use crate::pictures::Loaded;
 use crate::saved::Job;
-use document::{Phase, Span};
+use document::{Phase, Shown, Span};
 use script::{Arg, Call, RawCall};
 use std::ffi::c_int;
 use std::io::Read;
@@ -75,6 +75,18 @@ pub const ALL: &[(&str, Handler)] = &[
     }),
     ("transitions", |p, c| {
         c.give_text(&p.document.transitions(c.node(0)))
+    }),
+    ("isAnimated", |p, c| {
+        c.give_bool(p.document.is_animated(c.node(0)))
+    }),
+    ("keepViews", |p, c| {
+        let parts = c.text(0).split(',').filter_map(|part| part.parse().ok());
+        c.give_bool(p.keep_views(&parts.collect::<Vec<u32>>()))
+    }),
+    ("showViews", show_views),
+    ("endViews", |p, _| {
+        p.document.end_views();
+        p.recorder.drop_views();
     }),
     ("watchSize", |p, c| {
         p.document.watch_size(c.node(0), c.flag(1))
@@ -245,6 +257,23 @@ fn metrics(page: &mut Page, call: &Call) {
     ];
     page.script
         .set_numbers(pairs.map(|(a, b)| [a, b]).as_flattened());
+}
+
+fn show_views(page: &mut Page, call: &Call) {
+    let views = call.text(1).lines().filter_map(|line| {
+        let mut words = line.split(' ');
+        let number = words.next()?.parse().ok()?;
+        let is_old = words.next()? == "old";
+        let part = words.next()?.parse().ok()?;
+        let shown = if is_old {
+            Shown::Old(part)
+        } else {
+            Shown::New(part)
+        };
+        Some((number, shown))
+    });
+    page.document
+        .show_views(call.node(0), &views.collect::<Vec<_>>());
 }
 
 fn query_all(page: &mut Page, call: &Call) {

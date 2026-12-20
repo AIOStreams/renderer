@@ -64,12 +64,24 @@ function removeCopy(node: Node) {
 
 /** Drops the copies of nodes that aren't in the document any more. */
 export function dropStrays(): void {
-  for (const node of strays) {
-    if (!node.number || node.parentNode?.number) continue;
-    host.forget(node.number);
-    clearNumbers(node);
-  }
+  for (const node of strays) if (node.number && !node.parentNode?.number) dropCopy(node);
   strays.clear();
+}
+
+function dropCopy(node: Node) {
+  host.forget(node.number);
+  clearNumbers(node);
+}
+
+/** Puts a node over the page for the host alone, so that scripts don't find it there. */
+export function overlay(node: Node): void {
+  copy(node);
+  host.insert(page.documentElement.number, node.number, 0);
+}
+
+export function removeOverlay(node: Node): void {
+  host.remove(node.number);
+  dropCopy(node);
 }
 
 function clearNumbers(node: Node) {

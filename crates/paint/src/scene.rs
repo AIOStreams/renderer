@@ -13,7 +13,7 @@ use crate::tint::Tint;
 use anyrender::filters::FilterEffect;
 use anyrender::{
     AntiAliasing, BoxShadowKind, CURRENT_COLOR, Filter, Glyph, GlyphPixelSnap, MaskMode, Motion,
-    NonUniformRoundedRect, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext,
+    NonUniformRoundedRect, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext, Still,
 };
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, Vec2};
 use peniko::color::Srgb;
@@ -73,6 +73,7 @@ enum Begun {
         transform: Affine,
     },
     Moving(Motion),
+    Flat,
 }
 
 /// What waits while a drawing inside it is painted.
@@ -261,7 +262,9 @@ impl<'a> Scene<'a> {
         };
         self.layers = outer.layers;
         let drawing = Arc::new(std::mem::replace(&mut self.drawing, outer.drawing));
+        let is_flat = matches!(outer.begun, Begun::Flat);
         let place = match outer.begun {
+            Begun::Flat => Place::Moved(Vec2::ZERO),
             Begun::Moving(motion) => Place::Moving(motion),
             Begun::Kept {
                 id,
@@ -272,10 +275,10 @@ impl<'a> Scene<'a> {
                 Place::Moved(Vec2::ZERO)
             }
         };
-        self.put(drawing, place);
+        self.put(drawing, place, is_flat);
     }
 
-    fn put(&mut self, drawing: Arc<Drawing>, place: Place) {
+    fn put(&mut self, drawing: Arc<Drawing>, place: Place, is_flat: bool) {
         if drawing.is_empty() {
             return;
         }
@@ -283,6 +286,7 @@ impl<'a> Scene<'a> {
             drawing,
             above: self.drawing.quads.len(),
             place,
+            is_flat,
             clip: self.clip(),
             masks: Default::default(),
             cut: None,
@@ -846,7 +850,7 @@ impl PaintScene for Scene<'_> {
             return true;
         }
         if let Some((drawing, moved)) = self.memory.find(id, version, transform) {
-            self.put(drawing, Place::Moved(moved));
+            self.put(drawing, Place::Moved(moved), false);
             return false;
         }
         let begun = Begun::Kept {
@@ -876,6 +880,33 @@ impl PaintScene for Scene<'_> {
     }
 
     fn end_moving(&mut self) {
+        self.end();
+    }
+
+    fn draw_view(&mut self, view: u64, transform: Affine) {
+        let Some(drawing) = self.memory.views.get(&view).cloned() else {
+            return;
+        };
+        let [across, _, _, down, x, y] = transform.as_coeffs();
+        let still = Still {
+            scale: Vec2::new(across, down),
+            offset: Vec2::new(x, y),
+            alpha: 1.0,
+        };
+        let motion = Motion {
+            start: 0.0,
+            step: 1.0,
+            stills: vec![still],
+            repeats: false,
+        };
+        self.put(drawing, Place::Moving(motion), true);
+    }
+
+    fn begin_flat(&mut self) {
+        self.begin(Begun::Flat, Layer::open(EVERYWHERE));
+    }
+
+    fn end_flat(&mut self) {
         self.end();
     }
 

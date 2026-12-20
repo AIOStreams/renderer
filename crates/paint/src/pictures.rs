@@ -61,6 +61,11 @@ pub(crate) fn hosted_id(key: u64) -> u64 {
     key | HOSTED
 }
 
+/// For what a frame draws to a texture first.
+pub(crate) fn flat_id(index: usize) -> u64 {
+    HOSTED >> 1 | index as u64
+}
+
 /// A blurred picture is another one to the GPU.
 pub(crate) fn blurred_id(id: u64, blur: Blur) -> u64 {
     match blur.is_blurred() {

@@ -37,6 +37,7 @@ const WANTS_FRAME: usize = 15;
 pub struct Page {
     pub script: Script,
     pub document: Document,
+    pub recorder: Recorder,
     pub files: Arc<dyn Files>,
     pub app: Rc<dyn App>,
     pub client: Client,
@@ -65,6 +66,25 @@ thread_local! {
     static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) };
 }
 
+impl Page {
+    /// Keeps the root and elements in it, outer ones first. False if there is no room.
+    pub fn keep_views(&mut self, parts: &[u32]) -> bool {
+        let Self {
+            document, recorder, ..
+        } = self;
+        recorder.drop_views();
+        document.take_apart(parts);
+        let size = document.size();
+        let is_kept = parts.iter().all(|part| {
+            recorder.keep_view(*part as u64, size, |scene| {
+                document.paint_part(*part, scene)
+            })
+        });
+        document.end_views();
+        is_kept
+    }
+}
+
 pub fn with<T>(f: impl FnOnce(&mut Page) -> T) -> T {
     PAGE.with_borrow_mut(|page| f(page.as_mut().unwrap()))
 }
@@ -86,7 +106,6 @@ impl Resources for PageResources {
 
 struct View {
     display: Display,
-    recorder: Recorder,
     shape: Shape,
     hole: Option<Hole>,
     is_attached: bool,
@@ -111,9 +130,9 @@ impl View {
             let next = section(c"layout", || page.document.prepare());
             let recording = section(c"record", || {
                 let hole = self.hole.clone();
-                self.recorder.record(self.shape.size, now, hole, |scene| {
-                    page.document.paint(scene)
-                })
+                let document = &mut page.document;
+                page.recorder
+                    .record(self.shape.size, now, hole, |scene| document.paint(scene))
             });
             page.stats = self.display.stats();
             (next, recording, page.began)
@@ -152,12 +171,12 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             #[cfg(feature = "libass")]
             subtitles.clone(),
         ),
-        recorder: Recorder::default(),
         shape: setup.shape,
         hole: None,
         is_attached: false,
         is_free: true,
     };
+    let mut recorder = Recorder::default();
     for number in 1.. {
         let Some(script) = Script::new(&setup.flags) else {
             app.on_failed("the JavaScript engine doesn't start");
@@ -173,6 +192,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         PAGE.set(Some(Page {
             script,
             document: Document::new(view.shape, setup.pointer, resources.clone(), began),
+            recorder,
             files: setup.files.clone(),
             app: app.clone(),
             client: client.clone(),
@@ -226,8 +246,8 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         script.call(c"hostStop", &[]);
         #[cfg(feature = "libass")]
         subtitles.close_all();
-        PAGE.set(None);
-        view.recorder.start_over();
+        recorder = PAGE.take().unwrap().recorder;
+        recorder.start_over();
         script.free();
         if end == End::Stop {
             break;

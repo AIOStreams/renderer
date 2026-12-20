@@ -15,6 +15,7 @@ pub struct Memory {
     pub atlas: Atlas,
     pub ramps: Ramps,
     pub painted: PaintedPaths,
+    pub views: HashMap<u64, Arc<Drawing>>,
     kept: HashMap<u64, Kept>,
     recording: u64,
     /// How often everything was forgotten, after which the same places hold something else.
@@ -47,6 +48,7 @@ impl Memory {
         self.atlas.clear();
         self.ramps = Ramps::default();
         self.painted = PaintedPaths::default();
+        self.views.clear();
         self.kept.clear();
         self.generation += 1;
     }
@@ -120,6 +122,27 @@ impl Recorder {
     /// Forgets what it kept, as another page may have the same ids.
     pub fn start_over(&mut self) {
         self.memory.forget();
+    }
+
+    /// Keeps what `paint` paints for `PaintScene::draw_view`. False if there is no room for it.
+    pub fn keep_view(
+        &mut self,
+        view: u64,
+        size: (u32, u32),
+        paint: impl FnOnce(&mut Scene<'_>),
+    ) -> bool {
+        let mut scene = Scene::new(&mut self.memory, size);
+        paint(&mut scene);
+        let (drawing, _) = scene.finish();
+        let has_room = !self.memory.is_full();
+        if has_room {
+            self.memory.views.insert(view, Arc::new(drawing));
+        }
+        has_room
+    }
+
+    pub fn drop_views(&mut self) {
+        self.memory.views.clear();
     }
 
     /// `paint` may be asked to paint twice.

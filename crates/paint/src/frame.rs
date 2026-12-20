@@ -7,6 +7,7 @@ use crate::drawing::{
 use crate::glass::{Colors, Glass};
 use crate::offscreen::Part;
 use crate::painter::Hole;
+use crate::pictures::flat_id;
 use crate::programs::Sort;
 use crate::shapes::Rounded;
 use crate::tint::Tint;
@@ -42,6 +43,14 @@ pub struct Pane {
     pub first: usize,
 }
 
+/// What fades as one picture, which is drawn to a texture before the frame is.
+pub struct Flat {
+    pub part: Part,
+    pub frame: Frame,
+    /// The quad that shows it.
+    pub quad: usize,
+}
+
 #[derive(Default)]
 pub struct Frame {
     size: (f64, f64),
@@ -50,6 +59,7 @@ pub struct Frame {
     pub vertices: Vec<Vertex>,
     pub batches: Vec<Batch>,
     pub panes: Vec<Pane>,
+    pub flats: Vec<Flat>,
     pub cuts: Vec<(Part, Vec<Batch>)>,
     cut_out: Vec<(Part, Vec<Quad>, Vec<Vertex>)>,
     /// What all of it lies on, where that is a single colour.
@@ -263,16 +273,24 @@ impl Frame {
         (width, height): (u32, u32),
         clock: Clock,
         is_opaque: impl Fn(u64) -> bool,
-        has: impl FnMut(Sort) -> bool,
+        mut has: impl FnMut(Sort) -> bool,
     ) {
         self.size = (width as f64, height as f64);
         self.quads.clear();
         self.vertices.clear();
         self.panes.clear();
+        self.flats.clear();
         self.cuts.clear();
         self.is_moving = false;
         let window = Rect::new(0.0, 0.0, width as f64, height as f64);
         self.add(drawing, &Around::new(window), clock);
+        self.finish(&is_opaque, &mut has);
+    }
+
+    fn finish(&mut self, is_opaque: &impl Fn(u64) -> bool, has: &mut impl FnMut(Sort) -> bool) {
+        for flat in &mut self.flats {
+            flat.frame.finish(is_opaque, has);
+        }
         self.batch(is_opaque, has);
         for (part, quads, mut vertices) in std::mem::take(&mut self.cut_out) {
             let first = self.vertices.len() / 4;
@@ -304,11 +322,63 @@ impl Frame {
             };
             let cut = self.cut(drawing, inner.cut, around, &mut places);
             let around = around.within(inner, still, cut);
-            if !around.hides_all() {
+            if around.hides_all() {
+                continue;
+            }
+            if inner.is_flat && around.clip.alpha < 0.999 {
+                self.add_flat(&inner.drawing, &around, clock);
+            } else {
                 self.add(&inner.drawing, &around, clock);
             }
         }
         self.add_quads(drawing, next..drawing.quads.len(), around, &mut places);
+    }
+
+    fn add_flat(&mut self, drawing: &Drawing, around: &Around, clock: Clock) {
+        let mut frame = Frame {
+            size: self.size,
+            ..Default::default()
+        };
+        let window = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+        frame.add(drawing, &Around::new(window), clock);
+        self.is_moving |= frame.is_moving;
+        let boxes = frame.vertices.as_chunks::<4>().0.iter().map(|[a, .., d]| {
+            let [x0, y0, x1, y1] = [a.pos[0], a.pos[1], d.pos[0], d.pos[1]].map(f64::from);
+            Rect::new(x0, y0, x1, y1)
+        });
+        let Some(area) = boxes.reduce(|a, b| a.union(b)).map(|area| area.expand()) else {
+            return;
+        };
+        let (clip, clip_radii) = placed(None);
+        let corner = |x: f64, y: f64| Vertex {
+            pos: [x as f32, y as f32],
+            uv: [(x > area.x0) as u8 as f32, (y > area.y0) as u8 as f32],
+            color: [255; 4],
+            kind: PICTURE,
+            shape: centre(area),
+            clip,
+            clip_radii,
+            ..Default::default()
+        };
+        let Some(corners) = around.place(&[
+            corner(area.x0, area.y0),
+            corner(area.x1, area.y0),
+            corner(area.x0, area.y1),
+            corner(area.x1, area.y1),
+        ]) else {
+            return;
+        };
+        let quad = self.quads.len();
+        self.vertices.extend(corners);
+        self.quads.push(Quad {
+            picture: Some(flat_id(self.flats.len())),
+            masks: around.masks_over(&Masks::default()),
+            cut: around.cut,
+            tint: Some(around.clip.tint),
+            ..Default::default()
+        });
+        let part = Part::whole(area);
+        self.flats.push(Flat { part, frame, quad });
     }
 
     fn add_quads(

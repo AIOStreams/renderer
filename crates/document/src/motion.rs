@@ -80,7 +80,7 @@ fn is_move(property: PropertyDeclarationId<'_>) -> bool {
     matches!(id, Opacity | Rotate | Scale | Transform | Translate)
 }
 
-fn is_running(state: &AnimationState) -> bool {
+pub fn is_running(state: &AnimationState) -> bool {
     matches!(state, AnimationState::Pending | AnimationState::Running)
 }
 

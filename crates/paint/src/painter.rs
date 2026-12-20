@@ -1,10 +1,10 @@
 use crate::drawing::{PictureUse, Vertex};
 use crate::frame::{Batch, Clock, Frame, Pane};
 use crate::gl::{Texels, bytes_of, fill, is_es2, texture};
-use crate::offscreen::{Offscreen, Part, View};
+use crate::offscreen::{Blurring, Offscreen, Part, View};
 #[cfg(feature = "subtitles")]
 use crate::pictures::hosted_id;
-use crate::pictures::{Blur, Pictures, key_of, premultiplied};
+use crate::pictures::{Blur, Pictures, flat_id, key_of, premultiplied};
 use crate::programs::Programs;
 use crate::recorder::{Patch, Recording};
 use crate::tint::Tint;
@@ -117,8 +117,10 @@ pub struct Painter {
     /// Drawn in place of a picture that isn't there yet.
     blank: glow::Texture,
     pictures: HashMap<u64, Held>,
+    blurring: Blurring,
     behind: Offscreen,
     cuts: Offscreen,
+    flats: Offscreen,
     recording: Option<Recording>,
     /// How long after it was painted the recording was first shown, in ms.
     late: f64,
@@ -180,8 +182,10 @@ impl Painter {
                 ramps,
                 blank,
                 pictures: HashMap::new(),
-                behind: Offscreen::new(&gl, folder.as_deref())?,
-                cuts: Offscreen::new(&gl, folder.as_deref())?,
+                blurring: Blurring::new(&gl, folder.as_deref())?,
+                behind: Offscreen::default(),
+                cuts: Offscreen::default(),
+                flats: Offscreen::default(),
                 recording: None,
                 late: 0.0,
                 frame: Frame::default(),
@@ -258,12 +262,14 @@ impl Painter {
         stats.quads = frame.vertices.len() / 4;
 
         let started = Instant::now();
-        let empty = [0, 0, 0, if self.is_see_through { 0 } else { 255 }];
-        self.backdrop = frame.backdrop.unwrap_or(empty).map(|v| v as f32 / 255.0);
         unsafe {
+            stats.redrawn = self.draw_flats(&mut frame);
+            let uploading = Instant::now();
             self.upload_quads(&frame.vertices);
-            stats.upload_ms = started.elapsed().as_secs_f64() * 1e3;
-            stats.redrawn = self.draw_cuts(&frame) + self.draw_behind(&frame);
+            stats.upload_ms = uploading.elapsed().as_secs_f64() * 1e3;
+            let empty = [0, 0, 0, if self.is_see_through { 0 } else { 255 }];
+            self.backdrop = frame.backdrop.unwrap_or(empty).map(|v| v as f32 / 255.0);
+            stats.redrawn += self.draw_cuts(&frame) + self.draw_behind(&frame);
             let clearing = Instant::now();
             self.clear_screen(width, height);
             stats.clear_ms = clearing.elapsed().as_secs_f64() * 1e3;
@@ -272,8 +278,12 @@ impl Painter {
                 self.clear_quad(screen(width, height), quad);
             }
         }
+        for i in 0..frame.flats.len() {
+            self.pictures.remove(&flat_id(i));
+        }
         self.behind.let_go(&self.gl, self.frames);
         self.cuts.let_go(&self.gl, self.frames);
+        self.flats.let_go(&self.gl, self.frames);
         stats.submit_ms = started.elapsed().as_secs_f64() * 1e3;
         stats.pictures = self.pictures.len();
         stats.picture_mb = self.held() as f64 / 1e6;
@@ -459,6 +469,51 @@ impl Painter {
         }
     }
 
+    /// Has a texture of each stand for one of the frame's pictures.
+    unsafe fn draw_flats(&mut self, frame: &mut Frame) -> usize {
+        let mut redrawn = 0;
+        for (i, flat) in frame.flats.iter().enumerate() {
+            let (part, inner) = (&flat.part, &flat.frame);
+            self.backdrop = inner.backdrop.unwrap_or_default().map(|v| v as f32 / 255.0);
+            let [r, g, b, a] = self.backdrop;
+            unsafe {
+                self.upload_quads(&inner.vertices);
+                redrawn += self.draw_cuts(inner) + self.draw_behind(inner);
+                let key = self.key_of(part, &inner.batches, &inner.vertices);
+                if self.flats.is_stale(i, key, self.frames)
+                    && let Some(view) = self.flats.begin(&self.gl, i, part)
+                {
+                    self.gl.clear_color(r, g, b, a);
+                    self.draw_part(view, &inner.batches, inner);
+                    redrawn += 1;
+                }
+            }
+            let Some(place) = self.flats.place(i, part) else {
+                continue;
+            };
+            let held = Held {
+                texture: place.texture,
+                width: part.area.width() as u32,
+                blur: Blur::NONE,
+                is_opaque: false,
+                bytes: 0,
+                used: self.frames,
+                is_surface: true,
+            };
+            self.pictures.insert(flat_id(i), held);
+            // The texture can be larger.
+            let [_, _, across, down] = place.from;
+            let filled = [
+                part.area.width() as f32 * across,
+                part.area.height() as f32 * down,
+            ];
+            for corner in &mut frame.vertices[flat.quad * 4..][..4] {
+                corner.uv = [corner.uv[0] * filled[0], corner.uv[1] * filled[1]];
+            }
+        }
+        redrawn
+    }
+
     unsafe fn draw_cuts(&mut self, frame: &Frame) -> usize {
         let mut redrawn = 0;
         for (i, (part, batches)) in frame.cuts.iter().enumerate() {
@@ -519,7 +574,7 @@ impl Painter {
                     continue;
                 };
                 self.draw_part(view, below, frame);
-                self.behind.finish(&self.gl, i, part);
+                self.behind.blur(&self.gl, &self.blurring, i, part);
             }
         }
         redrawn
