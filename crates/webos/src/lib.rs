@@ -170,7 +170,7 @@ impl Tv {
         Pointer::Fine
     }
 
-    pub fn run(self, page: &Handle) {
+    pub fn run(&self, page: &Handle) {
         page.attach(Window {
             native: self.window,
             refresh_rate: self.refresh_rate,

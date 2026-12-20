@@ -25,7 +25,7 @@ pub use repeats::Repeats;
 use script::Script;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -236,9 +236,13 @@ impl Handle {
     }
 
     /// Before the process ends, whose exit handlers would pull the JavaScript engine from under the page.
-    pub fn stop_and_wait(&self) {
+    /// Returns true once the page and its display thread have ended.
+    pub fn stop_and_wait(&self) -> bool {
         self.stop();
-        let _ = self.ended.lock().unwrap().recv_timeout(STOP_LIMIT);
+        matches!(
+            self.ended.lock().unwrap().recv_timeout(STOP_LIMIT),
+            Err(RecvTimeoutError::Disconnected)
+        )
     }
 }
 
