@@ -40,6 +40,7 @@ mod run {
     use webos::{Keyboard, Loopback, Runs, Tasks, Tv, VideoPlane, log_to, quit};
 
     const OS_INFO: &str = "/var/run/nyx/os_info.json";
+    const TOAST: &str = "luna://com.webos.notification/createToast";
     const LOG_TAIL_LINES: usize = 80;
 
     type Started = Arc<OnceLock<Handle>>;
@@ -247,6 +248,11 @@ mod run {
 
         fn on_failed(&self, reason: &str) {
             log::error!("{reason}");
+            let toast = json!({ "sourceId": self.id, "message": format!("The app couldn't start: {reason}") });
+            match luna::open(&self.bus_names) {
+                Ok(bus) => bus.call(TOAST, &toast.to_string(), |_| quit()),
+                Err(_) => quit(),
+            }
         }
     }
 
