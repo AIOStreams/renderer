@@ -5,6 +5,9 @@ import android.content.pm.PackageManager
 import android.graphics.Insets
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.os.Build
+import android.os.SystemClock
+import android.util.Size
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -255,7 +258,8 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             else -> 1
         }
         val (x, y) = pageX(event.getX(index)) to pageY(event.getY(index))
-        renderer.pointer(it, event.getPointerId(index), kind, phase, x, y, buttons)
+        val age = (SystemClock.uptimeMillis() - event.eventTime).toInt()
+        renderer.pointer(it, event.getPointerId(index), kind, phase, x, y, buttons, age)
     }
 
     private fun pointerKind(): Int {

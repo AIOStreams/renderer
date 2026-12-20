@@ -27,7 +27,7 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct Window {
     pub native: *mut c_void,
@@ -125,6 +125,7 @@ pub struct PointerInput {
     pub y: f32,
     /// As `PointerEvent.buttons` has them.
     pub buttons: u32,
+    pub at: Instant,
 }
 
 #[derive(Clone, Copy)]

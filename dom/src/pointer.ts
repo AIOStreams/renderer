@@ -1,5 +1,6 @@
 import { document } from './document';
 import { Event, MouseEvent, PointerEvent, Touch, TouchEvent, WheelEvent } from './events';
+import { Boost, velocityOf, type Fling, type Move } from './fling';
 import { expose } from './host';
 import { cancelAnimationFrame, clearTimeout, requestAnimationFrame, setTimeout, wake } from './tasks';
 import { nodeOf, numberOf } from './tree';
@@ -8,13 +9,8 @@ import type { Element } from './element';
 /** How far a finger moves before it scrolls, in CSS pixels. */
 const SLOP = 8;
 const LONG_PRESS_MS = 500;
-/** What a fling keeps of its speed after each millisecond. */
-const FRICTION = 0.997;
-/** In CSS pixels a millisecond. */
-const SLOWEST_FLING = 0.05;
-const FASTEST_FLING = 8;
-/** How far back the speed of a fling is measured. */
-const FLING_SPAN_MS = 100;
+/** How many of a finger's movements its speed is taken from at most. */
+const MOVES = 20;
 
 interface Pointer {
   pointerId: number;
@@ -35,12 +31,15 @@ interface Pointer {
   hasMouseEvents: boolean;
   scroller: Element | null;
   isAcross: boolean;
-  moves: [number, number, number][];
+  moves: Move[];
   longPress: number;
 }
 
 const pointers = new Map<number, Pointer>();
-let fling = 0;
+let fling: { of: Fling; frame: number } | null = null;
+const boost = new Boost();
+/** When what is being handled happened. */
+let time = 0;
 
 const root = () => document.documentElement as unknown as Element;
 const isTouch = (p: Pointer) => p.kind === 'touch';
@@ -137,19 +136,23 @@ function click(target: Element, p: Pointer) {
   if (fire(target, mouseEvent('click', p, { button: 0, buttons: 0 }))) target.ownerDocument!.activate(target);
 }
 
-function stopFling() {
-  cancelAnimationFrame(fling);
-  fling = 0;
+function stopFling(): Fling | null {
+  const stopped = fling?.of ?? null;
+  if (fling) cancelAnimationFrame(fling.frame);
+  fling = null;
+  return stopped;
 }
 
 function press(p: Pointer, target: Element) {
-  stopFling();
+  const stopped = stopFling();
+  if (stopped && isTouch(p)) boost.stop(stopped, time);
   p.pressed = target;
   p.from = p.last = [p.x, p.y];
-  p.canClick = true;
+  // A finger that stops a fling does nothing else.
+  p.canClick = !stopped || !isTouch(p);
   p.canScroll = isTouch(p);
   p.scroller = null;
-  p.moves = [[host.now(), p.x, p.y]];
+  p.moves = [[time, p.x, p.y]];
   moveOver(p, target, !isTouch(p));
   p.hasMouseEvents = fire(target, pointerEvent('pointerdown', p));
   if (isTouch(p)) {
@@ -175,9 +178,8 @@ function move(p: Pointer, target: Element) {
   }
   const pressed = p.pressed;
   if (!pressed) return;
-  const now = host.now();
-  p.moves.push([now, p.x, p.y]);
-  while (p.moves.length > 2 && now - p.moves[0][0] > FLING_SPAN_MS) p.moves.shift();
+  p.moves.push([time, p.x, p.y]);
+  if (p.moves.length > MOVES) p.moves.shift();
   if (!p.scroller && Math.hypot(p.x - p.from[0], p.y - p.from[1]) > SLOP) {
     p.canClick = false;
     clearTimeout(p.longPress);
@@ -207,9 +209,10 @@ function startScroll(p: Pointer, pressed: Element) {
 
 function scrollWith(p: Pointer) {
   const scroller = p.scroller!;
-  const [x, y] = p.last;
-  if (p.isAcross) scroller.scrollLeft -= p.x - x;
-  else scroller.scrollTop -= p.y - y;
+  const [dx, dy] = [p.last[0] - p.x, p.last[1] - p.y];
+  if (p.isAcross) scroller.scrollLeft += dx;
+  else scroller.scrollTop += dy;
+  boost.drag(p.isAcross ? [dx, 0] : [0, dy], time);
   p.last = [p.x, p.y];
 }
 
@@ -237,26 +240,24 @@ function canPan(from: Element, isAcross: boolean): boolean {
 }
 
 function startFling(p: Pointer) {
-  const [first, last] = [p.moves[0], p.moves[p.moves.length - 1]];
-  const time = last[0] - first[0];
-  if (time <= 0) return;
-  const distance = p.isAcross ? last[1] - first[1] : last[2] - first[2];
-  let speed = Math.max(-FASTEST_FLING, Math.min(FASTEST_FLING, -distance / time));
-  if (Math.abs(speed) < SLOWEST_FLING) return;
-  const scroller = p.scroller!;
-  const isAcross = p.isAcross;
-  let then = host.now();
+  const [vx, vy] = velocityOf(p.moves, time);
+  const of = boost.start(p.isAcross ? [-vx, 0] : [0, -vy], p.moves[p.moves.length - 1][0]);
+  if (!of) return;
+  const { scroller, isAcross } = p;
+  const position = () => (isAcross ? scroller!.scrollLeft : scroller!.scrollTop);
+  const start = position();
+  let last = start;
   const step = (now: number) => {
-    const elapsed = Math.max(0, now - then);
-    then = now;
-    const before = isAcross ? scroller.scrollLeft : scroller.scrollTop;
-    if (isAcross) scroller.scrollLeft = before + speed * elapsed;
-    else scroller.scrollTop = before + speed * elapsed;
-    speed *= Math.pow(FRICTION, elapsed);
-    const after = isAcross ? scroller.scrollLeft : scroller.scrollTop;
-    fling = Math.abs(speed) > SLOWEST_FLING && after !== before ? requestAnimationFrame(step) : 0;
+    const { x, y, isOver } = of.at(now);
+    const to = start + (isAcross ? x : y);
+    if (isAcross) scroller!.scrollLeft = to;
+    else scroller!.scrollTop = to;
+    // Something else has scrolled it, or it is at its end.
+    const isHeld = Math.abs(position() - to) > 1 && position() === last;
+    last = position();
+    fling = isOver || isHeld ? null : { of, frame: requestAnimationFrame(step) };
   };
-  fling = requestAnimationFrame(step);
+  fling = { of, frame: requestAnimationFrame(step) };
 }
 
 function lift(p: Pointer, target: Element) {
@@ -360,7 +361,8 @@ export function release(element: Element, pointerId: number) {
 export const hasCapture = (element: Element, pointerId: number) => pointers.get(pointerId)?.captured === element;
 
 expose({
-  hostPointer(id: number, kind: string, phase: string, x: number, y: number, buttons: number, node: number) {
+  hostPointer(id: number, kind: string, phase: string, x: number, y: number, buttons: number, node: number, at: number) {
+    time = at;
     const p = pointerOf(kind === 'mouse' ? 1 : id + 2, kind);
     const changed = p.buttons ^ buttons;
     p.button = phase === 'down' || phase === 'up' ? (BUTTONS[changed] ?? 0) : -1;

@@ -33,6 +33,8 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       const text = readFileSync(join(import.meta.dirname, '../LICENSE'), 'utf8').trim();
       const url = 'https://github.com/AIOStreams/renderer';
       out.add({ name: 'AIOStreams renderer', version: args[++i], licence: 'AGPL-3.0-only', url }, [text]);
+      const chromium = readFileSync(join(import.meta.dirname, '../dom/LICENSE.chromium'), 'utf8').trim();
+      out.add({ name: 'Chromium', licence: 'BSD-3-Clause', url: 'https://www.chromium.org' }, [chromium]);
     } else if (args[i] === '--crates') {
       const about = JSON.parse(readFileSync(args[++i], 'utf8'));
       const crates = new Map();

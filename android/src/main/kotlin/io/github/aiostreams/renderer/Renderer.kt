@@ -55,8 +55,8 @@ internal abstract class Renderer {
     external fun key(handle: Long, name: String, code: Int, isDown: Boolean, repeats: Int)
 
     /** In the pixels the page is drawn in. `kind` 0 to 2 for a mouse, a finger and a pen, `phase` 0 to 4 for down, move,
-     * up, cancel and leave. */
-    external fun pointer(handle: Long, id: Int, kind: Int, phase: Int, x: Float, y: Float, buttons: Int)
+     * up, cancel and leave, `age` how many ms ago it was. */
+    external fun pointer(handle: Long, id: Int, kind: Int, phase: Int, x: Float, y: Float, buttons: Int, age: Int)
 
     /** In the pixels the page is drawn in. */
     external fun wheel(handle: Long, x: Float, y: Float, dx: Float, dy: Float)

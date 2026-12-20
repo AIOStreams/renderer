@@ -270,6 +270,7 @@ impl Mouse {
             x: self.x,
             y: self.y,
             buttons: self.buttons,
+            at: std::time::Instant::now(),
         }
     }
 }

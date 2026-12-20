@@ -15,6 +15,7 @@ use jni_sys::{JNIEnv, jboolean, jfloat, jint, jlong, jobject, jobjectArray, jstr
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[link(name = "android")]
 unsafe extern "C" {
@@ -197,6 +198,7 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_pointer(
     x: jfloat,
     y: jfloat,
     buttons: jint,
+    age: jint,
 ) {
     let kind = match kind {
         1 => PointerKind::Touch,
@@ -217,6 +219,7 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_pointer(
         x,
         y,
         buttons: buttons as u32,
+        at: Instant::now() - Duration::from_millis(age.max(0) as u64),
     };
     unsafe { page(handle).pointer(input) };
 }

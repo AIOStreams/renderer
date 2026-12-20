@@ -400,6 +400,7 @@ impl Running {
             Arg::Number(y as f64),
             Arg::Number(input.buttons as f64),
             Arg::Number(target.unwrap_or(0) as f64),
+            Arg::Number(input.at.saturating_duration_since(self.began).as_secs_f64() * 1e3),
         ];
         self.script.call(c"hostPointer", &args);
     }
