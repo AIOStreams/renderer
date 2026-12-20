@@ -27,6 +27,7 @@ using v8::Local;
 using v8::NewStringType;
 using v8::Number;
 using v8::Object;
+using v8::Promise;
 using v8::PromiseRejectMessage;
 using v8::ScriptCompiler;
 using v8::ScriptOrigin;
@@ -50,7 +51,7 @@ struct Script {
   Global<Object> host;
   double *numbers;
   std::vector<Kept> kept;
-  std::vector<Global<v8::Promise>> rejected;
+  std::vector<Global<Promise>> unhandled;
   void (*log)(const char *);
 };
 
@@ -87,33 +88,30 @@ void report(Script *script, TryCatch &caught, Local<Context> context, const char
   script->log((std::string(where) + ": " + (*text ? *text : "unknown")).c_str());
 }
 
-// A promise can reject before even the await around it has attached its handler.
+// Kept until the microtasks have run, which may still handle it.
 void rejected(PromiseRejectMessage message) {
   if (message.GetEvent() != v8::kPromiseRejectWithNoHandler) return;
   auto *isolate = Isolate::GetCurrent();
   auto *script = static_cast<Script *>(isolate->GetData(0));
-  script->rejected.emplace_back(isolate, message.GetPromise());
+  script->unhandled.emplace_back(isolate, message.GetPromise());
 }
 
-// Once the microtasks have run, tell the page only about promises still unhandled.
 void report_rejections(Isolate *isolate, void *data) {
   auto *script = static_cast<Script *>(data);
-  if (script->rejected.empty()) return;
-  // A listener can reject another promise. Leave that for the next checkpoint.
-  std::vector<Global<v8::Promise>> pending;
-  pending.swap(script->rejected);
+  if (script->unhandled.empty()) return;
+  // Listeners can reject more promises, which wait for the next checkpoint.
+  std::vector<Global<Promise>> pending;
+  pending.swap(script->unhandled);
   HandleScope handles(isolate);
   auto context = script->context.Get(isolate);
-  for (auto &entry : pending) {
-    auto promise = entry.Get(isolate);
+  auto f = context->Global()->Get(context, name_of(isolate, "hostRejected")).ToLocalChecked();
+  if (!f->IsFunction()) return;
+  for (auto &held : pending) {
+    auto promise = held.Get(isolate);
     if (promise->HasHandler()) continue;
+    Local<Value> args[] = {promise, promise->Result()};
     TryCatch caught(isolate);
-    Local<Value> f;
-    if (context->Global()->Get(context, name_of(isolate, "hostRejected")).ToLocal(&f) &&
-        f->IsFunction()) {
-      Local<Value> args[] = {promise, promise->Result()};
-      (void)f.As<Function>()->Call(context, Undefined(isolate), 2, args);
-    }
+    (void)f.As<Function>()->Call(context, Undefined(isolate), 2, args);
     report(script, caught, context, "hostRejected");
   }
 }
@@ -166,13 +164,12 @@ Script *script_new(const char *flags, void (*log)(const char *)) {
 
 void script_free(Script *script) {
   Isolate *isolate = script->isolate;
-  isolate->RemoveMicrotasksCompletedCallback(report_rejections, script);
-  script->rejected.clear();
   {
     HandleScope handles(isolate);
     script->context.Get(isolate)->Exit();
   }
   script->kept.clear();
+  script->unhandled.clear();
   script->host.Reset();
   script->context.Reset();
   isolate->Exit();
