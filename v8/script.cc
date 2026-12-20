@@ -27,6 +27,7 @@ using v8::Local;
 using v8::NewStringType;
 using v8::Number;
 using v8::Object;
+using v8::Promise;
 using v8::PromiseRejectMessage;
 using v8::ScriptCompiler;
 using v8::ScriptOrigin;
@@ -50,6 +51,7 @@ struct Script {
   Global<Object> host;
   double *numbers;
   std::vector<Kept> kept;
+  std::vector<Global<Promise>> unhandled;
   void (*log)(const char *);
 };
 
@@ -86,19 +88,32 @@ void report(Script *script, TryCatch &caught, Local<Context> context, const char
   script->log((std::string(where) + ": " + (*text ? *text : "unknown")).c_str());
 }
 
-// Tells the page of a promise nobody handles.
+// Kept until the microtasks have run, which may still handle it.
 void rejected(PromiseRejectMessage message) {
   if (message.GetEvent() != v8::kPromiseRejectWithNoHandler) return;
   auto *isolate = Isolate::GetCurrent();
   auto *script = static_cast<Script *>(isolate->GetData(0));
+  script->unhandled.emplace_back(isolate, message.GetPromise());
+}
+
+void report_rejections(Isolate *isolate, void *data) {
+  auto *script = static_cast<Script *>(data);
+  if (script->unhandled.empty()) return;
+  // Listeners can reject more promises, which wait for the next checkpoint.
+  std::vector<Global<Promise>> pending;
+  pending.swap(script->unhandled);
   HandleScope handles(isolate);
-  auto context = isolate->GetCurrentContext();
+  auto context = script->context.Get(isolate);
   auto f = context->Global()->Get(context, name_of(isolate, "hostRejected")).ToLocalChecked();
   if (!f->IsFunction()) return;
-  Local<Value> args[] = {message.GetPromise(), message.GetValue()};
-  TryCatch caught(isolate);
-  (void)f.As<Function>()->Call(context, Undefined(isolate), 2, args);
-  report(script, caught, context, "hostRejected");
+  for (auto &held : pending) {
+    auto promise = held.Get(isolate);
+    if (promise->HasHandler()) continue;
+    Local<Value> args[] = {promise, promise->Result()};
+    TryCatch caught(isolate);
+    (void)f.As<Function>()->Call(context, Undefined(isolate), 2, args);
+    report(script, caught, context, "hostRejected");
+  }
 }
 
 ScriptCompiler::CachedData *read_cache(const char *path) {
@@ -143,6 +158,7 @@ Script *script_new(const char *flags, void (*log)(const char *)) {
   script->host.Reset(isolate, host);
   isolate->SetData(0, script);
   isolate->SetPromiseRejectCallback(rejected);
+  isolate->AddMicrotasksCompletedCallback(report_rejections, script);
   return script;
 }
 
@@ -153,6 +169,7 @@ void script_free(Script *script) {
     script->context.Get(isolate)->Exit();
   }
   script->kept.clear();
+  script->unhandled.clear();
   script->host.Reset();
   script->context.Reset();
   isolate->Exit();
