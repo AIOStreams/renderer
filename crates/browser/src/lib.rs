@@ -156,6 +156,17 @@ pub enum PointerKind {
     Pen,
 }
 
+impl PointerKind {
+    /// By its place among them, a mouse past their end.
+    pub fn nth(place: i32) -> Self {
+        match place {
+            1 => Self::Touch,
+            2 => Self::Pen,
+            _ => Self::Mouse,
+        }
+    }
+}
+
 /// In device pixels.
 pub struct Wheel {
     pub x: f32,

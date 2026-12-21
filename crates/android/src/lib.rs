@@ -221,22 +221,10 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_pointer(
     buttons: jint,
     age: jint,
 ) {
-    let kind = match kind {
-        1 => PointerKind::Touch,
-        2 => PointerKind::Pen,
-        _ => PointerKind::Mouse,
-    };
-    let phase = match phase {
-        0 => Phase::Down,
-        1 => Phase::Move,
-        2 => Phase::Up,
-        3 => Phase::Cancel,
-        _ => Phase::Leave,
-    };
     let input = PointerInput {
         id: id as u32,
-        kind,
-        phase,
+        kind: PointerKind::nth(kind),
+        phase: Phase::nth(phase),
         x,
         y,
         buttons: buttons as u32,

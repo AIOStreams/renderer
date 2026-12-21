@@ -9,6 +9,19 @@ pub enum Phase {
     Leave,
 }
 
+impl Phase {
+    /// By its place among them, a leave past their end.
+    pub fn nth(place: i32) -> Self {
+        match place {
+            0 => Self::Down,
+            1 => Self::Move,
+            2 => Self::Up,
+            3 => Self::Cancel,
+            _ => Self::Leave,
+        }
+    }
+}
+
 impl Document {
     /// At a place in CSS pixels of the window. A lifted finger keeps its `:hover`.
     pub fn point(&mut self, phase: Phase, x: f32, y: f32) -> Option<u32> {

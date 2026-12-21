@@ -1,0 +1,19 @@
+[package]
+name = "apple"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "renderer"
+crate-type = ["staticlib"]
+
+[features]
+inspect = ["browser/inspect"]
+
+[target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
+browser = { workspace = true, features = ["system-fonts", "libass"] }
+glow.workspace = true
+log.workspace = true

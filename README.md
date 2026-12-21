@@ -87,11 +87,13 @@ Subtitles are rendered by libass on a thread of their own, ahead of the video's 
 | `crates/ass`, `crates/subtitles` | libass, and the subtitles it renders ahead of a video |
 | `crates/egl` | The EGL screen of the Android and Samsung libraries |
 | `crates/android`, `android/` | The Android library, in Rust and Kotlin |
+| `crates/apple`, `apple/` | A view for iOS and tvOS, in Rust and Objective-C |
 | `crates/tizen`, `tizen/` | The Samsung library, in Rust, and its .NET side |
 | `crates/webos` | The LG program |
 | `crates/emutls` | Emulated thread-locals for the TVs' glibc |
 | `targets/` | The TVs' target |
 | `v8/` | V8's version, its build and `script.h` for it |
+| `jsc/` | `script.h` for the JavaScriptCore of iOS and tvOS |
 | `patches/` | Changes to Blitz, AnyRender, Stylo, zune-core and zune-jpeg that aren't in them yet |
 
 ## Building
