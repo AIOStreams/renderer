@@ -69,6 +69,8 @@ interface Host {
   /** Events as Matroska carries them, a line each, with a start and a duration each in ms. */
   assEvents?(node: number, lines: string, times: Float64Array): void;
   assFont?(node: number, name: string, data: Uint8Array): void;
+  /** Font files' paths, a line each. */
+  assFontFiles?(node: number, paths: string): void;
   /** `video` (width, height), `frameRate`, `delay` in ms, `linePosition` in percent from the bottom, `fontScale` or `threads`. */
   assSet?(node: number, name: string, value: number, other?: number): void;
   /** `none`, `scale` or `force`, with colours as libass takes them. */

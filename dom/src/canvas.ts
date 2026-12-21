@@ -215,6 +215,9 @@ export class LibassContext {
   addFonts(fonts: Uint8Array[]) {
     for (const [i, font] of fonts.entries()) this.#order((node) => host.assFont!(node, `font${i}`, font));
   }
+  addFontFiles(paths: string[]) {
+    if (paths.length) this.#order((node) => host.assFontFiles!(node, paths.join('\n')));
+  }
   /** Which a script's sizes and its lines' times go by. */
   setVideo(width: number, height: number, frameRate: number) {
     this.#order((node) => {
