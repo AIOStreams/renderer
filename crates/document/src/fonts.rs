@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 pub static SANS_SERIF: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Families to try for a script, the best first. The system's own list leaves many of them out.
+#[cfg(not(target_vendor = "apple"))]
 const FOR_SCRIPTS: &[(&[u8; 4], &[&str])] = &[
     (b"Arab", &["Noto Naskh Arabic UI", "Noto Naskh Arabic"]),
     (b"Armn", &["Noto Sans Armenian"]),
@@ -45,7 +46,41 @@ const FOR_SCRIPTS: &[(&[u8; 4], &[&str])] = &[
     (b"Zyyy", &["Roboto"]),
 ];
 
+#[cfg(target_vendor = "apple")]
+const FOR_SCRIPTS: &[(&[u8; 4], &[&str])] = &[
+    (b"Arab", &["Geeza Pro"]),
+    (b"Armn", &["Noto Sans Armenian"]),
+    (b"Beng", &["Kohinoor Bangla"]),
+    (b"Bopo", &["PingFang TC", "Hiragino Sans"]),
+    (b"Cyrl", &["Arial"]),
+    (b"Deva", &["Kohinoor Devanagari"]),
+    (b"Ethi", &["Kefa III", "Kefa"]),
+    (b"Geor", &["Helvetica Neue"]),
+    (b"Grek", &["Arial"]),
+    (b"Gujr", &["Kohinoor Gujarati"]),
+    (b"Guru", &["Mukta Mahee"]),
+    (b"Hang", &["Apple SD Gothic Neo"]),
+    (b"Hani", &["PingFang SC", "Hiragino Sans"]),
+    (b"Hebr", &["Arial Hebrew"]),
+    (b"Hira", &["Hiragino Sans"]),
+    (b"Kana", &["Hiragino Sans"]),
+    (b"Khmr", &["Khmer Sangam MN"]),
+    (b"Knda", &["Noto Sans Kannada"]),
+    (b"Laoo", &["Lao Sangam MN"]),
+    (b"Latn", &["Arial"]),
+    (b"Mlym", &["Malayalam Sangam MN"]),
+    (b"Mymr", &["Myanmar Sangam MN"]),
+    (b"Orya", &["Noto Sans Oriya"]),
+    (b"Sinh", &["Sinhala Sangam MN"]),
+    (b"Taml", &["Tamil Sangam MN"]),
+    (b"Telu", &["Kohinoor Telugu"]),
+    (b"Thai", &["Thonburi"]),
+    (b"Tibt", &["Kailasa"]),
+    (b"Zyyy", &["Arial"]),
+];
+
 /// Tried last for all of them, as symbols count as part of the text before them.
+#[cfg(not(target_vendor = "apple"))]
 const SYMBOLS: &[&str] = &[
     "Noto Sans Symbols",
     MORE_SYMBOLS,
@@ -53,10 +88,19 @@ const SYMBOLS: &[&str] = &[
     "Droid Sans Mono",
 ];
 
+#[cfg(target_vendor = "apple")]
+const SYMBOLS: &[&str] = &["Apple Symbols", "Zapf Dingbats", "STIX Two Math", "Menlo"];
+
 /// A second file of the same family, which would never be looked in under that name.
 const MORE_SYMBOLS: &str = "Noto Sans Symbols 2";
 const MORE_SYMBOLS_FILE: &str = "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf";
 
+#[cfg(target_vendor = "apple")]
+const GENERIC: &[(GenericFamily, &[&str])] = &[
+    (GenericFamily::Monospace, &["Menlo"]),
+    (GenericFamily::Emoji, &["Apple Color Emoji"]),
+];
+#[cfg(not(target_vendor = "apple"))]
 const GENERIC: &[(GenericFamily, &[&str])] = &[
     (
         GenericFamily::Monospace,
