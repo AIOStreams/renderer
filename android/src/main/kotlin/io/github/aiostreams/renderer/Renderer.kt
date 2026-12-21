@@ -12,12 +12,22 @@ internal abstract class Renderer {
     /** A file that isn't among the assets. */
     abstract fun onRead(path: String): ByteArray?
 
-    /** The text field that has focus, or nulls without one. */
-    abstract fun onField(kind: String?, text: String?, showsKeyboard: Boolean)
+    /** As `Field::to_json` has it. */
+    abstract fun onField(json: String?)
+
+    abstract fun onKeyboard(shows: Boolean)
+
+    /** Beside an area in the pixels the page is drawn in, as left, top, width and height, or null to hide it. */
+    abstract fun onEditMenu(area: String?)
 
     abstract fun onFailed(reason: String)
 
-    abstract fun onPickFiles(multiple: Boolean)
+    abstract fun onPickFiles(accept: String, multiple: Boolean)
+
+    abstract fun onCopy(text: String)
+
+    /** Answered by [pasted]. */
+    abstract fun onPaste()
 
     /** Gives the handle that the others take until [stop]. */
     external fun start(
@@ -52,7 +62,8 @@ internal abstract class Renderer {
         bottom: Float,
         left: Float,
     )
-    external fun key(handle: Long, name: String, code: Int, isDown: Boolean, repeats: Int)
+    /** modifiers as bits: 1 Shift, 2 Control, 4 Alt and 8 Meta. */
+    external fun key(handle: Long, name: String, code: Int, isDown: Boolean, repeats: Int, modifiers: Int)
 
     /** In the pixels the page is drawn in. `kind` 0 to 2 for a mouse, a finger and a pen, `phase` 0 to 4 for down, move,
      * up, cancel and leave, `age` how many ms ago it was. */
@@ -61,7 +72,16 @@ internal abstract class Renderer {
     /** In the pixels the page is drawn in. */
     external fun wheel(handle: Long, x: Float, y: Float, dx: Float, dy: Float)
     external fun post(handle: Long, message: String)
-    external fun type(handle: Long, value: String)
+    /**
+     * Changes the focused field: `kind` counts from 0 through insert, compose, end composing, delete around, select,
+     * replace, set the text, copy, cut, paste, select all and the action key, as `Edit` in `crates/browser` orders them.
+     * Offsets count UTF-16 units.
+     */
+    external fun edit(handle: Long, kind: Int, a: Int, b: Int, text: String?)
+
+    external fun pasted(handle: Long, text: String?)
+
+    external fun fill(handle: Long, ids: Array<String>, values: Array<String>)
 
     /** Side by side, each a file. */
     external fun picked(handle: Long, names: Array<String>, kinds: Array<String>, contents: Array<ByteArray>)

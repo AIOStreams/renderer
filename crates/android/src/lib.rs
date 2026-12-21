@@ -6,8 +6,8 @@ mod logcat;
 
 use assets::Assets;
 use browser::{
-    App, Field, Handle, Hole, Key, Phase, Picked, Pointer, PointerInput, PointerKind, Setup, Shape,
-    Wheel, Window,
+    App, Area, Edit, Field, Handle, Hole, Key, Phase, Picked, Pointer, PointerInput, PointerKind,
+    Setup, Shape, Wheel, Window,
 };
 use egl::Egl;
 use jni::{Listener, bytes, each, text};
@@ -36,17 +36,36 @@ impl App for Listener {
         self.call(&self.on_link, &[Some(url)], false);
     }
 
-    fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool) {
-        let (kind, text) = field.map_or((None, None), |f| (Some(f.kind), Some(f.text)));
-        self.call(&self.on_field, &[kind, text], shows_keyboard);
+    fn on_field(&self, field: Option<&Field>) {
+        let json = field.map(Field::to_json);
+        self.call(&self.on_field, &[json.as_deref()], false);
+    }
+
+    fn on_keyboard(&self, shows: bool) {
+        self.call(&self.on_keyboard, &[], shows);
+    }
+
+    fn on_edit_menu(&self, beside: Option<Area>) {
+        let area = beside.map(|a| format!("{} {} {} {}", a.left, a.top, a.width, a.height));
+        self.call(&self.on_edit_menu, &[area.as_deref()], false);
     }
 
     fn on_failed(&self, reason: &str) {
         self.call(&self.on_failed, &[Some(reason)], false);
     }
 
-    fn on_pick_files(&self, multiple: bool) -> bool {
-        self.call(&self.on_pick_files, &[], multiple);
+    fn on_pick_files(&self, multiple: bool, accept: &str) -> bool {
+        self.call(&self.on_pick_files, &[Some(accept)], multiple);
+        true
+    }
+
+    fn on_copy(&self, text: &str) -> bool {
+        self.call(&self.on_copy, &[Some(text)], false);
+        true
+    }
+
+    fn on_paste(&self) -> bool {
+        self.call(&self.on_paste, &[], false);
         true
     }
 }
@@ -175,12 +194,14 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_key(
     code: jint,
     is_down: jboolean,
     repeats: jint,
+    modifiers: jint,
 ) {
     let key = Key {
         name: unsafe { text(env, name) },
         code: code as u32,
         is_down,
         repeats: repeats as u32,
+        modifiers: modifiers as u32,
     };
     unsafe { page(handle).key(key) };
 }
@@ -272,13 +293,60 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_cut(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_type(
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_edit(
+    env: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    kind: jint,
+    a: jint,
+    b: jint,
+    value: jstring,
+) {
+    let text = || unsafe { text(env, value) };
+    let (a, b) = (a.max(0) as u32, b.max(0) as u32);
+    let edit = match kind {
+        0 => Edit::Insert(text()),
+        1 => Edit::Compose(text(), a),
+        2 => Edit::EndCompose,
+        3 => Edit::DeleteAround(a, b),
+        4 => Edit::Select(a, b),
+        5 => Edit::Replace(a, b, text()),
+        6 => Edit::SetText(text()),
+        7 => Edit::Copy,
+        8 => Edit::Cut,
+        9 => Edit::Paste(text()),
+        10 => Edit::SelectAll,
+        11 => Edit::Action,
+        _ => return,
+    };
+    unsafe { page(handle).edit(edit) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_pasted(
     env: *mut JNIEnv,
     _: jobject,
     handle: jlong,
     value: jstring,
 ) {
-    unsafe { page(handle).type_text(text(env, value)) };
+    let text = (!value.is_null()).then(|| unsafe { text(env, value) });
+    unsafe { page(handle).pasted(text) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_fill(
+    env: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    ids: jobjectArray,
+    values: jobjectArray,
+) {
+    let values = unsafe {
+        let ids = each(env, ids, |s| text(env, s).parse().unwrap_or(0));
+        let values = each(env, values, |s| text(env, s));
+        ids.into_iter().zip(values).collect()
+    };
+    unsafe { page(handle).fill(values) };
 }
 
 #[unsafe(no_mangle)]

@@ -1,20 +1,34 @@
 package io.github.aiostreams.renderer
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Insets
+import android.graphics.Matrix
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.os.SystemClock
+import android.text.InputType
 import android.util.Size
+import android.util.SparseArray
+import android.view.ActionMode
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
+import android.view.ViewStructure
 import android.view.WindowInsets
+import android.view.autofill.AutofillManager
+import android.view.autofill.AutofillValue
 import android.view.inputmethod.CompletionInfo
+import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -55,9 +69,13 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
         /** The page asks for files, which go to [picked], none if none were picked. */
         fun onPickFiles(multiple: Boolean)
+
+        fun onPickFiles(multiple: Boolean, accept: String) = onPickFiles(multiple)
     }
 
     private val keyboard = context.getSystemService(InputMethodManager::class.java)
+    private val clipboard = context.getSystemService(ClipboardManager::class.java)
+    private val autofill = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.getSystemService(AutofillManager::class.java) else null
     private val onTv = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
 
     /** What the page is drawn in: what a TV draws its menus at, or the view's own pixels elsewhere. */
@@ -69,6 +87,13 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     @Volatile
     private var files: (String) -> ByteArray? = { null }
     private var field: Field? = null
+    private var connection: FieldConnection? = null
+    private var menu: ActionMode? = null
+
+    /** In the view's pixels. */
+    private val menuArea = RectF()
+
+    private var cursorUpdates = 0
     private var handle = 0L
     private val renderer = object : Renderer() {
         override fun onMessage(message: String) = tell { listener?.onMessage(message) }
@@ -79,10 +104,17 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
         override fun onFailed(reason: String) = tell { listener?.onFailed(reason) }
 
-        override fun onField(kind: String?, text: String?, showsKeyboard: Boolean) =
-            tell { showField(kind?.let { Field(it, text.orEmpty()) }, showsKeyboard) }
+        override fun onField(json: String?) = tell { showField(json?.let(::Field)) }
 
-        override fun onPickFiles(multiple: Boolean) = tell { listener?.onPickFiles(multiple) }
+        override fun onKeyboard(shows: Boolean) = tell { showKeyboard(shows) }
+
+        override fun onEditMenu(area: String?) = tell { showMenu(area?.split(' ')?.map(String::toFloat)) }
+
+        override fun onPickFiles(accept: String, multiple: Boolean) = tell { listener?.onPickFiles(multiple, accept) }
+
+        override fun onCopy(text: String) = tell { clipboard.setPrimaryClip(ClipData.newPlainText(null, text)) }
+
+        override fun onPaste() = tell { ifOpen { pasted(it, clipText()) } }
     }
 
     init {
@@ -92,6 +124,7 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         setZOrderOnTop(true)
         isFocusable = true
         isFocusableInTouchMode = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) importantForAutofill = IMPORTANT_FOR_AUTOFILL_YES
     }
 
     /** Loads a page, once for each view. */
@@ -183,15 +216,171 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         post { ifOpen { event() } }
     }
 
-    private fun showField(next: Field?, showsKeyboard: Boolean) {
+    private fun showField(next: Field?) {
         val last = field
         field = next
-        if (next == null) {
-            keyboard.hideSoftInputFromWindow(windowToken, 0)
-        } else if (showsKeyboard || last?.kind != next.kind) {
-            keyboard.restartInput(this)
-            if (showsKeyboard) keyboard.showSoftInput(this, 0)
+        tellAutofill(last, next)
+        when {
+            next == null -> {
+                connection = null
+                menu?.finish()
+                keyboard.hideSoftInputFromWindow(windowToken, 0)
+            }
+            !next.isLike(last) -> keyboard.restartInput(this)
+            else -> follow(next, last)
         }
+    }
+
+    private fun follow(next: Field, last: Field?) {
+        val connection = connection ?: return
+        removeCallbacks(followLater)
+        if (SystemClock.uptimeMillis() - connection.editedAt < SETTLE_MS) {
+            postDelayed(followLater, SETTLE_MS)
+            return
+        }
+        val isRewritten = connection.editable?.toString() != next.text
+        connection.take(next)
+        if (isRewritten) {
+            keyboard.restartInput(this)
+        } else if (last == null || last.start != next.start || last.end != next.end || !last.composing.contentEquals(next.composing)) {
+            val composing = next.composing ?: intArrayOf(-1, -1)
+            keyboard.updateSelection(this, next.start, next.end, composing[0], composing[1])
+        }
+        if (cursorUpdates != 0) tellCursor(next)
+    }
+
+    private val followLater = Runnable { field?.let { follow(it, null) } }
+
+    private fun showKeyboard(shows: Boolean) {
+        if (!shows) {
+            keyboard.hideSoftInputFromWindow(windowToken, 0)
+            return
+        }
+        requestFocus()
+        if (connection == null) keyboard.restartInput(this)
+        keyboard.showSoftInput(this, 0)
+    }
+
+    private fun viewArea(area: RectF) =
+        RectF(area.left * width / drawn.width, area.top * height / drawn.height, area.right * width / drawn.width, area.bottom * height / drawn.height)
+
+    private fun tellCursor(field: Field) {
+        val caret = viewArea(field.caret)
+        val corner = IntArray(2).also(::getLocationOnScreen)
+        val about = CursorAnchorInfo.Builder()
+            .setSelectionRange(field.start, field.end)
+            .setInsertionMarkerLocation(caret.left, caret.top, caret.bottom, caret.bottom, CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION)
+            .setMatrix(Matrix().apply { setTranslate(corner[0].toFloat(), corner[1].toFloat()) })
+        field.composing?.let { (start, end) -> about.setComposingText(start, field.text.substring(start, end)) }
+        keyboard.updateCursorAnchorInfo(this, about.build())
+        if (cursorUpdates and InputConnection.CURSOR_UPDATE_MONITOR == 0) cursorUpdates = 0
+    }
+
+    private fun clipText() = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+
+    private fun edit(kind: Int, text: String? = null) = ifOpen { renderer.edit(it, kind, 0, 0, text) }
+
+    private fun pasteHere() {
+        edit(FieldConnection.PASTE, clipText() ?: return)
+    }
+
+    private fun showMenu(area: List<Float>?) {
+        if (area == null || area.size < 4 || field == null) {
+            menu?.finish()
+            return
+        }
+        menuArea.set(viewArea(RectF(area[0], area[1], area[0] + area[2], area[1] + area[3])))
+        menu?.let {
+            it.invalidate()
+            it.invalidateContentRect()
+            return
+        }
+        menu = startActionMode(menuChoices, ActionMode.TYPE_FLOATING)
+    }
+
+    private val menuChoices = object : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu) = onPrepareActionMode(mode, menu)
+
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+            val field = field ?: return false
+            menu.clear()
+            // A password's selection isn't for copying.
+            if (field.start != field.end && field.kind != "password") {
+                menu.add(Menu.NONE, android.R.id.cut, 0, android.R.string.cut)
+                menu.add(Menu.NONE, android.R.id.copy, 1, android.R.string.copy)
+            }
+            if (clipboard.hasPrimaryClip()) menu.add(Menu.NONE, android.R.id.paste, 2, android.R.string.paste)
+            if (field.text.isNotEmpty() && field.end - field.start < field.text.length) {
+                menu.add(Menu.NONE, android.R.id.selectAll, 3, android.R.string.selectAll)
+            }
+            return true
+        }
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            when (item.itemId) {
+                android.R.id.cut -> edit(FieldConnection.CUT)
+                android.R.id.copy -> edit(FieldConnection.COPY)
+                android.R.id.paste -> pasteHere()
+                // The page shows the menu again for what is selected now.
+                android.R.id.selectAll -> return true.also { edit(FieldConnection.SELECT_ALL) }
+            }
+            mode.finish()
+            return true
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) {
+            menu = null
+        }
+
+        override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) = menuArea.roundOut(outRect)
+    }
+
+    private fun tellAutofill(last: Field?, next: Field?) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = autofill ?: return
+        if (last != null && last.id != next?.id) manager.notifyViewExited(this, last.id)
+        if (next == null || next.autocomplete == "off") return
+        if (last?.id != next.id) manager.notifyViewEntered(this, next.id, viewArea(next.area).let { r -> Rect().also(r::roundOut) })
+        else if (last.text != next.text) manager.notifyValueChanged(this, next.id, AutofillValue.forText(next.text))
+    }
+
+    override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) {
+        val field = field
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || field == null) return super.onProvideAutofillVirtualStructure(structure, flags)
+        val all = listOf(OtherField(field.id, field.kind, field.autocomplete, field.text, field.area)) + field.others
+        val described = all.filter { it.autocomplete != "off" }
+        val parent = structure.autofillId ?: return
+        structure.setClassName(javaClass.name)
+        structure.childCount = described.size
+        described.forEachIndexed { i, other ->
+            val child = structure.newChild(i)
+            val area = viewArea(other.area)
+            child.setAutofillId(parent, other.id)
+            child.setAutofillType(View.AUTOFILL_TYPE_TEXT)
+            child.setAutofillValue(AutofillValue.forText(other.text))
+            autofillHint(other)?.let { child.setAutofillHints(arrayOf(it)) }
+            if (other.kind == "password") {
+                child.setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                child.setDataIsSensitive(true)
+            }
+            child.setDimens(area.left.toInt(), area.top.toInt(), 0, 0, area.width().toInt(), area.height().toInt())
+            child.setVisibility(View.VISIBLE)
+            child.setFocused(other.id == field.id)
+            child.setHtmlInfo(
+                child.newHtmlInfoBuilder("input")
+                    .addAttribute("type", other.kind)
+                    .addAttribute("autocomplete", other.autocomplete)
+                    .build(),
+            )
+        }
+    }
+
+    override fun autofill(values: SparseArray<AutofillValue>) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val filled = (0 until values.size()).mapNotNull { i ->
+            values.valueAt(i).takeIf { it.isText }?.let { values.keyAt(i).toString() to it.textValue.toString() }
+        }
+        ifOpen { renderer.fill(it, filled.map { f -> f.first }.toTypedArray(), filled.map { f -> f.second }.toTypedArray()) }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) = Unit
@@ -213,7 +402,9 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
     private fun sendKey(event: KeyEvent): Boolean {
         val key = Key.of(event) ?: return false
-        ifOpen { renderer.key(it, key.name, key.code, event.action == KeyEvent.ACTION_DOWN, event.repeatCount) }
+        val held = listOf(event.isShiftPressed, event.isCtrlPressed, event.isAltPressed, event.isMetaPressed)
+        val modifiers = held.foldIndexed(0) { bit, all, isHeld -> if (isHeld) all or (1 shl bit) else all }
+        ifOpen { renderer.key(it, key.name, key.code, event.action == KeyEvent.ACTION_DOWN, event.repeatCount, modifiers) }
         return true
     }
 
@@ -280,12 +471,12 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
         val field = field ?: return null
         field.describe(info)
-        return FieldConnection(
-            this,
-            field,
-            onChange = { text -> ifOpen { renderer.type(it, text) } },
-            onDone = { keyboard.hideSoftInputFromWindow(windowToken, 0) },
-        )
+        val edit = { kind: Int, a: Int, b: Int, text: String? -> ifOpen { renderer.edit(it, kind, a, b, text) } }
+        val cursor = { mode: Int ->
+            cursorUpdates = mode
+            if (mode and InputConnection.CURSOR_UPDATE_IMMEDIATE != 0) this.field?.let(::tellCursor)
+        }
+        return FieldConnection(this, field, edit, ::pasteHere, cursor).also { connection = it }
     }
 
     companion object {
@@ -306,6 +497,21 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
         /** In CSS pixels. */
         private const val WHEEL_STEP = 100
+
+        /** How long the page's account of a field waits after the keyboard changed it, as the page may be behind. */
+        private const val SETTLE_MS = 300L
+
+        private fun autofillHint(field: OtherField): String? = with(field.autocomplete) {
+            when {
+                contains("username") -> View.AUTOFILL_HINT_USERNAME
+                contains("new-password") -> "newPassword"
+                contains("one-time-code") -> "smsOTPCode"
+                contains("current-password") || field.kind == "password" -> View.AUTOFILL_HINT_PASSWORD
+                contains("email") || field.kind == "email" -> View.AUTOFILL_HINT_EMAIL_ADDRESS
+                contains("tel") || field.kind == "tel" -> View.AUTOFILL_HINT_PHONE
+                else -> null
+            }
+        }
 
         /** Until the view has a size of its own. */
         private fun displaySize(context: Context): Size {

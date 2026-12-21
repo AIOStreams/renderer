@@ -59,8 +59,12 @@ pub struct Listener {
     pub on_message: jmethodID,
     pub on_link: jmethodID,
     pub on_field: jmethodID,
+    pub on_keyboard: jmethodID,
+    pub on_edit_menu: jmethodID,
     pub on_failed: jmethodID,
     pub on_pick_files: jmethodID,
+    pub on_copy: jmethodID,
+    pub on_paste: jmethodID,
     on_read: jmethodID,
 }
 
@@ -80,9 +84,13 @@ impl Listener {
                 vm,
                 on_message: method(c"onMessage", c"(Ljava/lang/String;)V"),
                 on_link: method(c"onLink", c"(Ljava/lang/String;)V"),
-                on_field: method(c"onField", c"(Ljava/lang/String;Ljava/lang/String;Z)V"),
+                on_field: method(c"onField", c"(Ljava/lang/String;)V"),
+                on_keyboard: method(c"onKeyboard", c"(Z)V"),
+                on_edit_menu: method(c"onEditMenu", c"(Ljava/lang/String;)V"),
                 on_failed: method(c"onFailed", c"(Ljava/lang/String;)V"),
-                on_pick_files: method(c"onPickFiles", c"(Z)V"),
+                on_pick_files: method(c"onPickFiles", c"(Ljava/lang/String;Z)V"),
+                on_copy: method(c"onCopy", c"(Ljava/lang/String;)V"),
+                on_paste: method(c"onPaste", c"()V"),
                 on_read: method(c"onRead", c"(Ljava/lang/String;)[B"),
                 object: (f.NewGlobalRef)(env, object),
             }
