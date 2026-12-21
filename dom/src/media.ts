@@ -83,6 +83,12 @@ export class MediaQueryList extends EventTarget {
   }
 }
 
+export function prefer(reducedMotion: boolean, moreContrast: boolean): void {
+  FEATURES['prefers-reduced-motion'] = reducedMotion ? 'reduce' : 'no-preference';
+  FEATURES['prefers-contrast'] = moreContrast ? 'more' : 'no-preference';
+  tellMediaQueries();
+}
+
 export function tellMediaQueries(): void {
   const before = [...heard].map((list) => [list, list.matches] as const);
   changes++;

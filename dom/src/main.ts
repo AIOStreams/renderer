@@ -15,6 +15,7 @@ import { afterScripts, runScript } from './scripts';
 import { currentFrame, wake, wakeAt } from './tasks';
 import { dropStrays, nodeOf } from './tree';
 import { checkViewTransition } from './view-transition';
+import { prefer } from './media';
 import { resizeWindow, setUpWindow } from './window';
 import { HTMLScriptElement } from './elements';
 import type { Element } from './element';
@@ -70,6 +71,10 @@ expose({
   hostResize(width: number, height: number, ratio: number) {
     resizeWindow(width, height, ratio);
     wake();
+  },
+
+  hostPrefer(reducedMotion: number, moreContrast: number) {
+    prefer(reducedMotion === 1, moreContrast === 1);
   },
 
   hostScrolled() {

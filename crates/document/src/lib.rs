@@ -90,14 +90,21 @@ impl Shape {
         [top, right, (bottom - self.keyboard).max(0.0), left]
     }
 
-    fn viewport(&self, pointer: Option<Pointer>) -> Viewport {
+    fn place(&self, viewport: Viewport) -> Viewport {
         Device::set_safe_area_insets(self.page_insets().map(|inset| inset / self.scale));
-        let (width, height) = self.page_size();
         Viewport {
-            pointer,
-            ..Viewport::new(width, height, self.scale, ColorScheme::Dark)
+            window_size: self.page_size(),
+            hidpi_scale: self.scale,
+            ..viewport
         }
     }
+}
+
+/// The system's settings that the page's media queries ask after.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Preferences {
+    pub reduced_motion: bool,
+    pub more_contrast: bool,
 }
 
 /// When the page has to be painted again.
@@ -144,10 +151,16 @@ impl Document {
     pub fn new(
         shape: Shape,
         pointer: Pointer,
+        preferences: Preferences,
         resources: Arc<dyn Resources>,
         began: Instant,
     ) -> Self {
-        let viewport = shape.viewport(Some(pointer));
+        let viewport = shape.place(Viewport {
+            pointer: Some(pointer),
+            reduced_motion: preferences.reduced_motion,
+            more_contrast: preferences.more_contrast,
+            ..Viewport::new(0, 0, 1.0, ColorScheme::Dark)
+        });
         let config = DocumentConfig {
             base_url: Some("file:///".into()),
             ua_stylesheets: vec![
@@ -189,12 +202,22 @@ impl Document {
     }
 
     pub fn resize(&mut self, shape: Shape) {
-        let pointer = self.doc.viewport().pointer;
-        self.doc.set_viewport(shape.viewport(pointer));
+        let viewport = shape.place(self.doc.viewport().clone());
+        self.doc.set_viewport(viewport);
         if shape.page_insets() != self.shape.page_insets() || shape.scale != self.shape.scale {
             self.doc.restyle_all();
         }
         self.shape = shape;
+        self.is_settled = false;
+    }
+
+    pub fn prefer(&mut self, preferences: Preferences) {
+        let viewport = Viewport {
+            reduced_motion: preferences.reduced_motion,
+            more_contrast: preferences.more_contrast,
+            ..self.doc.viewport().clone()
+        };
+        self.doc.set_viewport(viewport);
         self.is_settled = false;
     }
 

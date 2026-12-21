@@ -20,7 +20,7 @@ mod subtitles;
 mod threads;
 mod trace;
 
-pub use document::{Phase, Pointer, Shape};
+pub use document::{Phase, Pointer, Preferences, Shape};
 pub use fields::{Area, Edit, Field, Other};
 pub use folder::Folder;
 pub use paint::Hole;
@@ -104,6 +104,7 @@ pub struct Setup {
     pub screen: Box<dyn Screen>,
     pub shape: Shape,
     pub pointer: Pointer,
+    pub preferences: Preferences,
     pub fling: Fling,
     /// The address the page believes it was loaded from.
     pub address: String,
@@ -178,6 +179,7 @@ enum Message {
     Post(String),
     Cut(Option<Hole>),
     SeeThrough(bool),
+    Prefer(Preferences),
     Edit(Edit),
     Pasted(Option<String>),
     Fill(Vec<(u32, String)>),
@@ -246,6 +248,10 @@ impl Handle {
     /// Whether what the page leaves unpainted shows what is beneath.
     pub fn see_through(&self, is_see_through: bool) {
         self.tell(Message::SeeThrough(is_see_through));
+    }
+
+    pub fn prefer(&self, preferences: Preferences) {
+        self.tell(Message::Prefer(preferences));
     }
 
     pub fn edit(&self, edit: Edit) {

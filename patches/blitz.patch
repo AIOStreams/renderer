@@ -3555,7 +3555,7 @@ index 9b6e75f..74a9918 100644
              timestamp,
              events,
 diff --git a/packages/blitz-dom/src/stylo/device.rs b/packages/blitz-dom/src/stylo/device.rs
-index 23a4b86..f8f108d 100644
+index 23a4b86..e07427f 100644
 --- a/packages/blitz-dom/src/stylo/device.rs
 +++ b/packages/blitz-dom/src/stylo/device.rs
 @@ -8,7 +8,7 @@ use std::hash::BuildHasher;
@@ -3567,9 +3567,41 @@ index 23a4b86..f8f108d 100644
  use parley::FontContext;
  use selectors::matching::QuirksMode;
  use style::device::Device;
-@@ -104,7 +104,16 @@ pub(crate) fn make_media_data(viewport: &Viewport, media_type: MediaType) -> Med
-         prefers_contrast: PrefersContrast::NoPreference,
-         prefers_reduced_motion: PrefersReducedMotion::NoPreference,
+@@ -43,6 +43,8 @@ bitflags! {
+         const COLOR_SCHEME = 0b0000_0100;
+         /// The media type (e.g. screen/print) changed.
+         const MEDIA_TYPE = 0b0000_1000;
++        /// A preference other than the color scheme changed.
++        const PREFERENCES = 0b0001_0000;
+     }
+ }
+ 
+@@ -60,6 +62,9 @@ impl DeviceChanges {
+         if old.color_scheme != new.color_scheme {
+             changes |= Self::COLOR_SCHEME;
+         }
++        if (old.reduced_motion, old.more_contrast) != (new.reduced_motion, new.more_contrast) {
++            changes |= Self::PREFERENCES;
++        }
+         changes
+     }
+ }
+@@ -101,10 +106,27 @@ pub(crate) fn make_media_data(viewport: &Viewport, media_type: MediaType) -> Med
+             ColorScheme::Light => PrefersColorScheme::Light,
+             ColorScheme::Dark => PrefersColorScheme::Dark,
+         },
+-        prefers_contrast: PrefersContrast::NoPreference,
+-        prefers_reduced_motion: PrefersReducedMotion::NoPreference,
++        prefers_contrast: if viewport.more_contrast {
++            PrefersContrast::More
++        } else {
++            PrefersContrast::NoPreference
++        },
++        prefers_reduced_motion: if viewport.reduced_motion {
++            PrefersReducedMotion::Reduce
++        } else {
++            PrefersReducedMotion::NoPreference
++        },
          prefers_reduced_transparency: PrefersReducedTransparency::NoPreference,
 -        primary_pointer_capabilities: PointerCapabilities::default(),
 -        all_pointer_capabilities: PointerCapabilities::default(),
@@ -6210,15 +6242,19 @@ index cee691e..7d1f73e 100644
              x: glyph.x,
              y: glyph.y,
 diff --git a/packages/blitz-traits/src/shell.rs b/packages/blitz-traits/src/shell.rs
-index f92d732..069dcce 100644
+index f92d732..49a3726 100644
 --- a/packages/blitz-traits/src/shell.rs
 +++ b/packages/blitz-traits/src/shell.rs
-@@ -86,6 +86,17 @@ pub struct Viewport {
+@@ -86,6 +86,21 @@ pub struct Viewport {
      pub window_size: (u32, u32),
      pub hidpi_scale: f32,
      pub zoom: f32,
 +    /// For the `pointer` and `hover` media features, the platform's usual one without it.
 +    pub pointer: Option<Pointer>,
++    /// For `prefers-reduced-motion`.
++    pub reduced_motion: bool,
++    /// For `prefers-contrast`.
++    pub more_contrast: bool,
 +}
 +
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6231,19 +6267,23 @@ index f92d732..069dcce 100644
  }
  
  impl Default for Viewport {
-@@ -95,6 +106,7 @@ impl Default for Viewport {
+@@ -95,6 +110,9 @@ impl Default for Viewport {
              hidpi_scale: 1.0,
              zoom: 1.0,
              color_scheme: ColorScheme::Light,
 +            pointer: None,
++            reduced_motion: false,
++            more_contrast: false,
          }
      }
  }
-@@ -111,6 +123,7 @@ impl Viewport {
+@@ -111,6 +129,9 @@ impl Viewport {
              hidpi_scale: scale_factor,
              zoom: 1.0,
              color_scheme,
 +            pointer: None,
++            reduced_motion: false,
++            more_contrast: false,
          }
      }
  

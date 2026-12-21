@@ -30,7 +30,7 @@ fn main() {}
 mod run {
     extern crate emutls;
 
-    use browser::{App, Field, Fling, Folder, Handle, Hole, Setup, Shape};
+    use browser::{App, Field, Fling, Folder, Handle, Hole, Preferences, Setup, Shape};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::fs;
@@ -340,6 +340,7 @@ mod run {
             screen: tv.screen(),
             shape: Shape::new(size, scale),
             pointer: tv.pointer(),
+            preferences: Preferences::default(),
             fling: Fling::Chromium,
             address: page_info["address"].as_str().unwrap_or_default().into(),
             start_script,

@@ -1,6 +1,6 @@
 //! What the .NET host calls, all on the thread that runs Ecore's main loop.
 use crate::Tv;
-use browser::{App, Edit, Field, Fling, Folder, Handle, Hole, Setup, Shape};
+use browser::{App, Edit, Field, Fling, Folder, Handle, Hole, Preferences, Setup, Shape};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -123,6 +123,7 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
         screen: tv.screen(),
         shape: Shape::new(size, scale),
         pointer: tv.pointer(),
+        preferences: Preferences::default(),
         fling: Fling::Chromium,
         address: text(start.address),
         start_script: text(start.start_script),

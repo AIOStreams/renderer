@@ -9,7 +9,7 @@ use crate::trace::section;
 use crate::{
     App, Files, Fling, Handle, Key, Message, PointerInput, PointerKind, Setup, Wheel, Window, calls,
 };
-use document::{Document, Next, Phase, Picture, Pointer, Resources, Shape};
+use document::{Document, Next, Phase, Picture, Pointer, Preferences, Resources, Shape};
 use image::RgbaImage;
 use paint::{FrameStats, Hole, Recorder};
 use script::{Arg, Script};
@@ -109,6 +109,7 @@ impl Resources for PageResources {
 struct View {
     display: Display,
     shape: Shape,
+    preferences: Preferences,
     hole: Option<Hole>,
     is_attached: bool,
     /// Whether the display has taken the last recording.
@@ -174,6 +175,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             subtitles.clone(),
         ),
         shape: setup.shape,
+        preferences: setup.preferences,
         hole: None,
         is_attached: false,
         is_free: true,
@@ -193,7 +195,13 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         let began = Instant::now();
         PAGE.set(Some(Page {
             script,
-            document: Document::new(view.shape, setup.pointer, resources.clone(), began),
+            document: Document::new(
+                view.shape,
+                setup.pointer,
+                view.preferences,
+                resources.clone(),
+                began,
+            ),
             recorder,
             files: setup.files.clone(),
             app: app.clone(),
@@ -244,6 +252,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             script::version()
         );
         page.run_script("host.js", HOST);
+        page.prefer(view.preferences);
         page.script.call(
             c"hostStart",
             &[
@@ -379,6 +388,11 @@ impl Running {
                 self.script.call(c"hostWake", &[]);
             }
             Message::SeeThrough(is_see_through) => view.display.see_through(is_see_through),
+            Message::Prefer(preferences) => {
+                view.preferences = preferences;
+                with(|page| page.document.prefer(preferences));
+                self.prefer(preferences);
+            }
             Message::Edit(edit) => edit.send(&self.script),
             Message::Pasted(text) => {
                 let args: Vec<Arg> = text.iter().map(|text| Arg::Text(text)).collect();
@@ -413,6 +427,12 @@ impl Running {
             Message::Stop => return false,
         }
         true
+    }
+
+    fn prefer(&self, preferences: Preferences) {
+        let flags = [preferences.reduced_motion, preferences.more_contrast];
+        let args = flags.map(|flag| Arg::Number(flag as u8 as f64));
+        self.script.call(c"hostPrefer", &args);
     }
 
     fn key(&self, key: Key) {
