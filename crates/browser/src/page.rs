@@ -388,6 +388,7 @@ impl Running {
                 self.script.call(c"hostWake", &[]);
             }
             Message::SeeThrough(is_see_through) => view.display.see_through(is_see_through),
+            Message::ScrollToTop => drop(self.script.call(c"hostScrollToTop", &[])),
             Message::Prefer(preferences) => {
                 view.preferences = preferences;
                 with(|page| page.document.prefer(preferences));

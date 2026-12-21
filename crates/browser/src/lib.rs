@@ -180,6 +180,7 @@ enum Message {
     Cut(Option<Hole>),
     SeeThrough(bool),
     Prefer(Preferences),
+    ScrollToTop,
     Edit(Edit),
     Pasted(Option<String>),
     Fill(Vec<(u32, String)>),
@@ -252,6 +253,10 @@ impl Handle {
 
     pub fn prefer(&self, preferences: Preferences) {
         self.tell(Message::Prefer(preferences));
+    }
+
+    pub fn scroll_to_top(&self) {
+        self.tell(Message::ScrollToTop);
     }
 
     pub fn edit(&self, edit: Edit) {

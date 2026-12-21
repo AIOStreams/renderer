@@ -8,7 +8,7 @@ import { define, expose } from './host';
 import { parseHtml } from './html';
 import { checkField, watchFields } from './fields';
 import './keyboard';
-import './pointer';
+import { glideToTop } from './pointer';
 import { setAddress } from './location';
 import { tellObservers } from './observers';
 import { afterScripts, runScript } from './scripts';
@@ -71,6 +71,10 @@ expose({
   hostResize(width: number, height: number, ratio: number) {
     resizeWindow(width, height, ratio);
     wake();
+  },
+
+  hostScrollToTop() {
+    glideToTop();
   },
 
   hostPrefer(reducedMotion: number, moreContrast: number) {

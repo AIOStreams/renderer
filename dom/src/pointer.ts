@@ -11,6 +11,7 @@ import type { HTMLInputElement } from './elements';
 /** How far a finger moves before it scrolls, in CSS pixels. */
 const SLOP = 8;
 const LONG_PRESS_MS = 500;
+const TO_TOP_MS = 300;
 /** How many of a finger's movements its speed is taken from at most. */
 const MOVES = 20;
 
@@ -40,7 +41,8 @@ interface Pointer {
 }
 
 const pointers = new Map<number, Pointer>();
-let fling: { of: Fling; frame: number } | null = null;
+/** A fling, or a glide that has none. */
+let fling: { of: Fling | null; frame: number } | null = null;
 const boost = new Boost();
 /** When what is being handled happened. */
 let time = 0;
@@ -373,6 +375,20 @@ export function release(element: Element, pointerId: number) {
 }
 
 export const hasCapture = (element: Element, pointerId: number) => pointers.get(pointerId)?.captured === element;
+
+export function glideToTop(): void {
+  stopFling();
+  const page = root();
+  const from = page.scrollTop;
+  let began = -1;
+  const step = (now: number) => {
+    if (began < 0) began = now;
+    const part = Math.min(1, (now - began) / TO_TOP_MS);
+    page.scrollTop = from * (1 - part) ** 3;
+    fling = part < 1 ? { of: null, frame: requestAnimationFrame(step) } : null;
+  };
+  fling = { of: null, frame: requestAnimationFrame(step) };
+}
 
 expose({
   hostPointer(id: number, kind: string, phase: string, x: number, y: number, buttons: number, node: number, at: number) {
