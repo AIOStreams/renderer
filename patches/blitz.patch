@@ -4641,7 +4641,7 @@ index f1c0a90..4036272 100644
      };
  
 diff --git a/packages/blitz-paint/src/lib.rs b/packages/blitz-paint/src/lib.rs
-index 448797a..e35ccfa 100644
+index 448797a..0532bc0 100644
 --- a/packages/blitz-paint/src/lib.rs
 +++ b/packages/blitz-paint/src/lib.rs
 @@ -19,6 +19,7 @@ use std::collections::HashMap;
@@ -4652,6 +4652,15 @@ index 448797a..e35ccfa 100644
  use render::BlitzDomPainter;
  
  const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
+@@ -28,7 +29,7 @@ const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
+ ));
+ 
+ /// The default color for text selection highlights
+-const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
++const SELECTION_COLOR: Color = Color::from_rgba8(0, 122, 255, 90);
+ 
+ /// Pre-computed `Scene`s for each CustomWidget, keyed by `(document id, node id)`
+ type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
 @@ -86,6 +87,28 @@ pub fn paint_scene(
      // );
  }
