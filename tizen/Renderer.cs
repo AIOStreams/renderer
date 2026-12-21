@@ -159,24 +159,14 @@ namespace Renderer.Tizen
             return bytes;
         }
 
-        static string Text(IntPtr at)
-        {
-            if (at == IntPtr.Zero) return null;
-            int length = 0;
-            while (Marshal.ReadByte(at, length) != 0) length++;
-            var bytes = new byte[length];
-            Marshal.Copy(at, bytes, 0, length);
-            return Encoding.UTF8.GetString(bytes);
-        }
-
         void OnTell(int kind, IntPtr text, IntPtr extra, int flag)
         {
             switch (kind)
             {
-                case 0: Message?.Invoke(Text(text)); break;
-                case 1: Link?.Invoke(Text(text)); break;
-                case 2: Failed?.Invoke(Text(text)); break;
-                case 3: Field?.Invoke(Text(text), Text(extra), flag != 0); break;
+                case 0: Message?.Invoke(Native.Text(text)); break;
+                case 1: Link?.Invoke(Native.Text(text)); break;
+                case 2: Failed?.Invoke(Native.Text(text)); break;
+                case 3: Field?.Invoke(Native.Text(text), Native.Text(extra), flag != 0); break;
                 case 4: Field?.Invoke(null, null, false); break;
             }
         }

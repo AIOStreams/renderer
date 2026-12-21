@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Renderer.Tizen
 {
@@ -21,10 +22,17 @@ namespace Renderer.Tizen
         // The first call binds dlerror, which clears the error it would have read.
         static Native() => dlerror();
 
-        public static string Error()
+        public static string Error() => Text(dlerror()) ?? "unknown";
+
+        // Marshal.PtrToStringAnsi can throw on Tizen 4.
+        public static string Text(IntPtr at)
         {
-            IntPtr text = dlerror();
-            return text == IntPtr.Zero ? "unknown" : Marshal.PtrToStringAnsi(text);
+            if (at == IntPtr.Zero) return null;
+            int length = 0;
+            while (Marshal.ReadByte(at, length) != 0) length++;
+            var bytes = new byte[length];
+            Marshal.Copy(at, bytes, 0, length);
+            return Encoding.UTF8.GetString(bytes);
         }
     }
 }
