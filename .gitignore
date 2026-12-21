@@ -5,7 +5,7 @@ build/
 local.properties
 /sources/
 /v8/prebuilt/
-/libass/prebuilt/
+/libs/prebuilt/
 /dom/dist/
 /android/src/main/jniLibs/
 /android/src/main/assets/

@@ -121,20 +121,20 @@ adb forward tcp:21480 tcp:21480
 printf 'document.activeElement.outerHTML\0' | nc localhost 21480
 ```
 
-The TVs' builds take Linux, Rust nightly with `rust-src`, and [zig](https://ziglang.org) as their C compiler. They need V8 for `linux-arm` in `v8/prebuilt/linux-arm`, from `libscript-linux-arm.tar.gz` in the same release as Android's, and libass from the `linux-softfp` platform of [AIOStreams/libs](https://github.com/AIOStreams/libs), in the release `libass/version.txt` names, unpacked into `libass/prebuilt/linux-arm`. The LG program links against stubs of SDL2 that `tv.sh` makes, and runs with the TV's own.
+The TVs' builds take Linux, Rust nightly with `rust-src`, and [zig](https://ziglang.org) as their C compiler. They need V8 for `linux-arm` in `v8/prebuilt/linux-arm`, from `libscript-linux-arm.tar.gz` in the same release as Android's, and libass from the `linux-softfp` platform of [AIOStreams/libs](https://github.com/AIOStreams/libs), in the release `libs/version.txt` names, unpacked into `libs/prebuilt/linux-arm`. The LG program links against stubs of SDL2 that `tv.sh` makes, and runs with the TV's own.
 
 ```sh
-mkdir -p v8/prebuilt libass/prebuilt
+mkdir -p v8/prebuilt libs/prebuilt
 gh release download "v8-$(cat v8/version.txt)" -p libscript-linux-arm.tar.gz -O - | tar -xz -C v8/prebuilt
-gh release download "$(cat libass/version.txt)" -R AIOStreams/libs -p libs-linux-softfp-armv7l.zip
-unzip libs-linux-softfp-armv7l.zip -d libass/prebuilt/linux-arm
+gh release download "$(cat libs/version.txt)" -R AIOStreams/libs -p libs-linux-softfp-armv7l.zip
+unzip libs-linux-softfp-armv7l.zip -d libs/prebuilt/linux-arm
 scripts/tv.sh tizen      # target/armv7-tv-linux-gnueabi/release/librenderer.so
 scripts/tv.sh webos      # .../release/renderer
 ```
 
 ## Releases
 
-A tag `v*` builds `renderer.aar`, `renderer-tizen.tar.gz` with `librenderer.so` and `libscript.so`, and `renderer-webos.tar.gz` with `renderer` and `libscript.so`, and publishes them with a `SHA256SUMS`. Each carries the licences of what it holds, in the apps' list shape: `renderer-licenses.json` in the AAR's assets, `licenses.json` in each tarball. They come from `about.toml` for the crates, `scripts/licenses.mjs`, and the V8 release's lists. For a new V8, change `v8/version.txt`, run the V8 workflow for Android's processors and for `linux-arm`, which publishes `v8-<version>` with each one's licence list, and put the hashes of the libraries and lists in `v8/SHA256SUMS`. A new libass is another release of AIOStreams/libs in `libass/version.txt`, with its hash in `libass/SHA256SUMS`.
+A tag `v*` builds `renderer.aar`, `renderer-tizen.tar.gz` with `librenderer.so` and `libscript.so`, and `renderer-webos.tar.gz` with `renderer` and `libscript.so`, and publishes them with a `SHA256SUMS`. Each carries the licences of what it holds, in the apps' list shape: `renderer-licenses.json` in the AAR's assets, `licenses.json` in each tarball. They come from `about.toml` for the crates, `scripts/licenses.mjs`, and the V8 release's lists. For a new V8, change `v8/version.txt`, run the V8 workflow for Android's processors and for `linux-arm`, which publishes `v8-<version>` with each one's licence list, and put the hashes of the libraries and lists in `v8/SHA256SUMS`. A new release of AIOStreams/libs goes in `libs/version.txt`, with its packages' hashes in `libs/SHA256SUMS`.
 
 ## Licence
 

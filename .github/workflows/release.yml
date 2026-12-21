@@ -76,11 +76,11 @@ jobs:
         run: |
           gh release download "v8-$(cat v8/version.txt)" -p libscript-linux-arm.tar.gz -p libscript-linux-arm-licenses.json
           sha256sum -c --ignore-missing v8/SHA256SUMS
-          mkdir -p v8/prebuilt libass/prebuilt
+          mkdir -p v8/prebuilt libs/prebuilt
           tar -xzf libscript-linux-arm.tar.gz -C v8/prebuilt
-          gh release download "$(cat libass/version.txt)" -R AIOStreams/libs -p libs-linux-softfp-armv7l.zip
-          sha256sum -c libass/SHA256SUMS
-          unzip -q libs-linux-softfp-armv7l.zip -d libass/prebuilt/linux-arm
+          gh release download "$(cat libs/version.txt)" -R AIOStreams/libs -p libs-linux-softfp-armv7l.zip
+          sha256sum -c --ignore-missing libs/SHA256SUMS
+          unzip -q libs-linux-softfp-armv7l.zip -d libs/prebuilt/linux-arm
       - run: npm ci --prefix dom && npm run build --prefix dom
       - run: node scripts/sources.mjs
       - uses: taiki-e/install-action@v2
@@ -100,7 +100,7 @@ jobs:
             cargo about generate --format json --manifest-path "crates/$app/Cargo.toml" \
               --target armv7-unknown-linux-gnueabi -o "$RUNNER_TEMP/$app-crates.json"
             node scripts/licenses.mjs "$RUNNER_TEMP/$app/licenses.json" --renderer "${GITHUB_REF_NAME#v}" \
-              --crates "$RUNNER_TEMP/$app-crates.json" --libs libass/prebuilt/linux-arm/licenses libscript-linux-arm-licenses.json
+              --crates "$RUNNER_TEMP/$app-crates.json" --libs libs/prebuilt/linux-arm/licenses libscript-linux-arm-licenses.json
             tar -czf "dist/renderer-$app.tar.gz" -C "$RUNNER_TEMP/$app" .
           done
       - uses: actions/upload-artifact@v4
