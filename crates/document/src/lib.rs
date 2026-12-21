@@ -1,5 +1,6 @@
 //! A page as the CSS engine sees it. Nodes go by numbers the caller gives them.
 mod anchor;
+mod field;
 #[cfg(feature = "system-fonts")]
 mod fonts;
 mod measure;
@@ -11,6 +12,7 @@ mod sheet;
 mod views;
 
 pub use blitz_traits::shell::Pointer;
+pub use field::{Edit, FieldBoxes, FieldState, Pick, To};
 pub use measure::{Metrics, Resized};
 pub use motion::Span;
 pub use pointer::Phase;
@@ -178,6 +180,10 @@ impl Document {
         self.shape.size
     }
 
+    pub fn scale(&self) -> f32 {
+        self.shape.scale
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
@@ -239,6 +245,10 @@ impl Document {
             None => doc.clear_attribute(id, attribute(name)),
         }
         drop(doc);
+        // Setting a value puts the caret at its end, which has to stay in view.
+        if name == "value" && self.doc.get_focussed_node_id() == Some(id) {
+            self.doc.clamp_text_input_scroll(id);
+        }
         self.is_settled = false;
     }
 

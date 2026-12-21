@@ -242,8 +242,14 @@ mod run {
             log::info!("link to {url}");
         }
 
-        fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool) {
-            self.keyboard.on_field(field, shows_keyboard);
+        fn on_field(&self, field: Option<&Field>) {
+            if field.is_none() {
+                self.keyboard.show(false);
+            }
+        }
+
+        fn on_keyboard(&self, shows: bool) {
+            self.keyboard.show(shows);
         }
 
         fn on_failed(&self, reason: &str) {

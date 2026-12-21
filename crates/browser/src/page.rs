@@ -1,4 +1,5 @@
 use crate::display::Display;
+use crate::fields::{self, Fields};
 use crate::net::{Client, Pool};
 use crate::pictures::Pictures;
 use crate::saved::{self, Job};
@@ -54,6 +55,7 @@ pub struct Page {
     pub began: Instant,
     pub stats: FrameStats,
     pub is_reloading: bool,
+    pub fields: Fields,
     #[cfg(feature = "libass")]
     pub subtitles: crate::subtitles::Layers,
     #[cfg(feature = "libass")]
@@ -206,6 +208,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             began,
             stats: FrameStats::default(),
             is_reloading: false,
+            fields: Fields::default(),
             #[cfg(feature = "libass")]
             subtitles: subtitles.clone(),
             #[cfg(feature = "libass")]
@@ -363,7 +366,17 @@ impl Running {
                 self.script.call(c"hostWake", &[]);
             }
             Message::SeeThrough(is_see_through) => view.display.see_through(is_see_through),
-            Message::Type(text) => drop(self.script.call(c"hostType", &[Arg::Text(&text)])),
+            Message::Edit(edit) => edit.send(&self.script),
+            Message::Pasted(text) => {
+                let args: Vec<Arg> = text.iter().map(|text| Arg::Text(text)).collect();
+                self.script.call(c"hostPasted", &args);
+            }
+            Message::Fill(values) => {
+                let args = values
+                    .iter()
+                    .flat_map(|(id, text)| [Arg::Number(*id as f64), Arg::Text(text)]);
+                self.script.call(c"hostFill", &args.collect::<Vec<_>>());
+            }
             Message::Picked(files) => {
                 let args = files.iter().flat_map(|file| {
                     [
@@ -389,6 +402,7 @@ impl Running {
             Arg::Number(key.code as f64),
             Arg::Number(key.is_down as u8 as f64),
             Arg::Number(key.repeats as f64),
+            Arg::Number(key.modifiers as f64),
         ];
         // The page's own listeners first, then what the key does unless they prevented it.
         if self.script.call(c"hostKey", &args) == Some(1.0) {
@@ -492,6 +506,7 @@ impl Running {
         let next = if next.is_now { Some(now) } else { next.at };
         self.script
             .call(c"hostFrameEnd", &[Arg::Number(next.unwrap_or(-1.0))]);
+        with(fields::tell);
     }
 
     fn tell_moved(&self) {

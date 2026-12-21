@@ -6,7 +6,8 @@ import { checkFocus } from './focus';
 import { noteScrolled, takeScrolled } from './geometry';
 import { define, expose } from './host';
 import { parseHtml } from './html';
-import { checkField } from './keyboard';
+import { checkField, watchFields } from './fields';
+import './keyboard';
 import './pointer';
 import { setAddress } from './location';
 import { tellObservers } from './observers';
@@ -18,6 +19,8 @@ import { resizeWindow, setUpWindow } from './window';
 import { HTMLScriptElement } from './elements';
 import type { Element } from './element';
 import type { Node } from './tree';
+
+watchFields();
 
 const tellWindow = (event: Event) => EventTarget.prototype.dispatchEvent.call(globalThis, event);
 

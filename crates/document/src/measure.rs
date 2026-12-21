@@ -181,6 +181,19 @@ fn rect_of(doc: &BaseDocument, id: NodeId) -> Option<Rect> {
         own = Rect::from_origin_size(corner, (inner.width, inner.height));
         at = Some(lines);
     }
+    Some(to_window(doc, at?, node).transform_rect_bbox(own))
+}
+
+/// Takes a point in a shown box, from its border box's corner, to the window, in CSS pixels.
+pub(crate) fn box_to_window(doc: &BaseDocument, id: NodeId) -> Option<Affine> {
+    let node = doc.tree().get(id)?;
+    is_displayed(doc, id).then(|| to_window(doc, id, node))
+}
+
+/// Unless `anchor` stays in place, the page's scroll moves it too.
+fn to_window(doc: &BaseDocument, from: NodeId, anchor: &Node) -> Affine {
+    let tree = doc.tree();
+    let mut at = Some(from);
     let scale = doc.viewport().scale_f64();
     let mut to_page = Affine::IDENTITY;
     while let Some(node) = at.and_then(|id| tree.get(id)) {
@@ -199,10 +212,9 @@ fn rect_of(doc: &BaseDocument, id: NodeId) -> Option<Rect> {
             to_page = Affine::translate((-scroll.x, -scroll.y)) * to_page;
         }
     }
-    let shown = to_page.transform_rect_bbox(own);
-    if node.is_viewport_anchored() {
-        return Some(shown);
+    if anchor.is_viewport_anchored() {
+        return to_page;
     }
     let scroll = tree.viewport_scroll();
-    Some(shown - kurbo::Vec2::new(scroll.x, scroll.y))
+    Affine::translate((-scroll.x, -scroll.y)) * to_page
 }

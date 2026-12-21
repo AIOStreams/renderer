@@ -10,6 +10,7 @@ import * as elements from './elements';
 import * as events from './events';
 import { DOMException } from './exceptions';
 import * as fetching from './fetch';
+import { clipboard } from './fields';
 import { DOMRect, DOMRectReadOnly, Metric, metricOf, type ScrollOptions } from './geometry';
 import { HEIGHT, POINTER, RATIO, WIDTH, define, setShape } from './host';
 import { history, location, resolveUrl } from './location';
@@ -212,6 +213,7 @@ export function setUpWindow(userAgent: string, language: string): void {
       getGamepads: () => [],
       vibrate: () => false,
       sendBeacon: () => false,
+      clipboard,
     },
     performance: {
       timeOrigin: Date.now() - host.now(),

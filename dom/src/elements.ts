@@ -102,6 +102,7 @@ expose({
 export class HTMLInputElement extends HTMLElement {
   declare disabled: boolean;
   declare multiple: boolean;
+  declare readOnly: boolean;
   #value: string | null = null;
   #checked: boolean | null = null;
   #files = new FileList();
@@ -155,11 +156,27 @@ export class HTMLInputElement extends HTMLElement {
   get form() {
     return this.closest('form') as HTMLFormElement | null;
   }
+
+  #ends(): [number, number] {
+    if (this.number && host.fieldState(this.number) !== undefined) return [host.numbers[0], host.numbers[1]];
+    const end = this.value.length;
+    return [end, end];
+  }
   get selectionStart() {
-    return this.value.length;
+    return Math.min(...this.#ends());
+  }
+  set selectionStart(start: number) {
+    this.setSelectionRange(start, Math.max(start, this.selectionEnd));
   }
   get selectionEnd() {
-    return this.value.length;
+    return Math.max(...this.#ends());
+  }
+  set selectionEnd(end: number) {
+    this.setSelectionRange(Math.min(this.selectionStart, end), end);
+  }
+  get selectionDirection() {
+    const [anchor, focus] = this.#ends();
+    return anchor > focus ? 'backward' : 'forward';
   }
   get files(): FileList | null {
     return this.type === 'file' ? this.#files : null;
@@ -168,7 +185,7 @@ export class HTMLInputElement extends HTMLElement {
     if (this.type === 'file' && files) this.#files = files;
   }
   showPicker() {
-    if (this.type !== 'file' || this.disabled || picking || !host.pickFiles(this.multiple)) return;
+    if (this.type !== 'file' || this.disabled || picking || !host.pickFiles(this.multiple, this.getAttribute('accept') ?? '')) return;
     picking = (files) => {
       if (!files.length) return void this.dispatchEvent(new Event('cancel', { bubbles: true }));
       this.#files = new FileList(files);
@@ -176,8 +193,19 @@ export class HTMLInputElement extends HTMLElement {
       this.dispatchEvent(new Event('change', { bubbles: true }));
     };
   }
-  setSelectionRange() {}
-  select() {}
+  setSelectionRange(start: number, end: number, direction = 'none') {
+    if (!this.number) return;
+    const length = this.value.length;
+    const [from, to] = [Math.min(Math.max(0, start), length), Math.min(Math.max(0, end, start), length)];
+    const [anchor, focus] = direction === 'backward' ? [to, from] : [from, to];
+    host.editField(this.number, 'select', anchor, focus, '');
+    wake();
+  }
+  select() {
+    if (!this.number) return;
+    host.editField(this.number, 'selectAll', 0, 0, '');
+    wake();
+  }
 }
 reflect(HTMLInputElement, { name: 'name', placeholder: 'placeholder', min: 'min', max: 'max', step: 'step', accept: 'accept', autocomplete: 'autocomplete' });
 reflectFlags(HTMLInputElement, ['disabled', 'multiple', 'readOnly', 'required']);

@@ -1,5 +1,6 @@
 //! What scripts can call as `host.<name>`. `dom/src/host.ts` has their types.
 use crate::Field;
+use crate::fields;
 use crate::net::Request;
 use crate::page::{Page, with};
 use crate::pictures::Loaded;
@@ -170,9 +171,23 @@ pub const ALL: &[(&str, Handler)] = &[
     ("post", |p, c| p.app.on_message(c.text(0))),
     ("openLink", |p, c| p.app.on_link(c.text(0))),
     ("reload", |p, _| p.is_reloading = true),
-    ("field", field),
+    ("editField", |p, c| {
+        let changed = change(c).is_some_and(|change| p.document.edit(c.node(0), change));
+        c.give_bool(changed)
+    }),
+    ("fieldState", field_state),
+    ("selectedText", |p, c| {
+        if let Some(text) = p.document.selected_text(c.node(0)) {
+            c.give_text(&text);
+        }
+    }),
+    ("focusField", focus_field),
+    ("keyboard", |p, c| p.app.on_keyboard(c.flag(0))),
+    ("editMenu", |p, c| fields::show_menu(p, c.flag(0))),
+    ("copy", |p, c| c.give_bool(p.app.on_copy(c.text(0)))),
+    ("paste", |p, c| c.give_bool(p.app.on_paste())),
     ("pickFiles", |p, c| {
-        c.give_bool(p.app.on_pick_files(c.flag(0)))
+        c.give_bool(p.app.on_pick_files(c.flag(0), c.text(1)))
     }),
     // Odds and ends
     ("now", |p, c| c.give(p.began.elapsed().as_secs_f64() * 1e3)),
@@ -203,6 +218,7 @@ pub const ALL: &[(&str, Handler)] = &[
                 code: c.number(1) as u32,
                 is_down,
                 repeats: 0,
+                modifiers: 0,
             });
         }
     }),
@@ -498,12 +514,76 @@ fn database(page: &mut Page, call: &Call) {
     let _ = page.saved.send(job);
 }
 
-fn field(page: &mut Page, call: &Call) {
-    let field = call.text_if_any(0).map(|kind| Field {
-        kind,
-        text: call.text(1),
+fn change<'a>(call: &'a Call) -> Option<document::Edit<'a>> {
+    use document::{Edit, Pick, To};
+    let (a, b, text) = (call.number(2), call.number(3), call.text(4));
+    Some(match call.text(1) {
+        "insert" => Edit::Insert(text),
+        "compose" => Edit::Compose(text, a as usize),
+        "endCompose" => Edit::EndCompose,
+        "delete" => Edit::Delete {
+            forward: a != 0.0,
+            word: b != 0.0,
+        },
+        "move" => Edit::Move {
+            to: match text {
+                "left" => To::Left,
+                "right" => To::Right,
+                "up" => To::Up,
+                "down" => To::Down,
+                "wordLeft" => To::WordLeft,
+                "wordRight" => To::WordRight,
+                "lineStart" => To::LineStart,
+                "lineEnd" => To::LineEnd,
+                "start" => To::Start,
+                "end" => To::End,
+                _ => return None,
+            },
+            extend: a != 0.0,
+        },
+        "select" => Edit::Select {
+            anchor: a as usize,
+            focus: b as usize,
+        },
+        "selectAll" => Edit::SelectAll,
+        "point" => Edit::Point {
+            x: a as f32,
+            y: b as f32,
+            pick: match text {
+                "word" => Pick::Word,
+                "extend" => Pick::Extend,
+                _ => Pick::Caret,
+            },
+        },
+        _ => return None,
+    })
+}
+
+fn field_state(page: &mut Page, call: &Call) {
+    let Some(state) = page.document.field_state(call.node(0)) else {
+        return;
+    };
+    let (start, end) = state.composing.unwrap_or((usize::MAX, usize::MAX));
+    let numbers = [state.anchor, state.focus, start, end]
+        .map(|n| if n == usize::MAX { -1.0 } else { n as f64 });
+    page.script.set_numbers(&numbers);
+    call.give_text(&state.value);
+}
+
+fn focus_field(page: &mut Page, call: &Call) {
+    let mut about = call.text(1).split('\t').map(String::from);
+    let mut next = || about.next().unwrap_or_default();
+    let field = Some(call.node(0)).filter(|id| *id != 0).map(|id| Field {
+        id,
+        kind: next(),
+        mode: next(),
+        autocomplete: next(),
+        enter: next(),
+        capitalize: next(),
+        ..Default::default()
     });
-    page.app.on_field(field, call.flag(2));
+    page.fields.focus(field, call.text(2));
+    fields::tell(page);
 }
 
 fn random(_: &mut Page, call: &Call) {

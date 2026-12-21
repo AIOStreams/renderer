@@ -1,10 +1,12 @@
 import { document } from './document';
 import { Event, MouseEvent, PointerEvent, Touch, TouchEvent, WheelEvent } from './events';
+import { dragField, fieldAt, hideMenu, holdField, noteTap, tapField } from './fields';
 import { Boost, velocityOf, type Fling, type Move } from './fling';
 import { expose } from './host';
 import { cancelAnimationFrame, clearTimeout, requestAnimationFrame, setTimeout, wake } from './tasks';
 import { nodeOf, numberOf } from './tree';
 import type { Element } from './element';
+import type { HTMLInputElement } from './elements';
 
 /** How far a finger moves before it scrolls, in CSS pixels. */
 const SLOP = 8;
@@ -33,6 +35,8 @@ interface Pointer {
   isAcross: boolean;
   moves: Move[];
   longPress: number;
+  field: HTMLInputElement | null;
+  wasFocused: boolean;
 }
 
 const pointers = new Map<number, Pointer>();
@@ -147,6 +151,9 @@ function press(p: Pointer, target: Element) {
   const stopped = stopFling();
   if (stopped && isTouch(p)) boost.stop(stopped, time);
   p.pressed = target;
+  p.field = fieldAt(target);
+  p.wasFocused = !!p.field && document.activeElement === p.field;
+  hideMenu();
   p.from = p.last = [p.x, p.y];
   // A finger that stops a fling does nothing else.
   p.canClick = !stopped || !isTouch(p);
@@ -159,14 +166,16 @@ function press(p: Pointer, target: Element) {
     if (!fire(target, touchEvent('touchstart', p))) p.canClick = p.canScroll = false;
     p.longPress = setTimeout(() => longPress(p), LONG_PRESS_MS);
   } else if (p.hasMouseEvents && fire(target, mouseEvent('mousedown', p))) {
+    noteTap();
     focusFor(target);
+    if (p.field && document.activeElement === p.field) tapField(p.field, p.x, p.y, p.wasFocused, false);
   }
 }
 
 function longPress(p: Pointer) {
   if (!p.pressed || p.scroller || !p.canClick) return;
   p.canClick = false;
-  fire(p.pressed, mouseEvent('contextmenu', p, { button: 0 }));
+  if (fire(p.pressed, mouseEvent('contextmenu', p, { button: 0 })) && p.field) holdField(p.field, p.x, p.y);
 }
 
 function move(p: Pointer, target: Element) {
@@ -174,6 +183,7 @@ function move(p: Pointer, target: Element) {
     moveOver(p, target, true);
     fire(target, pointerEvent('pointermove', p));
     fire(target, mouseEvent('mousemove', p));
+    if (p.field && p.pressed && p.buttons & 1) dragField(p.field, p.x, p.y);
     return;
   }
   const pressed = p.pressed;
@@ -277,12 +287,14 @@ function lift(p: Pointer, target: Element) {
     moveOver(p, null, false);
     endCapture(p);
     if (!isTap) return;
+    noteTap();
     if (p.hasMouseEvents) {
       const pressing = { button: 0, buttons: 1 };
       if (fire(pressed, mouseEvent('mousedown', p, pressing))) focusFor(pressed);
       fire(pressed, mouseEvent('mouseup', p, { button: 0, buttons: 0 }));
     }
     click(pressed, p);
+    if (p.field && document.activeElement === p.field) tapField(p.field, p.x, p.y, p.wasFocused, true);
     return;
   }
   fire(target, pointerEvent('pointerup', p));
@@ -337,6 +349,8 @@ function pointerOf(pointerId: number, kind: string): Pointer {
     isAcross: false,
     moves: [],
     longPress: 0,
+    field: null,
+    wasFocused: false,
   };
   pointers.set(pointerId, p);
   return p;

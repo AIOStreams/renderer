@@ -69,5 +69,6 @@ pub fn key_of(name: &str, typed: Option<&str>, is_down: bool, repeats: u32) -> O
         code,
         is_down,
         repeats,
+        modifiers: 0,
     })
 }

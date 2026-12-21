@@ -14,7 +14,7 @@ pub use loopback::Loopback;
 pub use runs::Runs;
 pub use video::VideoPlane;
 
-use browser::{Field, Handle, Key, Phase, Pointer, PointerInput, PointerKind, Wheel, Window};
+use browser::{Handle, Key, Phase, Pointer, PointerInput, PointerKind, Wheel, Window};
 use screen::Screen;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -59,8 +59,7 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
-    pub fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool) {
-        let wants = field.is_some() && shows_keyboard;
+    pub fn show(&self, wants: bool) {
         let is_typing = self.is_typing.clone();
         self.tasks.run(move || {
             if is_typing.swap(wants, Ordering::Relaxed) != wants {
@@ -292,6 +291,7 @@ fn type_char(page: &Handle, char: char) {
             code: 0,
             is_down,
             repeats: 0,
+            modifiers: 0,
         });
     }
 }

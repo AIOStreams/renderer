@@ -56,5 +56,6 @@ pub fn key_of(event: &KeyboardEvent, repeats: u32) -> Option<Key> {
         code,
         is_down,
         repeats,
+        modifiers: 0,
     })
 }

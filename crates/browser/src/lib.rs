@@ -4,6 +4,7 @@ mod calls;
 #[cfg(target_os = "linux")]
 pub mod crashes;
 mod display;
+mod fields;
 mod folder;
 #[cfg(feature = "inspect")]
 mod inspect;
@@ -19,6 +20,7 @@ mod threads;
 mod trace;
 
 pub use document::{Phase, Pointer, Shape};
+pub use fields::{Area, Edit, Field, Other};
 pub use folder::Folder;
 pub use paint::Hole;
 pub use repeats::Repeats;
@@ -51,25 +53,34 @@ pub trait Files: Send + Sync {
     fn read(&self, path: &str) -> Option<Vec<u8>>;
 }
 
-/// The text field that has focus.
-pub struct Field<'a> {
-    /// `text`, `password`, `number` and so on, as `inputmode` or `type` has it, or `textarea`.
-    pub kind: &'a str,
-    pub text: &'a str,
-}
-
 /// Hears from the page, on its thread.
 pub trait App: Send {
     /// A message the page posted to its port.
     fn on_message(&self, text: &str);
     /// A link to anywhere but the page.
     fn on_link(&self, url: &str);
-    fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool);
+    /// The focused text field, after anything about it changes, and none once no field has focus.
+    fn on_field(&self, field: Option<&Field>);
+    fn on_keyboard(&self, shows: bool);
+    /// The menu for the focused field's selection, beside this area, or none. Its choices come back as [`Edit`]s.
+    fn on_edit_menu(&self, beside: Option<Area>) {
+        let _ = beside;
+    }
     /// The page can't be shown, now or any more.
     fn on_failed(&self, reason: &str);
-    /// Asks for files, which come to [`Handle::picked`]. False where the app has no way to pick any.
-    fn on_pick_files(&self, multiple: bool) -> bool {
-        let _ = multiple;
+    /// Asks for files, which come to [`Handle::picked`]. `accept` lists the types and endings an `<input>`'s
+    /// `accept` names, if any. False where the app has no way to pick files.
+    fn on_pick_files(&self, multiple: bool, accept: &str) -> bool {
+        let _ = (multiple, accept);
+        false
+    }
+    /// Puts text on the system's clipboard. False where there is none.
+    fn on_copy(&self, text: &str) -> bool {
+        let _ = text;
+        false
+    }
+    /// Asks for the clipboard's text, which comes to [`Handle::pasted`]. False where there is none.
+    fn on_paste(&self) -> bool {
         false
     }
 }
@@ -113,6 +124,8 @@ pub struct Key {
     pub code: u32,
     pub is_down: bool,
     pub repeats: u32,
+    /// Held with it, as bits: 1 Shift, 2 Control, 4 Alt and 8 Meta.
+    pub modifiers: u32,
 }
 
 /// In device pixels.
@@ -158,7 +171,9 @@ enum Message {
     Post(String),
     Cut(Option<Hole>),
     SeeThrough(bool),
-    Type(String),
+    Edit(Edit),
+    Pasted(Option<String>),
+    Fill(Vec<(u32, String)>),
     Picked(Vec<Picked>),
     /// What another thread has for the page with this number.
     Answer(u32, Answer),
@@ -225,9 +240,18 @@ impl Handle {
         self.tell(Message::SeeThrough(is_see_through));
     }
 
-    /// What a keyboard made of the focused field's text.
-    pub fn type_text(&self, text: String) {
-        self.tell(Message::Type(text));
+    pub fn edit(&self, edit: Edit) {
+        self.tell(Message::Edit(edit));
+    }
+
+    /// The clipboard's text that [`App::on_paste`] asked for, if it had any.
+    pub fn pasted(&self, text: Option<String>) {
+        self.tell(Message::Pasted(text));
+    }
+
+    /// Gives fields of the focused one's form the values autofill picked, by their [`Field::id`]s.
+    pub fn fill(&self, values: Vec<(u32, String)>) {
+        self.tell(Message::Fill(values));
     }
 
     /// None when the person picked none.

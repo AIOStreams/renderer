@@ -90,9 +90,26 @@ interface Host {
   openLink(url: string): void;
   /** Starts the page again once the script returns. */
   reload(): void;
-  field(kind: string | undefined, text: string, showsKeyboard: boolean): void;
-  /** False where the app has no way to pick files. */
-  pickFiles(multiple: boolean): boolean;
+  /**
+   * Whether the text changed. `op` is `insert` (`text`), `compose` (`text`, the caret `a` into it), `endCompose`,
+   * `delete` (forward if `a`, a word if `b`), `move` (to `text`, extending if `a`), `select` (`a` to `b`), `selectAll`
+   * or `point` (`a`, `b` in the window: `caret`, `word` or `extend` by `text`). Offsets count UTF-16 units.
+   */
+  editField(node: number, op: string, a: number, b: number, text: string): boolean;
+  /** The value, with what is being composed in it; `numbers` has the selection's anchor and focus, then what is being composed or -1s. */
+  fieldState(node: number): string | undefined;
+  selectedText(node: number): string | undefined;
+  /**
+   * The field the app hears of, 0 for none: its type, `inputmode`, `autocomplete`, `enterkeyhint` and `autocapitalize`
+   * between tabs, then its form's other fields, a line each with a number, a type and `autocomplete`.
+   */
+  focusField(node: number, about: string, others: string): void;
+  keyboard(shows: boolean): void;
+  editMenu(shows: boolean): void;
+  copy(text: string): boolean;
+  /** Its answer comes to `hostPasted`. */
+  paste(): boolean;
+  pickFiles(multiple: boolean, accept: string): boolean;
 
   now(): number;
   log(text: string): void;

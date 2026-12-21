@@ -1,23 +1,33 @@
 //! What the .NET host calls, all on the thread that runs Ecore's main loop.
 use crate::Tv;
-use browser::{App, Field, Folder, Handle, Hole, Setup, Shape};
+use browser::{App, Edit, Field, Folder, Handle, Hole, Setup, Shape};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// `kind` 0 for a message, 1 for a link to open, 2 for a failure, 3 for the text field that has focus (`text`, its
 /// kind in `extra`, `flag` set when it asks for the keyboard) and 4 for none.
 pub type Tell = extern "C" fn(kind: c_int, text: *const c_char, extra: *const c_char, flag: c_int);
 
-struct Host(Tell);
+struct Host {
+    tell: Tell,
+    field: Mutex<Option<(String, String)>>,
+}
 
 impl Host {
+    fn new(tell: Tell) -> Self {
+        Self {
+            tell,
+            field: Mutex::new(None),
+        }
+    }
+
     fn tell(&self, kind: c_int, text: &str, extra: Option<&str>, flag: bool) {
         let text = CString::new(text).unwrap_or_default();
         let extra = extra.and_then(|e| CString::new(e).ok());
         let extra = extra.as_ref().map_or(null(), |e| e.as_ptr());
-        (self.0)(kind, text.as_ptr(), extra, flag as c_int);
+        (self.tell)(kind, text.as_ptr(), extra, flag as c_int);
     }
 }
 
@@ -30,10 +40,28 @@ impl App for Host {
         self.tell(1, url, None, false);
     }
 
-    fn on_field(&self, field: Option<Field<'_>>, shows_keyboard: bool) {
-        match field {
-            Some(field) => self.tell(3, field.text, Some(field.kind), shows_keyboard),
+    fn on_field(&self, field: Option<&Field>) {
+        // The .NET host knows a field by its text and by `inputmode`, or its type without one.
+        let next = field.map(|f| {
+            let kind = if f.mode.is_empty() { &f.kind } else { &f.mode };
+            (f.text.clone(), kind.clone())
+        });
+        let mut last = self.field.lock().unwrap();
+        if *last == next {
+            return;
+        }
+        match &next {
+            Some((text, kind)) => self.tell(3, text, Some(kind), false),
             None => self.tell(4, "", None, false),
+        }
+        *last = next;
+    }
+
+    fn on_keyboard(&self, shows: bool) {
+        let field = self.field.lock().unwrap().clone();
+        match field {
+            Some((text, kind)) if shows => self.tell(3, &text, Some(&kind), true),
+            _ => self.tell(4, "", None, false),
         }
     }
 
@@ -79,7 +107,7 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
     let mut tv = match Tv::open(is_see_through) {
         Ok(tv) => tv,
         Err(e) => {
-            Host(tell).tell(2, &e, None, false);
+            Host::new(tell).tell(2, &e, None, false);
             return null_mut();
         }
     };
@@ -88,7 +116,7 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
     let scale = size.1 as f32 / 720.0;
     let page = browser::start(Setup {
         files: Arc::new(Folder(PathBuf::from(text(start.folder)))),
-        app: Box::new(Host(tell)),
+        app: Box::new(Host::new(tell)),
         screen: tv.screen(),
         shape: Shape {
             size,
@@ -120,7 +148,7 @@ pub unsafe extern "C" fn renderer_post(running: &Running, message: *const c_char
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_type(running: &Running, value: *const c_char) {
-    running.page.type_text(text(value));
+    running.page.edit(Edit::SetText(text(value)));
 }
 
 #[unsafe(no_mangle)]
