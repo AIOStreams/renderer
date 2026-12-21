@@ -225,6 +225,12 @@ impl Document {
         }
     }
 
+    pub fn set_rules(&mut self, number: u32, css: &str) {
+        let Some(id) = self.id(number) else { return };
+        self.doc.set_style_element_css(id, css);
+        self.is_settled = false;
+    }
+
     pub fn set_attribute(&mut self, number: u32, name: &str, value: Option<&str>) {
         let Some(id) = self.id(number) else { return };
         let mut doc = self.doc.mutate();

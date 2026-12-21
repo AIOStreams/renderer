@@ -26,6 +26,9 @@ pub const ALL: &[(&str, Handler)] = &[
         p.document.create_text(c.node(0), c.text(1))
     }),
     ("setText", |p, c| p.document.set_text(c.node(0), c.text(1))),
+    ("setRules", |p, c| {
+        p.document.set_rules(c.node(0), c.text(1))
+    }),
     ("setAttribute", |p, c| {
         p.document
             .set_attribute(c.node(0), c.text(1), c.text_if_any(2))

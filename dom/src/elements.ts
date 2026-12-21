@@ -7,6 +7,7 @@ import { File, FileList } from './data';
 import { RATIO, expose } from './host';
 import { loadedPicture, loadPicture, preparePicture, type Picture } from './pictures';
 import { pathInApp, runScript } from './scripts';
+import { CSSStyleSheet } from './style';
 import { queueTask, wake } from './tasks';
 import { DocumentFragment } from './tree';
 
@@ -208,7 +209,15 @@ export class HTMLFormElement extends HTMLElement {
   reset() {}
 }
 
-export class HTMLStyleElement extends HTMLElement {}
+export class HTMLStyleElement extends HTMLElement {
+  #sheet: CSSStyleSheet | null = null;
+  get sheet() {
+    return this.isConnected ? (this.#sheet ??= new CSSStyleSheet(this)) : null;
+  }
+  override inserted() {
+    this.#sheet = null;
+  }
+}
 
 export class HTMLLinkElement extends HTMLElement {
   declare href: string;

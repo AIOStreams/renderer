@@ -1,3 +1,4 @@
+import { DOMException } from './exceptions';
 import { changed, isWatched } from './mutations';
 import PROPERTIES from './properties.json';
 import { wake } from './tasks';
@@ -15,27 +16,44 @@ export function propertyOf(name: string): string {
 
 export const nameOf = (property: string) => property.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 
-/** `a: b; c: url(x;y)` as pairs. */
-function parseDeclarations(text: string): [string, string][] {
-  const pairs: [string, string][] = [];
+/** `text` in pieces, each ending with a character `isEnd` picks outside quotes and brackets. */
+function cut(text: string, isEnd: (c: string, depth: number) => boolean): string[] {
+  const pieces: string[] = [];
   let depth = 0;
   let quote = '';
   let from = 0;
-  for (let i = 0; i <= text.length; i++) {
+  for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (quote) {
       if (c === quote) quote = '';
-    } else if (c === '"' || c === "'") quote = c;
-    else if (c === '(') depth++;
-    else if (c === ')') depth--;
-    if (i < text.length && (c !== ';' || depth || quote)) continue;
-    const part = text.slice(from, i);
+      continue;
+    }
+    if (c === '"' || c === "'") quote = c;
+    else if ('({['.includes(c)) depth++;
+    else if (')}]'.includes(c)) depth--;
+    if (!isEnd(c, depth)) continue;
+    pieces.push(text.slice(from, i + 1));
+    from = i + 1;
+  }
+  if (from < text.length) pieces.push(text.slice(from));
+  return pieces;
+}
+
+/** `a: b; c: url(x;y)` as pairs. */
+function parseDeclarations(text: string): [string, string][] {
+  const pairs: [string, string][] = [];
+  for (const piece of cut(text, (c, depth) => c === ';' && !depth)) {
+    const part = piece.replace(/;$/, '');
     const colon = part.indexOf(':');
     if (colon > 0) pairs.push([part.slice(0, colon).trim(), part.slice(colon + 1).trim()]);
-    from = i + 1;
   }
   return pairs;
 }
+
+const rulesOf = (css: string) =>
+  cut(css, (c, depth) => (c === '}' || c === ';') && !depth)
+    .map((rule) => rule.trim())
+    .filter(Boolean);
 
 const IMPORTANT = /\s*!important$/;
 
@@ -86,6 +104,41 @@ export class CSSStyleDeclaration {
   }
   #changed() {
     if (isWatched()) changed(this.#element, 'attributes', { attributeName: 'style' });
+    wake();
+  }
+}
+
+export class CSSStyleSheet {
+  readonly ownerNode: Element;
+  #text = '';
+  #rules: string[] = [];
+  constructor(owner: Element) {
+    this.ownerNode = owner;
+  }
+  get cssRules() {
+    return this.#current().map((cssText) => ({ cssText }));
+  }
+  insertRule(rule: string, index = 0) {
+    const rules = this.#current();
+    if (index > rules.length) throw new DOMException(`There is no rule ${index}.`, 'IndexSizeError');
+    rules.splice(index, 0, String(rule).trim());
+    this.#tell();
+    return index;
+  }
+  deleteRule(index: number) {
+    const rules = this.#current();
+    if (index >= rules.length) throw new DOMException(`There is no rule ${index}.`, 'IndexSizeError');
+    rules.splice(index, 1);
+    this.#tell();
+  }
+  /** Made again from the element's text once that changes. */
+  #current() {
+    const text = this.ownerNode.textContent ?? '';
+    if (text !== this.#text) [this.#text, this.#rules] = [text, rulesOf(text)];
+    return this.#rules;
+  }
+  #tell() {
+    if (this.ownerNode.number) host.setRules(this.ownerNode.number, this.#rules.join('\n'));
     wake();
   }
 }

@@ -12,7 +12,7 @@ index 219bf74..5efb57f 100644
  woff = ["dep:wuff"]
  accessibility = ["accesskit"]
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..30ca9a9 100644
+index 7cf4f49..501c943 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
 @@ -1,6 +1,8 @@
@@ -243,11 +243,17 @@ index 7cf4f49..30ca9a9 100644
      /// The nearest element ancestor of `node_id` that is still in the
      /// document. Used to retarget hover/active state when the node they
      /// reference is removed. Tolerates already-removed ancestors (subtree
-@@ -1493,7 +1573,46 @@ impl BaseDocument {
+@@ -1492,8 +1572,51 @@ impl BaseDocument {
+         // The document parser already supplies the style element's text.
          // HTML raw text and XML CDATA must retain literal entity spellings.
          let css = self.nodes[target_id].text_content();
-         let sheet = self.make_stylesheet(&css, Origin::Author);
+-        let sheet = self.make_stylesheet(&css, Origin::Author);
 -        self.add_stylesheet_for_node(sheet, target_id);
++        self.set_style_element_css(target_id, &css);
++    }
++
++    pub fn set_style_element_css(&mut self, target_id: NodeId, css: &str) {
++        let sheet = self.make_stylesheet(css, Origin::Author);
 +        if !self.replace_declarations(target_id, &sheet) {
 +            self.add_stylesheet_for_node(sheet, target_id);
 +        }
@@ -291,7 +297,7 @@ index 7cf4f49..30ca9a9 100644
      }
  
      pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-@@ -1673,10 +1792,7 @@ impl BaseDocument {
+@@ -1673,10 +1796,7 @@ impl BaseDocument {
          let resource = match res.result {
              Ok(resource) => resource,
              Err(err) => {
@@ -303,7 +309,7 @@ index 7cf4f49..30ca9a9 100644
                  #[cfg(feature = "tracing")]
                  tracing::warn!(
                      url = res.request_url.as_str(),
-@@ -1685,7 +1801,8 @@ impl BaseDocument {
+@@ -1685,7 +1805,8 @@ impl BaseDocument {
                      "Resource load failed"
                  );
                  #[cfg(not(feature = "tracing"))]
@@ -313,7 +319,7 @@ index 7cf4f49..30ca9a9 100644
                  return;
              }
          };
-@@ -1706,13 +1823,13 @@ impl BaseDocument {
+@@ -1706,13 +1827,13 @@ impl BaseDocument {
              Resource::Image(_kind, width, height, image_data) => {
                  // Create the ImageData and cache it
                  let image = ImageData::Raster(RasterImageData::new(width, height, image_data));
@@ -329,7 +335,7 @@ index 7cf4f49..30ca9a9 100644
              }
              Resource::DocumentSrc(html) => {
                  let Some(node_id) = res.node_id else {
-@@ -1771,9 +1888,8 @@ impl BaseDocument {
+@@ -1771,9 +1892,8 @@ impl BaseDocument {
  
      /// Cache a loaded image and apply it to all nodes waiting on it
      /// (`<img>` elements, `background-image` layers and `mask-image` layers).
@@ -341,7 +347,7 @@ index 7cf4f49..30ca9a9 100644
  
          #[cfg(feature = "tracing")]
          tracing::info!(
-@@ -1787,12 +1903,12 @@ impl BaseDocument {
+@@ -1787,12 +1907,12 @@ impl BaseDocument {
  
          // Apply to all waiting nodes
          for (node_id, image_type) in waiting_nodes {
@@ -358,7 +364,7 @@ index 7cf4f49..30ca9a9 100644
                      let element = node.element_data_mut().unwrap();
                      #[cfg(feature = "custom-widget")]
                      if element.custom_widget_data().is_some() {
-@@ -1805,6 +1921,9 @@ impl BaseDocument {
+@@ -1805,6 +1925,9 @@ impl BaseDocument {
                      node.insert_damage(ALL_DAMAGE);
                  }
                  ImageType::Background(idx) | ImageType::Mask(idx) => {
@@ -368,7 +374,7 @@ index 7cf4f49..30ca9a9 100644
                      let layer_image = node.element_data_mut().and_then(|el| {
                          let images = match image_type {
                              ImageType::Background(_) => &mut el.background_images,
-@@ -1825,6 +1944,15 @@ impl BaseDocument {
+@@ -1825,6 +1948,15 @@ impl BaseDocument {
          }
      }
  
@@ -384,7 +390,7 @@ index 7cf4f49..30ca9a9 100644
      /// Snapshot the node's pre-mutation state (element state and attributes) ahead of
      /// an attribute mutation, so that the next style traversal can diff selector matches
      /// then-vs-now and invalidate the affected elements. `attr` is the attribute about to
-@@ -1849,6 +1977,7 @@ impl BaseDocument {
+@@ -1849,6 +1981,7 @@ impl BaseDocument {
          // makes Stylo's invalidation unwrap its (absent) primary style and panic.
          let has_been_styled = node.primary_styles().is_some();
          if !has_been_styled {
@@ -392,7 +398,7 @@ index 7cf4f49..30ca9a9 100644
              return;
          }
  
-@@ -1991,11 +2120,12 @@ impl BaseDocument {
+@@ -1991,11 +2124,12 @@ impl BaseDocument {
              viewport.window_size.0 as f32 / scale,
              viewport.window_size.1 as f32 / scale,
          );
@@ -407,7 +413,7 @@ index 7cf4f49..30ca9a9 100644
              // The point is within the viewport but over no box: the root element
              // (which covers the viewport in an HTML document) is the hit target
              return self.try_root_element().map(|root| root.id);
-@@ -2836,6 +2966,7 @@ impl BaseDocument {
+@@ -2836,6 +2970,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -415,7 +421,7 @@ index 7cf4f49..30ca9a9 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -2946,6 +3077,13 @@ impl BaseDocument {
+@@ -2946,6 +3081,13 @@ impl BaseDocument {
          }
      }
  
@@ -429,7 +435,7 @@ index 7cf4f49..30ca9a9 100644
      pub fn stylist_device(&mut self) -> &Device {
          self.flush_pending_device_changes();
          self.stylist.device()
-@@ -3228,6 +3366,31 @@ impl BaseDocument {
+@@ -3228,6 +3370,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -461,7 +467,7 @@ index 7cf4f49..30ca9a9 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3272,7 +3435,7 @@ impl BaseDocument {
+@@ -3272,7 +3439,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };

@@ -6,6 +6,8 @@ interface Host {
   createElement(node: number, tag: string, isSvg: boolean): void;
   createText(node: number, text: string): void;
   setText(node: number, text: string): void;
+  /** A `<style>`'s rules, apart from its text. */
+  setRules(node: number, css: string): void;
   setAttribute(node: number, name: string, value?: string): void;
   setStyle(node: number, property: string, value?: string): void;
   setSheet(node: number, path: string): void;
