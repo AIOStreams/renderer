@@ -185,9 +185,11 @@ pub unsafe extern "C" fn renderer_cut(
     running.page.cut((width > 0.0).then_some(hole));
 }
 
+/// The keyboard's own window closed, which gives the page's window back the remote.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_focus(running: &mut Running) {
     running.tv.focus();
+    running.page.keyboard_closed();
 }
 
 #[unsafe(no_mangle)]

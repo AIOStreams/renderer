@@ -184,6 +184,7 @@ enum Message {
     /// The display is ready for another recording, and first showed the last at this time of its clock.
     Shown(f64),
     Resize(Shape),
+    KeyboardClosed,
     Key(Key),
     Pointer(PointerInput),
     Wheel(Wheel),
@@ -233,6 +234,11 @@ impl Handle {
 
     pub fn resize(&self, shape: Shape) {
         self.tell(Message::Resize(shape));
+    }
+
+    /// For a keyboard the shape doesn't cover: the system put it away by itself.
+    pub fn keyboard_closed(&self) {
+        self.tell(Message::KeyboardClosed);
     }
 
     pub fn key(&self, key: Key) {

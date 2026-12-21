@@ -373,12 +373,17 @@ impl Running {
                 }
             }
             Message::Resize(shape) => {
+                let closed = view.shape.keyboard > 0.0 && shape.keyboard == 0.0;
                 view.shape = shape;
                 self.scale.set(shape.scale);
                 with(|page| page.document.resize(shape));
                 let args = numbers_of(shape).map(Arg::Number);
                 self.script.call(c"hostResize", &args);
+                if closed {
+                    self.script.call(c"hostKeyboardClosed", &[]);
+                }
             }
+            Message::KeyboardClosed => drop(self.script.call(c"hostKeyboardClosed", &[])),
             Message::Key(key) => section(c"key", || self.key(key)),
             Message::Pointer(input) => section(c"pointer", || self.pointer(input)),
             Message::Wheel(wheel) => section(c"pointer", || self.wheel(wheel)),

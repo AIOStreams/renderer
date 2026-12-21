@@ -358,11 +358,12 @@ mod run {
             log,
             runs: Arc::clone(&runs),
         };
+        let shape = Shape::new(size, scale);
         let page = browser::start(Setup {
             files: Arc::new(Folder(here.join("web"))),
             app: Box::new(host),
             screen: tv.screen(),
-            shape: Shape::new(size, scale),
+            shape,
             pointer: tv.pointer(),
             preferences: Preferences::default(),
             fling: Fling::Chromium,
@@ -381,7 +382,7 @@ mod run {
             flags: String::new(),
         });
         let _ = started.set(page.clone());
-        tv.run(&page);
+        tv.run(&page, shape);
         runs.end();
         let stopped = page.stop_and_wait();
         video.lock().unwrap().take();
