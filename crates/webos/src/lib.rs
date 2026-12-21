@@ -175,7 +175,33 @@ impl Tv {
         let mut held = HashMap::new();
         let mut mouse = Mouse::default();
         let mut event = sdl::Event::new(0);
-        while unsafe { sdl::SDL_WaitEvent(&mut event) } == 1 {
+        let has_keyboard = unsafe { sdl::SDL_HasScreenKeyboardSupport() != 0 };
+        let mut shown = false;
+        loop {
+            // LG consumes Back without a key or focus event. Its keyboard can
+            // disappear while SDL still considers text input active.
+            let watching = has_keyboard && self.is_typing.load(Ordering::Relaxed);
+            let visible = watching && unsafe { sdl::SDL_IsScreenKeyboardShown(self.window) != 0 };
+            if visible != shown {
+                shown = visible;
+                if !visible && self.is_typing.swap(false, Ordering::Relaxed) {
+                    // Let the next OK start text input again on the same field.
+                    unsafe { sdl::SDL_StopTextInput() };
+                }
+                page.post(
+                    serde_json::json!({"type": "keyboard-visibility", "visible": visible})
+                        .to_string(),
+                );
+            }
+            // Pump SDL on the window thread while waiting for the keyboard to
+            // appear or disappear. Otherwise sleep until the next event.
+            if watching {
+                if unsafe { sdl::SDL_WaitEventTimeout(&mut event, 32) } == 0 {
+                    continue;
+                }
+            } else if unsafe { sdl::SDL_WaitEvent(&mut event) } == 0 {
+                break;
+            }
             match event.kind {
                 sdl::QUIT => break,
                 sdl::KEYDOWN | sdl::KEYUP => {

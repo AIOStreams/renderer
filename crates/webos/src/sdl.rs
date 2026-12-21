@@ -154,6 +154,9 @@ unsafe extern "C" {
     pub fn SDL_GL_SwapWindow(window: Window);
     pub fn SDL_GL_GetProcAddress(name: *const c_char) -> *mut c_void;
     pub fn SDL_WaitEvent(event: *mut Event) -> c_int;
+    pub fn SDL_WaitEventTimeout(event: *mut Event, timeout: c_int) -> c_int;
+    pub fn SDL_HasScreenKeyboardSupport() -> c_int;
+    pub fn SDL_IsScreenKeyboardShown(window: Window) -> c_int;
     pub fn SDL_PushEvent(event: *mut Event) -> c_int;
     pub fn SDL_StartTextInput();
     pub fn SDL_StopTextInput();
