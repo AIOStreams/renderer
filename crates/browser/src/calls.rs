@@ -152,6 +152,8 @@ pub const ALL: &[(&str, Handler)] = &[
         p.subtitles.order(c.node(0), Order::Fonts(vec![font]))
     }),
     #[cfg(feature = "libass")]
+    ("assFontFiles", ass_font_files),
+    #[cfg(feature = "libass")]
     ("assSet", ass_set),
     #[cfg(feature = "libass")]
     ("assStyle", ass_style),
@@ -444,6 +446,27 @@ fn ass_events(page: &mut Page, call: &Call) {
         lines.map(|(line, &[start, duration])| (line.as_bytes().to_vec(), start, duration));
     page.subtitles
         .order(call.node(0), Order::Events(events.collect()));
+}
+
+#[cfg(feature = "libass")]
+fn ass_font_files(page: &mut Page, call: &Call) {
+    let (node, subtitles) = (call.node(0), page.subtitles.clone());
+    let paths: Vec<String> = call.text(1).lines().map(String::from).collect();
+    page.requests.run(move || {
+        let fonts: Vec<_> = paths
+            .into_iter()
+            .filter_map(|path| match std::fs::read(&path) {
+                Ok(data) => Some((path, data)),
+                Err(e) => {
+                    log::warn!("subtitle font {path}: {e}");
+                    None
+                }
+            })
+            .collect();
+        if !fonts.is_empty() {
+            subtitles.order(node, Order::Fonts(fonts));
+        }
+    });
 }
 
 #[cfg(feature = "libass")]
