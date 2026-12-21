@@ -6,8 +6,8 @@ mod logcat;
 
 use assets::Assets;
 use browser::{
-    App, Area, Edit, Field, Handle, Hole, Key, Phase, Picked, Pointer, PointerInput, PointerKind,
-    Setup, Shape, Wheel, Window,
+    App, Area, Edit, Field, Fling, Handle, Hole, Key, Phase, Picked, Pointer, PointerInput,
+    PointerKind, Setup, Shape, Wheel, Window,
 };
 use egl::Egl;
 use jni::{Listener, bytes, each, text};
@@ -107,6 +107,7 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
                 2 => Pointer::Fine,
                 _ => Pointer::None,
             },
+            fling: Fling::Chromium,
             address: text(env, address),
             start_script: text(env, start_script),
             port: text(env, port),

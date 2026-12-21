@@ -1,5 +1,6 @@
-/* How a scroll goes on once the finger lets go, as Chromium has it on Android: its MobileScroller, FlingBooster and
- * VelocityTracker, BSD-3-Clause, Copyright The Chromium Authors. Speeds are in CSS pixels a second, times in ms. */
+/* How a scroll goes on once the finger lets go: Chromium's VelocityTracker and FlingBooster, then its MobileScroller's
+ * curve or UIKit's, BSD-3-Clause, Copyright The Chromium Authors. Speeds are in CSS pixels a second, times in ms. */
+import { FLING } from './host';
 
 export type Vector = readonly [x: number, y: number];
 /** When a finger was where. */
@@ -7,6 +8,10 @@ export type Move = readonly [time: number, x: number, y: number];
 
 const SLOWEST = 50;
 const FASTEST = 8000;
+
+const UIKIT = 1;
+const RATE = 0.998;
+const LEFT_OVER = 0.5;
 
 /** How far back a finger's movement counts, how long it rests before what came earlier doesn't, and before it has stopped. */
 const HORIZON_MS = 100;
@@ -82,7 +87,14 @@ export function velocityOf(moves: readonly Move[], upAt: number): Vector {
   return [along(1), along(2)];
 }
 
-export class Fling {
+export interface Fling {
+  readonly velocity: Vector;
+  speed: number;
+  /** How far it has come, and whether that is all. */
+  at(now: number): { x: number; y: number; isOver: boolean };
+}
+
+class Spline implements Fling {
   readonly #distance: number;
   readonly #duration: number;
   speed: number;
@@ -97,8 +109,7 @@ export class Fling {
     this.#distance = RESISTANCE * Math.exp((DECELERATION / (DECELERATION - 1)) * decay);
   }
 
-  /** How far it has come, and whether that is all. */
-  at(now: number): { x: number; y: number; isOver: boolean } {
+  at(now: number) {
     const part = Math.min(1, Math.max(0, (now - this.began) / this.#duration));
     const index = Math.min(SAMPLES - 1, Math.floor(part * SAMPLES));
     const slope = (PROGRESS[index + 1] - PROGRESS[index]) * SAMPLES;
@@ -108,6 +119,31 @@ export class Fling {
     return { x, y, isOver: part === 1 };
   }
 }
+
+/** UIScrollView's: the speed falls to 0.998 of itself each ms, until less than half a pixel is left to go. */
+class Decay implements Fling {
+  readonly #first: number;
+  readonly #duration: number;
+  speed: number;
+
+  constructor(
+    readonly velocity: Vector,
+    readonly began: number
+  ) {
+    this.speed = this.#first = speedOf(velocity);
+    this.#duration = Math.max(0, Math.log((LEFT_OVER * -Math.log(RATE) * 1000) / this.#first) / Math.log(RATE));
+  }
+
+  at(now: number) {
+    const time = Math.min(this.#duration, Math.max(0, now - this.began));
+    const covered = ((this.#first / 1000) * (RATE ** time - 1)) / Math.log(RATE);
+    this.speed = time < this.#duration ? this.#first * RATE ** time : 0;
+    const [x, y] = this.velocity.map((v) => (v / this.#first) * covered);
+    return { x, y, isOver: time === this.#duration };
+  }
+}
+
+const flingOf = (velocity: Vector, began: number): Fling => (FLING === UIKIT ? new Decay(velocity, began) : new Spline(velocity, began));
 
 /** Adds up flings that follow closely on each other: what a finger stopped goes on if it flings the same way at once. */
 export class Boost {
@@ -139,6 +175,6 @@ export class Boost {
     const limit = Math.min(1, FASTEST / speed);
     const [x, y] = [velocity[0] * limit, velocity[1] * limit];
     const isBoosted = stopped && now <= this.#until && Math.min(speed, stopped.speed) >= SLOWEST_BOOSTED && isSameWay(stopped.velocity, [x, y]);
-    return new Fling(isBoosted ? [x + stopped.velocity[0], y + stopped.velocity[1]] : [x, y], now);
+    return flingOf(isBoosted ? [x + stopped.velocity[0], y + stopped.velocity[1]] : [x, y], now);
   }
 }

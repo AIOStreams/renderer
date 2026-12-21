@@ -7,7 +7,7 @@ use crate::sockets::{News, Sockets};
 use crate::threads::NORMAL;
 use crate::trace::section;
 use crate::{
-    App, Files, Handle, Key, Message, PointerInput, PointerKind, Setup, Wheel, Window, calls,
+    App, Files, Fling, Handle, Key, Message, PointerInput, PointerKind, Setup, Wheel, Window, calls,
 };
 use document::{Document, Next, Phase, Picture, Pointer, Resources, Shape};
 use image::RgbaImage;
@@ -233,7 +233,11 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             Pointer::Coarse => 1.0,
             Pointer::Fine => 2.0,
         };
-        script.set_numbers(&[width, height, scale, pointer]);
+        let fling = match setup.fling {
+            Fling::Chromium => 0.0,
+            Fling::UIKit => 1.0,
+        };
+        script.set_numbers(&[width, height, scale, pointer, fling]);
         page.run_script("host.js", HOST);
         page.script.call(
             c"hostStart",

@@ -92,12 +92,19 @@ pub struct Picked {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
+pub enum Fling {
+    Chromium,
+    UIKit,
+}
+
 pub struct Setup {
     pub files: Arc<dyn Files>,
     pub app: Box<dyn App>,
     pub screen: Box<dyn Screen>,
     pub shape: Shape,
     pub pointer: Pointer,
+    pub fling: Fling,
     /// The address the page believes it was loaded from.
     pub address: String,
     /// Runs before any script of the page's own.

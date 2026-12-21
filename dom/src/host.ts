@@ -147,3 +147,5 @@ export function setShape(width: number, height: number, ratio: number): void {
 }
 /** 0 for no pointer, 1 for a finger, 2 for a mouse. */
 export const POINTER = host.numbers[3];
+/** 0 for Chromium's flings, 1 for UIKit's. */
+export const FLING = host.numbers[4];
