@@ -82,6 +82,9 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     private var drawn = if (onTv) Size(TV_WIDTH, TV_HEIGHT) else displaySize(context)
     private val scale = if (onTv) TV_SCALE else resources.displayMetrics.density
     private var covered = Insets.NONE
+
+    /** In the page's pixels. */
+    private var keyboardHeight = 0f
     private var listener: Listener? = null
 
     @Volatile
@@ -155,15 +158,17 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
     private fun resize() = ifOpen {
         val (top, right, bottom, left) = with(covered) { listOf(top, right, bottom, left).map(Int::toFloat) }
-        renderer.resize(it, drawn.width, drawn.height, scale, top, right, bottom, left)
+        renderer.resize(it, drawn.width, drawn.height, scale, top, right, bottom, left, keyboardHeight)
     }
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
-        // A TV's page keeps its own distance from the edges.
-        if (!onTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val next = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            if (next != covered) {
-                covered = next
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // A TV's page keeps its own distance from the edges.
+            val bars = if (onTv) Insets.NONE else insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val typing = insets.getInsets(WindowInsets.Type.ime()).bottom * drawn.height / height.coerceAtLeast(1).toFloat()
+            if (bars != covered || typing != keyboardHeight) {
+                covered = bars
+                keyboardHeight = typing
                 resize()
             }
         }

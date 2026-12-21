@@ -261,7 +261,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
 
 /// The width and height in CSS pixels, and how many device pixels one is.
 fn numbers_of(shape: Shape) -> [f64; 3] {
-    let (width, height) = shape.size;
+    let (width, height) = shape.page_size();
     let scale = shape.scale as f64;
     [width as f64 / scale, height as f64 / scale, scale]
 }

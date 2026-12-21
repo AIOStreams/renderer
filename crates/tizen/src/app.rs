@@ -118,11 +118,7 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
         files: Arc::new(Folder(PathBuf::from(text(start.folder)))),
         app: Box::new(Host::new(tell)),
         screen: tv.screen(),
-        shape: Shape {
-            size,
-            scale,
-            insets: [0.0; 4],
-        },
+        shape: Shape::new(size, scale),
         pointer: tv.pointer(),
         address: text(start.address),
         start_script: text(start.start_script),

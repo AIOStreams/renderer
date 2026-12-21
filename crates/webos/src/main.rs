@@ -338,11 +338,7 @@ mod run {
             files: Arc::new(Folder(here.join("web"))),
             app: Box::new(host),
             screen: tv.screen(),
-            shape: Shape {
-                size,
-                scale,
-                insets: [0.0; 4],
-            },
+            shape: Shape::new(size, scale),
             pointer: tv.pointer(),
             address: page_info["address"].as_str().unwrap_or_default().into(),
             start_script,

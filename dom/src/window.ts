@@ -10,7 +10,7 @@ import * as elements from './elements';
 import * as events from './events';
 import { DOMException } from './exceptions';
 import * as fetching from './fetch';
-import { clipboard } from './fields';
+import { clipboard, showKeyboardField } from './fields';
 import { DOMRect, DOMRectReadOnly, Metric, metricOf, type ScrollOptions } from './geometry';
 import { HEIGHT, POINTER, RATIO, WIDTH, define, setShape } from './host';
 import { history, location, resolveUrl } from './location';
@@ -259,6 +259,7 @@ export function setUpWindow(userAgent: string, language: string): void {
 
 export function resizeWindow(width: number, height: number, ratio: number): void {
   const wasWide = WIDTH > HEIGHT;
+  const wasTaller = HEIGHT > height;
   setShape(width, height, ratio);
   tellMediaQueries();
   const tell = (type: string) => EventTarget.prototype.dispatchEvent.call(globalThis, new events.Event(type));
@@ -268,4 +269,5 @@ export function resizeWindow(width: number, height: number, ratio: number): void
   }
   tell('resize');
   visualViewport.dispatchEvent(new events.Event('resize'));
+  if (wasTaller) showKeyboardField();
 }

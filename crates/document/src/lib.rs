@@ -66,14 +66,36 @@ pub struct Shape {
     pub scale: f32,
     /// What bars, corners and the like cover of each side, in device pixels: top, right, bottom and left.
     pub insets: [f32; 4],
+    /// What an on-screen keyboard covers of the bottom, in device pixels. The page is laid out above it.
+    pub keyboard: f32,
 }
 
 impl Shape {
+    pub fn new(size: (u32, u32), scale: f32) -> Self {
+        Self {
+            size,
+            scale,
+            insets: [0.0; 4],
+            keyboard: 0.0,
+        }
+    }
+
+    pub fn page_size(&self) -> (u32, u32) {
+        let height = (self.size.1 as f32 - self.keyboard).max(1.0);
+        (self.size.0, height as u32)
+    }
+
+    fn page_insets(&self) -> [f32; 4] {
+        let [top, right, bottom, left] = self.insets;
+        [top, right, (bottom - self.keyboard).max(0.0), left]
+    }
+
     fn viewport(&self, pointer: Option<Pointer>) -> Viewport {
-        Device::set_safe_area_insets(self.insets.map(|inset| inset / self.scale));
+        Device::set_safe_area_insets(self.page_insets().map(|inset| inset / self.scale));
+        let (width, height) = self.page_size();
         Viewport {
             pointer,
-            ..Viewport::new(self.size.0, self.size.1, self.scale, ColorScheme::Dark)
+            ..Viewport::new(width, height, self.scale, ColorScheme::Dark)
         }
     }
 }
@@ -169,7 +191,7 @@ impl Document {
     pub fn resize(&mut self, shape: Shape) {
         let pointer = self.doc.viewport().pointer;
         self.doc.set_viewport(shape.viewport(pointer));
-        if shape.insets != self.shape.insets || shape.scale != self.shape.scale {
+        if shape.page_insets() != self.shape.page_insets() || shape.scale != self.shape.scale {
             self.doc.restyle_all();
         }
         self.shape = shape;

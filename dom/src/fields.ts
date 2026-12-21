@@ -93,6 +93,10 @@ function showMenu() {
   host.editMenu(true);
 }
 
+export function showKeyboardField(): void {
+  if (keyboardField && keyboardField === document.activeElement) keyboardField.scrollIntoView({ block: 'shown', inline: 'shown' });
+}
+
 export function hideMenu(): void {
   if (!showsMenu) return;
   showsMenu = false;

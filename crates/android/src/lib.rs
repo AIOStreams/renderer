@@ -101,11 +101,7 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
             )),
             app: Box::new(Listener::new(env, this)),
             screen: Box::new(Egl::new(std::ptr::null_mut(), Some(release))),
-            shape: Shape {
-                size: (width as u32, height as u32),
-                scale,
-                insets: [0.0; 4],
-            },
+            shape: Shape::new((width as u32, height as u32), scale),
             pointer: match pointer {
                 1 => Pointer::Coarse,
                 2 => Pointer::Fine,
@@ -167,11 +163,13 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_resize(
     right: jfloat,
     bottom: jfloat,
     left: jfloat,
+    keyboard: jfloat,
 ) {
     let shape = Shape {
         size: (width as u32, height as u32),
         scale,
         insets: [top, right, bottom, left],
+        keyboard,
     };
     unsafe { page(handle).resize(shape) };
 }
