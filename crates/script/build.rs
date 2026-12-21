@@ -1,10 +1,14 @@
 use std::env;
 use std::path::PathBuf;
 
-/// `SCRIPT_LIB_DIR` holds the library behind `script.h`. Android's and the TVs' come from `v8/prebuilt` without it.
+/// `SCRIPT_LIB_DIR` holds the library behind `script.h`. Android's and the TVs' come from `v8/prebuilt` without it,
+/// and Apple's systems have an engine of their own.
 fn main() {
     println!("cargo:rerun-if-env-changed=SCRIPT_LIB_DIR");
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if os == "ios" || os == "tvos" {
+        return system_engine();
+    }
     let dir = env::var_os("SCRIPT_LIB_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -26,4 +30,17 @@ fn main() {
         println!("cargo:rustc-link-search=native={}", dir.display());
         println!("cargo:rustc-link-lib=script");
     }
+}
+
+fn system_engine() {
+    let source = "../../jsc/script.c";
+    println!("cargo:rerun-if-changed={source}");
+    println!("cargo:rerun-if-changed=include/script.h");
+    cc::Build::new()
+        .file(source)
+        .include("include")
+        .warnings(true)
+        .compile("script");
+    println!("cargo:rustc-link-lib=framework=JavaScriptCore");
+    println!("cargo:rustc-link-lib=framework=CoreFoundation");
 }

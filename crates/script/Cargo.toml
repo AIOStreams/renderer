@@ -9,3 +9,6 @@ links = "script"
 
 [dependencies]
 log.workspace = true
+
+[build-dependencies]
+cc = "1"
