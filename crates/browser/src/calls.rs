@@ -8,7 +8,9 @@ use crate::saved::Job;
 use document::{Phase, Shown, Span};
 use script::{Arg, Call, RawCall};
 use std::ffi::c_int;
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::Path;
 #[cfg(feature = "libass")]
 use subtitles::{Order, Override, Style};
 use url::{Url, quirks};
@@ -163,9 +165,7 @@ pub const ALL: &[(&str, Handler)] = &[
     ("assOnGpu", |p, c| p.subtitles.draw_on_gpu(c.flag(0))),
     // What is saved
     ("storage", storage),
-    ("setStorage", |p, c| {
-        drop(std::fs::write(&p.storage, c.text(0)))
-    }),
+    ("setStorage", |p, c| drop(save(&p.storage, c.text(0)))),
     ("database", database),
     // The app
     ("post", |p, c| p.app.on_message(c.text(0))),
@@ -493,6 +493,15 @@ fn storage(page: &mut Page, call: &Call) {
     if let Ok(text) = std::fs::read_to_string(&page.storage) {
         call.give_text(&text);
     }
+}
+
+/// Through a new file moved over the old, so that losing power leaves one of them whole.
+fn save(path: &Path, text: &str) -> std::io::Result<()> {
+    let new = path.with_extension("new");
+    let mut file = File::create(&new)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&new, path)
 }
 
 fn database(page: &mut Page, call: &Call) {

@@ -62,14 +62,21 @@ const AS_PROPERTIES: ProxyHandler<Storage> = {
 const create = (items: [string, string][], changed?: () => void) => new Proxy(new Storage(items, changed), AS_PROPERTIES);
 
 let isSaving = false;
-const saved = host.storage();
+
+function saved(): [string, string][] {
+  try {
+    return JSON.parse(host.storage() || '[]') as [string, string][];
+  } catch {
+    return [];
+  }
+}
 
 function save() {
   if (isSaving) host.setStorage(JSON.stringify(localStorage.entries()));
   isSaving = false;
 }
 
-export const localStorage: Storage = create(saved ? (JSON.parse(saved) as [string, string][]) : [], () => {
+export const localStorage: Storage = create(saved(), () => {
   if (!isSaving) setTimeout(save, SAVE_MS);
   isSaving = true;
 });
