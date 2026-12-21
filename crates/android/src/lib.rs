@@ -90,7 +90,7 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
     is_see_through: jboolean,
     pointer: jint,
 ) -> jlong {
-    logcat::start();
+    browser::logs::start(None, Box::new(logcat::write));
     let handle = unsafe {
         browser::start(Setup {
             files: Arc::new(Assets::new(

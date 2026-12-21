@@ -1,5 +1,15 @@
 //! Fatal signals written to the log as the process goes down. Addresses in this library come as offsets from its start.
+#[cfg(target_vendor = "apple")]
+mod apple;
+#[cfg(target_os = "linux")]
+mod linux;
 
+#[cfg(target_vendor = "apple")]
+use apple as system;
+#[cfg(target_os = "linux")]
+use linux as system;
+
+use std::ops::Range;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 static FD: AtomicI32 = AtomicI32::new(-1);
@@ -13,9 +23,10 @@ const SIGNALS: [(i32, &str); 5] = [
 /// Of the stack above the crash, searched for return addresses into this library.
 const STACK_BYTES: usize = 4096;
 
-unsafe extern "C" {
-    static __ehdr_start: u8;
-    static _end: u8;
+struct Registers {
+    pc: usize,
+    lr: Option<usize>,
+    sp: usize,
 }
 
 /// Writes them to `fd`, which has to stay open.
@@ -34,7 +45,7 @@ pub fn log_to(fd: i32) {
 
 extern "C" fn handle(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     let fd = FD.load(Ordering::Relaxed);
-    let ours = unsafe { (&__ehdr_start as *const u8 as usize)..(&_end as *const u8 as usize) };
+    let ours = system::ours();
     let mut line = Line::default();
     let name = SIGNALS
         .iter()
@@ -42,22 +53,21 @@ extern "C" fn handle(signal: i32, info: *mut libc::siginfo_t, context: *mut libc
         .map_or("signal", |(_, n)| n);
     line.text("ERROR crashed: ").text(name).text(" at ");
     line.hex(unsafe { (*info).si_addr() } as usize);
-    let mut thread = [0u8; 16];
-    unsafe { libc::prctl(libc::PR_GET_NAME, thread.as_mut_ptr()) };
-    let length = thread.iter().position(|b| *b == 0).unwrap_or(thread.len());
+    let mut thread = [0u8; 64];
+    let length = system::thread_name(&mut thread);
     line.text(" in thread ").bytes(&thread[..length]);
-    let registers = registers(context);
-    if let Some((pc, lr, _)) = registers {
-        line.text(", pc ")
-            .code(pc, &ours)
-            .text(", lr ")
-            .code(lr, &ours);
+    let registers = system::registers(context);
+    if let Some(registers) = &registers {
+        line.text(", pc ").code(registers.pc, &ours);
+        if let Some(lr) = registers.lr {
+            line.text(", lr ").code(lr, &ours);
+        }
     }
     line.write(fd);
-    let Some((_, _, sp)) = registers else {
+    let Some(Registers { sp, .. }) = registers else {
         return;
     };
-    let top = stack_end(sp).unwrap_or(sp).min(sp + STACK_BYTES);
+    let top = system::stack_end(sp).unwrap_or(sp).min(sp + STACK_BYTES);
     line.text("ERROR stack:");
     let mut at = sp & !(size_of::<usize>() - 1);
     while at + size_of::<usize>() <= top {
@@ -68,69 +78,6 @@ extern "C" fn handle(signal: i32, info: *mut libc::siginfo_t, context: *mut libc
         at += size_of::<usize>();
     }
     line.write(fd);
-}
-
-#[cfg(target_arch = "arm")]
-fn registers(context: *mut libc::c_void) -> Option<(usize, usize, usize)> {
-    let mcontext = unsafe { &(*(context as *const libc::ucontext_t)).uc_mcontext };
-    Some((
-        mcontext.arm_pc as usize,
-        mcontext.arm_lr as usize,
-        mcontext.arm_sp as usize,
-    ))
-}
-
-#[cfg(not(target_arch = "arm"))]
-fn registers(_: *mut libc::c_void) -> Option<(usize, usize, usize)> {
-    None
-}
-
-/// The end of the mapping that holds `sp`, past which reading would fault again.
-fn stack_end(sp: usize) -> Option<usize> {
-    let fd = unsafe { libc::open(c"/proc/self/maps".as_ptr(), libc::O_RDONLY) };
-    if fd < 0 {
-        return None;
-    }
-    let mut buffer = [0u8; 4096];
-    let mut kept = 0;
-    let mut found = None;
-    loop {
-        let read =
-            unsafe { libc::read(fd, buffer[kept..].as_mut_ptr().cast(), buffer.len() - kept) };
-        if read <= 0 {
-            break;
-        }
-        let filled = kept + read as usize;
-        let mut start = 0;
-        while let Some(newline) = buffer[start..filled].iter().position(|b| *b == b'\n') {
-            if let Some((from, to)) = range(&buffer[start..start + newline])
-                && (from..to).contains(&sp)
-            {
-                found = Some(to);
-            }
-            start += newline + 1;
-        }
-        buffer.copy_within(start..filled, 0);
-        kept = filled - start;
-        if found.is_some() || kept == buffer.len() {
-            break;
-        }
-    }
-    unsafe { libc::close(fd) };
-    found
-}
-
-fn range(line: &[u8]) -> Option<(usize, usize)> {
-    let dash = line.iter().position(|b| *b == b'-')?;
-    let space = line.iter().position(|b| *b == b' ')?;
-    Some((hex(&line[..dash])?, hex(line.get(dash + 1..space)?)?))
-}
-
-fn hex(digits: &[u8]) -> Option<usize> {
-    digits.iter().try_fold(0usize, |value, digit| {
-        let digit = (*digit as char).to_digit(16)?;
-        Some(value.checked_mul(16)? + digit as usize)
-    })
 }
 
 /// A line built without allocating, as the heap may be what broke.
@@ -177,7 +124,7 @@ impl Line {
         self.bytes(&digits[at..])
     }
 
-    fn code(&mut self, address: usize, ours: &std::ops::Range<usize>) -> &mut Self {
+    fn code(&mut self, address: usize, ours: &Range<usize>) -> &mut Self {
         if ours.contains(&address) {
             self.text("renderer+").hex(address - ours.start)
         } else {

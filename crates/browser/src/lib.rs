@@ -1,13 +1,14 @@
 //! Runs a web app's page: its scripts, requests, storage and frames. What shows it implements [`Screen`]
 //! and [`App`], and drives it through the [`Handle`] that [`start`] gives.
 mod calls;
-#[cfg(target_os = "linux")]
-pub mod crashes;
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+mod crashes;
 mod display;
 mod fields;
 mod folder;
 #[cfg(feature = "inspect")]
 mod inspect;
+pub mod logs;
 mod net;
 mod page;
 mod pictures;
@@ -23,7 +24,6 @@ pub use document::{Phase, Pointer, Shape};
 pub use fields::{Area, Edit, Field, Other};
 pub use folder::Folder;
 pub use paint::Hole;
-pub use repeats::Repeats;
 use script::Script;
 use std::ffi::c_void;
 use std::path::PathBuf;

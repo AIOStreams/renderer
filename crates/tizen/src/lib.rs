@@ -7,8 +7,6 @@ mod dlog;
 mod ecore;
 mod keys;
 
-pub use dlog::start_logging;
-
 use browser::{Handle, Pointer, Window};
 use ecore::Ptr;
 use egl::Egl;

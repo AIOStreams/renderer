@@ -181,7 +181,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
     let mut recorder = Recorder::default();
     for number in 1.. {
         let Some(script) = Script::new(&setup.flags) else {
-            app.on_failed("the JavaScript engine doesn't start");
+            fail(&*app, "the JavaScript engine doesn't start");
             break;
         };
         script.define(calls::ALL.iter().map(|call| call.0), calls::handle);
@@ -238,6 +238,11 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             Fling::UIKit => 1.0,
         };
         script.set_numbers(&[width, height, scale, pointer, fling]);
+        log::info!(
+            "loading page {number}, {}, on {}",
+            setup.address,
+            script::version()
+        );
         page.run_script("host.js", HOST);
         page.script.call(
             c"hostStart",
@@ -261,6 +266,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         }
     }
     view.detach();
+    log::info!("stopped");
 }
 
 /// The width and height in CSS pixels, and how many device pixels one is.
@@ -339,13 +345,16 @@ impl Running {
         match message {
             Message::Attach(window) => {
                 if let Err(reason) = view.attach(window) {
-                    with(|page| page.app.on_failed(&reason));
+                    with(|page| fail(&*page.app, &reason));
                     return false;
                 }
+                let (width, height) = view.shape.size;
+                log::info!("attached at {width}x{height}");
                 self.script.call(c"hostWake", &[]);
             }
             Message::Detach(done) => {
                 view.detach();
+                log::info!("detached");
                 let _ = done.send(());
             }
             Message::Shown(at) => {
@@ -523,6 +532,11 @@ impl Running {
             self.script.call(c"hostMoved", &args);
         }
     }
+}
+
+fn fail(app: &dyn App, reason: &str) {
+    log::error!("{reason}");
+    app.on_failed(reason);
 }
 
 fn tell_of_socket(handle: &Handle, id: u32, news: News) {

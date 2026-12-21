@@ -37,7 +37,7 @@ mod run {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
     use webos::luna::{self, Subscription};
-    use webos::{Keyboard, Loopback, Runs, Tasks, Tv, VideoPlane, log_to, quit};
+    use webos::{Keyboard, Loopback, Runs, Tasks, Tv, VideoPlane, quit};
 
     const OS_INFO: &str = "/var/run/nyx/os_info.json";
     const TOAST: &str = "luna://com.webos.notification/createToast";
@@ -253,7 +253,6 @@ mod run {
         }
 
         fn on_failed(&self, reason: &str) {
-            log::error!("{reason}");
             let toast = json!({ "sourceId": self.id, "message": format!("The app couldn't start: {reason}") });
             match luna::open(&self.bus_names) {
                 Ok(bus) => bus.call(TOAST, &toast.to_string(), |_| quit()),
@@ -293,8 +292,9 @@ mod run {
         let id = app_info["id"].as_str().unwrap_or_default().to_string();
         let data = data_folder(&id);
         let runs = Arc::new(Runs::start(&data));
-        let log = data.join("renderer.log");
-        log_to(&log);
+        let log = data.join(browser::logs::FILE);
+        // The TV sends a native app's own output nowhere.
+        browser::logs::start(Some(&log), Box::new(|_, _| {}));
         let tv = match Tv::open(&id) {
             Ok(tv) => tv,
             Err(e) => {

@@ -1,7 +1,6 @@
 #![cfg(target_os = "linux")]
 mod dl;
 mod keys;
-mod log;
 mod loopback;
 pub mod luna;
 mod runs;
@@ -9,7 +8,6 @@ mod screen;
 mod sdl;
 mod video;
 
-pub use log::log_to;
 pub use loopback::Loopback;
 pub use runs::Runs;
 pub use video::VideoPlane;

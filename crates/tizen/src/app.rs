@@ -2,7 +2,7 @@
 use crate::Tv;
 use browser::{App, Edit, Field, Fling, Folder, Handle, Hole, Setup, Shape};
 use std::ffi::{CStr, CString, c_char, c_int};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
 
@@ -101,7 +101,10 @@ fn text(from: *const c_char) -> String {
 /// Null when there is no window, after telling why.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Running {
-    crate::start_logging(Some(PathBuf::from(text(start.log))));
+    browser::logs::start(
+        Some(Path::new(&text(start.log))),
+        Box::new(crate::dlog::write),
+    );
     // The TV's compositor halves the frame rate of a see-through window.
     let is_see_through = false;
     let mut tv = match Tv::open(is_see_through) {
