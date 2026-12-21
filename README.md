@@ -134,10 +134,21 @@ scripts/tv.sh tizen      # target/armv7-tv-linux-gnueabi/release/librenderer.so
 scripts/tv.sh webos      # .../release/renderer
 ```
 
+The iOS and tvOS build takes a Mac with Xcode, and Rust nightly with `rust-src` and the iOS targets. It needs ANGLE and libass from the `ios` and `tvos` platforms of AIOStreams/libs, in the same release, unpacked into `libs/prebuilt/ios` and `libs/prebuilt/tvos`.
+
+```sh
+rustup +nightly target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+for system in ios tvos; do
+  gh release download "$(cat libs/version.txt)" -R AIOStreams/libs -p "libs-$system.zip"
+  unzip "libs-$system.zip" -d "libs/prebuilt/$system"
+done
+scripts/apple.sh         # target/apple/Renderer.xcframework
+```
+
 ## Releases
 
-A tag `v*` builds `renderer.aar`, `renderer-tizen.tar.gz` with `librenderer.so` and `libscript.so`, and `renderer-webos.tar.gz` with `renderer` and `libscript.so`, and publishes them with a `SHA256SUMS`. Each carries the licences of what it holds, in the apps' list shape: `renderer-licenses.json` in the AAR's assets, `licenses.json` in each tarball. They come from `about.toml` for the crates, `scripts/licenses.mjs`, and the V8 release's lists. For a new V8, change `v8/version.txt`, run the V8 workflow for Android's processors and for `linux-arm`, which publishes `v8-<version>` with each one's licence list, and put the hashes of the libraries and lists in `v8/SHA256SUMS`. A new release of AIOStreams/libs goes in `libs/version.txt`, with its packages' hashes in `libs/SHA256SUMS`.
+A tag `v*` builds `renderer.aar`, `renderer-tizen.tar.gz` with `librenderer.so` and `libscript.so`, `renderer-webos.tar.gz` with `renderer` and `libscript.so`, and `renderer-apple.zip` with `Renderer.xcframework`, and publishes them with a `SHA256SUMS`. Each carries the licences of what it holds, in the apps' list shape: `renderer-licenses.json` in the AAR's assets, `licenses.json` in each tarball and in the zip. They come from `about.toml` for the crates, `scripts/licenses.mjs`, and the V8 release's lists. For a new V8, change `v8/version.txt`, run the V8 workflow for Android's processors and for `linux-arm`, which publishes `v8-<version>` with each one's licence list, and put the hashes of the libraries and lists in `v8/SHA256SUMS`. A new release of AIOStreams/libs goes in `libs/version.txt`, with its packages' hashes in `libs/SHA256SUMS`.
 
 ## Licence
 
-AGPL-3.0-only. The library contains V8 (BSD-3-Clause), Blitz and AnyRender (MIT or Apache-2.0) and Stylo (MPL-2.0), and on TVs libass (ISC), among others.
+AGPL-3.0-only. The library contains Blitz and AnyRender (MIT or Apache-2.0) and Stylo (MPL-2.0), V8 (BSD-3-Clause) on Android and TVs, libass (ISC) on TVs, iOS and tvOS, and ANGLE (BSD-3-Clause) on iOS and tvOS, among others.

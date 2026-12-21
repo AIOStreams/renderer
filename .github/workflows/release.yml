@@ -108,8 +108,49 @@ jobs:
           name: renderer-tv
           path: dist
 
+  apple:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios
+      - name: libass and ANGLE
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for system in ios tvos; do
+            gh release download "$(cat libs/version.txt)" -R AIOStreams/libs -p "libs-$system.zip"
+          done
+          shasum -a 256 -c --ignore-missing libs/SHA256SUMS
+          for system in ios tvos; do
+            mkdir -p "libs/prebuilt/$system"
+            unzip -q "libs-$system.zip" -d "libs/prebuilt/$system"
+          done
+      - run: npm ci --prefix dom
+      - run: node scripts/sources.mjs
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: Framework
+        run: |
+          scripts/apple.sh
+          cargo about generate --format json --manifest-path crates/apple/Cargo.toml --target aarch64-apple-ios -o "$RUNNER_TEMP/crates.json"
+          node scripts/licenses.mjs target/apple/licenses.json --renderer "${GITHUB_REF_NAME#v}" \
+            --crates "$RUNNER_TEMP/crates.json" --libs libs/prebuilt/ios/licenses
+          mkdir dist
+          (cd target/apple && zip -qry "$GITHUB_WORKSPACE/dist/renderer-apple.zip" Renderer.xcframework licenses.json)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renderer-apple
+          path: dist
+
   publish:
-    needs: [android, tv]
+    needs: [android, tv, apple]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
