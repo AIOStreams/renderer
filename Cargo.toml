@@ -36,6 +36,9 @@ zune-core = "0.5"
 zune-jpeg = "0.5"
 kurbo = "0.13"
 log = "0.4"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = { version = "0.3", features = ["objc2-core-graphics"] }
 parley = { version = "0.14", default-features = false, features = ["std"] }
 peniko = "0.6"
 rusqlite = { version = "0.37", features = ["bundled"] }

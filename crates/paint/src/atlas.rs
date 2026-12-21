@@ -81,6 +81,9 @@ struct Face {
     key: CacheKey,
     /// Whether it may have glyphs made of layers of gradients.
     is_layered: bool,
+    /// Whether its glyphs are pictures in an `sbix` table.
+    #[cfg(target_vendor = "apple")]
+    has_pictures: bool,
 }
 
 #[derive(Default)]
@@ -256,11 +259,18 @@ impl Atlas {
         let index = font.index;
         let face = *self.faces.entry((key.font, index)).or_insert_with(|| {
             let f = FontRef::from_index(data, index as usize).unwrap();
-            let layered = skrifa::FontRef::from_index(data, index);
+            let parsed = skrifa::FontRef::from_index(data, index).ok();
             Face {
                 offset: f.offset,
                 key: f.key,
-                is_layered: layered.is_ok_and(|f| f.colr().is_ok_and(|c| c.version() > 0)),
+                is_layered: parsed
+                    .as_ref()
+                    .is_some_and(|f| f.colr().is_ok_and(|c| c.version() > 0)),
+                #[cfg(target_vendor = "apple")]
+                has_pictures: parsed.is_some_and(|f| {
+                    let sbix = skrifa::raw::types::Tag::new(b"sbix");
+                    f.table_data(sbix).is_some()
+                }),
             }
         });
         if face.is_layered
@@ -268,6 +278,12 @@ impl Atlas {
             && let Some(drawn) = layered::draw(&font, glyph, size, coords)
         {
             let drawn = Some(Drawn::Color(drawn));
+            self.glyphs.insert(key, drawn.clone());
+            return drawn;
+        }
+        #[cfg(target_vendor = "apple")]
+        if face.has_pictures {
+            let drawn = crate::coretext::draw(data, index, glyph, size).map(Drawn::Color);
             self.glyphs.insert(key, drawn.clone());
             return drawn;
         }

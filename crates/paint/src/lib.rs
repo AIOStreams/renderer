@@ -6,6 +6,8 @@
 )]
 mod atlas;
 mod clips;
+#[cfg(target_vendor = "apple")]
+mod coretext;
 mod drawing;
 mod frame;
 mod gl;
