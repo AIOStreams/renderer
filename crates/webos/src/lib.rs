@@ -66,7 +66,7 @@ impl Keyboard {
             if is_typing.swap(wants, Ordering::Relaxed) != wants {
                 unsafe {
                     match wants {
-                        true => sdl::SDL_StartTextInput(),
+                        true => sdl::start_text_input(),
                         false => sdl::SDL_StopTextInput(),
                     }
                 }

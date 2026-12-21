@@ -167,3 +167,54 @@ pub fn error() -> String {
         .to_string_lossy()
         .into_owned()
 }
+
+/// LG's SDL 2.0.14 asks Wayland for the keyboard globals, then dispatches once.
+/// A pending event can satisfy that dispatch before the seat and text model
+/// arrive. Wait for the registry replies inside SDL_StartTextInput only.
+///
+/// # Safety
+/// Run on the SDL event thread with the video subsystem initialized. No
+/// other thread may dispatch SDL's Wayland events or unload SDL here.
+pub unsafe fn start_text_input() {
+    let mut version = Version::default();
+    unsafe { SDL_GetVersion(&mut version) };
+    if (version.major, version.minor, version.patch) == (2, 0, 14)
+        && let Some((slot, dispatch, roundtrip)) = unsafe { keyboard_dispatch() }
+    {
+        unsafe {
+            // The slot belongs to this process. Restore it before pumping events again.
+            slot.write(roundtrip);
+            SDL_StartTextInput();
+            slot.write(dispatch);
+        }
+    } else {
+        unsafe { SDL_StartTextInput() };
+    }
+}
+
+type Address = *mut c_void;
+
+/// On LG's SDL these are writable function pointers with the same ABI:
+/// int (*)(struct wl_display *). Leave other backends and overrides alone.
+unsafe fn keyboard_dispatch() -> Option<(*mut Address, Address, Address)> {
+    let symbol = |name: &CStr| unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    if symbol(c"WebOSShowScreenKeyboard").is_null() {
+        return None;
+    }
+    let slot = symbol(c"WAYLAND_wl_display_dispatch").cast::<Address>();
+    let wait = symbol(c"WAYLAND_wl_display_roundtrip").cast::<Address>();
+    if slot.is_null() || wait.is_null() {
+        return None;
+    }
+    let dispatch = unsafe { slot.read() };
+    let roundtrip = unsafe { wait.read() };
+    let matches = |address: Address, name: &CStr| unsafe {
+        let mut info = std::mem::zeroed();
+        !address.is_null()
+            && libc::dladdr(address, &mut info) != 0
+            && !info.dli_sname.is_null()
+            && CStr::from_ptr(info.dli_sname) == name
+    };
+    (matches(dispatch, c"wl_display_dispatch") && matches(roundtrip, c"wl_display_roundtrip"))
+        .then_some((slot, dispatch, roundtrip))
+}
