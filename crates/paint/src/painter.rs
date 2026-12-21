@@ -113,6 +113,7 @@ pub struct Painter {
     /// For OpenGL ES 2, which lacks 32-bit indices.
     is_short: bool,
     atlas: glow::Texture,
+    atlas_side: usize,
     ramps: glow::Texture,
     /// Drawn in place of a picture that isn't there yet.
     blank: glow::Texture,
@@ -163,7 +164,7 @@ impl Painter {
             for _ in 0..BUFFERS {
                 arrays.push(QuadArray::new(&gl, indices)?);
             }
-            let size = atlas::SIZE as u32;
+            let size = atlas::FIRST_SIDE as u32;
             let atlas = texture(&gl, Texels::Coverage, size, size)?;
             let ramps = texture(&gl, Texels::Rgba, ramps::WIDTH as u32, ramps::ROWS as u32)?;
             let blank = texture(&gl, Texels::Rgba, 1, 1)?;
@@ -179,6 +180,7 @@ impl Painter {
                 indexed_quads: 0,
                 is_short,
                 atlas,
+                atlas_side: atlas::FIRST_SIDE,
                 ramps,
                 blank,
                 pictures: HashMap::new(),
@@ -321,13 +323,17 @@ impl Painter {
             if self.generation != patch.generation {
                 self.generation = patch.generation;
                 // The GPU may still be drawing a frame with what the old one held.
-                let size = atlas::SIZE as u32;
+                let size = patch.atlas_side as u32;
                 if let Ok(atlas) = texture(gl, Texels::Coverage, size, size) {
                     gl.delete_texture(std::mem::replace(&mut self.atlas, atlas));
+                    self.atlas_side = patch.atlas_side;
                 }
             }
-            if let Some((from, rows)) = &patch.atlas {
-                let (width, height) = (atlas::SIZE as u32, (rows.len() / atlas::SIZE) as u32);
+            if let Some((from, rows)) = &patch.atlas
+                && patch.atlas_side == self.atlas_side
+            {
+                let side = self.atlas_side;
+                let (width, height) = (side as u32, (rows.len() / side) as u32);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
                 fill(gl, *from, width, height, Texels::Coverage, rows);
             }

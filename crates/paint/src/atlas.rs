@@ -9,14 +9,13 @@ use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{self, Command, Format, Mask, Style, Vector};
 use swash::{CacheKey, FontRef};
 
-pub const SIZE: usize = 1024;
+pub const FIRST_SIDE: usize = 1024;
+const MOST_SIDE: usize = 4096;
 /// Larger paths are kept in tiles.
 pub const TILE: u32 = 128;
 pub const LARGEST: f64 = 512.0;
 /// A wider one takes a lot of room and looks much the same.
 const WIDEST_BLUR: f32 = 10.0;
-/// Rows that blurred entries leave to sharp ones, so that a frame with more shadows than fit still shows its text.
-const SHARP_ROWS: usize = SIZE / 4;
 
 #[derive(Clone, Copy)]
 pub struct Entry {
@@ -28,11 +27,13 @@ pub struct Entry {
     pub top: i32,
     /// How many times larger it is drawn than it is kept.
     pub shrink: u16,
+    /// The atlas's side when it was placed.
+    pub side: u16,
 }
 
 impl Entry {
     pub fn uv(&self) -> Rect {
-        let place = |v: u16| v as f64 / SIZE as f64;
+        let place = |v: u16| v as f64 / self.side as f64;
         Rect::new(
             place(self.x),
             place(self.y),
@@ -91,6 +92,7 @@ struct Shelf {
 
 /// Glyphs and paths rasterised once into a texture of one channel.
 pub struct Atlas {
+    side: usize,
     pixels: Vec<u8>,
     glyphs: HashMap<GlyphKey, Option<Drawn>>,
     paths: HashMap<u64, Option<Entry>>,
@@ -108,7 +110,8 @@ pub struct Atlas {
 impl Default for Atlas {
     fn default() -> Self {
         Self {
-            pixels: vec![0; SIZE * SIZE],
+            side: FIRST_SIDE,
+            pixels: vec![0; FIRST_SIDE * FIRST_SIDE],
             glyphs: HashMap::new(),
             paths: HashMap::new(),
             blurred: HashMap::new(),
@@ -133,20 +136,49 @@ impl Atlas {
         self.paths.clear();
         self.blurred.clear();
         self.solid = None;
-        self.pixels.fill(0);
+        let drawn = self.shelf.y + self.shelf.height;
+        self.pixels[..drawn * self.side].fill(0);
         self.shelf = Shelf::default();
-        self.dirty = Some((0, SIZE));
+        self.dirty = None;
         self.full = false;
+    }
+
+    pub fn side(&self) -> usize {
+        self.side
+    }
+
+    /// Whether it grew, which empties it.
+    pub fn fit(&mut self, screen: (u32, u32)) -> bool {
+        let pixels = screen.0 as f64 * screen.1 as f64 / 2.0;
+        let wanted = (pixels.sqrt() as usize).next_power_of_two().min(MOST_SIDE);
+        let mut grew = false;
+        while self.side < wanted && self.grow() {
+            grew = true;
+        }
+        grew
+    }
+
+    /// Doubles its side, which empties it.
+    pub fn grow(&mut self) -> bool {
+        if self.side >= MOST_SIDE {
+            return false;
+        }
+        self.side *= 2;
+        self.pixels = vec![0; self.side * self.side];
+        self.shelf = Shelf::default();
+        self.clear();
+        true
     }
 
     /// The rows that changed since it was last asked, and which the first of them is.
     pub fn take_changes(&mut self) -> Option<(usize, Vec<u8>)> {
         let (from, to) = self.dirty.take()?;
-        Some((from, self.pixels[from * SIZE..to * SIZE].to_vec()))
+        let side = self.side;
+        Some((from, self.pixels[from * side..to * side].to_vec()))
     }
 
     fn place(&mut self, placement: zeno::Placement, data: &[u8]) -> Option<Entry> {
-        self.place_above(placement, data, SIZE)
+        self.place_above(placement, data, self.side)
     }
 
     fn place_above(
@@ -159,8 +191,9 @@ impl Atlas {
         if width == 0 || height == 0 {
             return None;
         }
+        let side = self.side;
         // A clear pixel between entries keeps filtering from mixing them.
-        if self.shelf.x + width + 1 > SIZE {
+        if self.shelf.x + width + 1 > side {
             self.shelf = Shelf {
                 x: 0,
                 y: self.shelf.y + self.shelf.height + 1,
@@ -168,18 +201,20 @@ impl Atlas {
             };
         }
         let Shelf { x, y, .. } = self.shelf;
-        if x + width + 1 > SIZE || y + height + 1 > rows {
+        if x + width + 1 > side || y + height + 1 > rows {
             self.full = true;
             return None;
         }
         for row in 0..height {
-            let to = (y + row) * SIZE + x;
+            let to = (y + row) * side + x;
             self.pixels[to..to + width].copy_from_slice(&data[row * width..(row + 1) * width]);
         }
         self.shelf.x += width + 1;
         self.shelf.height = self.shelf.height.max(height);
-        let (from, to) = self.dirty.unwrap_or((y, y + height));
-        self.dirty = Some((from.min(y), to.max(y + height)));
+        // With the clear row below, which filtering reads too.
+        let end = y + height + 1;
+        let (from, to) = self.dirty.unwrap_or((y, end));
+        self.dirty = Some((from.min(y), to.max(end)));
         Some(Entry {
             x: x as u16,
             y: y as u16,
@@ -188,6 +223,7 @@ impl Atlas {
             left: placement.left,
             top: placement.top,
             shrink: 1,
+            side: side as u16,
         })
     }
 
@@ -297,7 +333,7 @@ impl Atlas {
         let mut pixels = vec![0.0; width * height];
         let area = (shrink * shrink) as f32;
         for row in 0..of.height as usize {
-            let from = (of.y as usize + row) * SIZE + of.x as usize;
+            let from = (of.y as usize + row) * self.side + of.x as usize;
             let to = (row / shrink + margin) * width + margin;
             for x in 0..of.width as usize {
                 pixels[to + x / shrink] += self.pixels[from + x] as f32 / area;
@@ -328,8 +364,10 @@ impl Atlas {
             width: width as u32,
             height: height as u32,
         };
+        // Leaves rows to sharp entries, so that a frame with more shadows than fit still shows its text.
+        let sharp_rows = self.side / 4;
         let blurred = self
-            .place_above(placement, &data, SIZE - SHARP_ROWS)
+            .place_above(placement, &data, self.side - sharp_rows)
             .map(|entry| Entry {
                 shrink: shrink as u16,
                 ..entry

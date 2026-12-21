@@ -741,7 +741,8 @@ impl<'a> Scene<'a> {
             };
             let mut cast = Vertex { color, ..*a };
             let (area, uv) = if a.kind == MASK {
-                let place = |v: f32| (v * atlas::SIZE as f32).round() as u16;
+                let side = self.memory.atlas.side();
+                let place = |v: f32| (v * side as f32).round() as u16;
                 let sharp = Entry {
                     x: place(a.uv[0]),
                     y: place(a.uv[1]),
@@ -750,6 +751,7 @@ impl<'a> Scene<'a> {
                     left: 0,
                     top: 0,
                     shrink: 1,
+                    side: side as u16,
                 };
                 let Some(blurred) = self.memory.atlas.blur(sharp, shade.sigma.max(0.3)) else {
                     continue;

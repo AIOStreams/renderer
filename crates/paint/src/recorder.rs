@@ -88,6 +88,7 @@ impl Memory {
 /// What changed in the textures that the recordings' quads point into.
 pub struct Patch {
     pub generation: u64,
+    pub atlas_side: usize,
     /// The first row, and all from there to the last that changed.
     pub atlas: Option<(usize, Vec<u8>)>,
     pub ramps: Option<(usize, Vec<Row>)>,
@@ -155,6 +156,9 @@ impl Recorder {
     ) -> Recording {
         let started = Instant::now();
         self.memory.next();
+        if self.memory.atlas.fit(size) {
+            self.memory.forget();
+        }
         let mut draw = |memory: &mut Memory| {
             let mut scene = Scene::new(memory, size);
             paint(&mut scene);
@@ -162,6 +166,10 @@ impl Recorder {
         };
         let mut drawn = draw(&mut self.memory);
         if self.memory.is_full() {
+            self.memory.forget();
+            drawn = draw(&mut self.memory);
+        }
+        while self.memory.atlas.full && self.memory.atlas.grow() {
             self.memory.forget();
             drawn = draw(&mut self.memory);
         }
@@ -179,6 +187,7 @@ impl Recorder {
             hole,
             patch: Patch {
                 generation: self.memory.generation,
+                atlas_side: self.memory.atlas.side(),
                 atlas: self.memory.atlas.take_changes(),
                 ramps: self.memory.ramps.take_changes(),
             },
