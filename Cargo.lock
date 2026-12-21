@@ -3035,6 +3035,7 @@ dependencies = [
  "data-url",
  "emutls",
  "glow",
+ "libc",
  "log",
  "serde_json",
 ]

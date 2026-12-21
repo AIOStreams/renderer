@@ -33,13 +33,16 @@ mod run {
     use browser::{App, Field, Fling, Folder, Handle, Hole, Preferences, Setup, Shape};
     use serde_json::{Value, json};
     use std::collections::HashMap;
+    use std::ffi::CString;
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
     use webos::luna::{self, Subscription};
     use webos::{Keyboard, Loopback, Runs, Tasks, Tv, VideoPlane, quit};
 
     const OS_INFO: &str = "/var/run/nyx/os_info.json";
+    const DEVELOPER: &str = "/media/developer/temp";
     const TOAST: &str = "luna://com.webos.notification/createToast";
     const LOG_TAIL_LINES: usize = 80;
 
@@ -268,17 +271,32 @@ mod run {
             .unwrap_or_else(|| json!({}))
     }
 
-    /// Where the app may write, which the TV gives no fixed place for.
+    /// Where the app may write, which the TV gives no fixed place for. A folder in memory loses it all at power off.
     fn data_folder(id: &str) -> PathBuf {
         let home = std::env::var_os("HOME").map(|home| Path::new(&home).join(format!(".{id}")));
-        for folder in home.into_iter().chain([std::env::temp_dir().join(id)]) {
-            if fs::create_dir_all(&folder).is_ok()
-                && fs::write(folder.join(".writable"), b"").is_ok()
-            {
-                return folder;
-            }
-        }
-        std::env::temp_dir()
+        let folders: Vec<PathBuf> = home
+            .into_iter()
+            .chain([std::env::temp_dir().join(id), Path::new(DEVELOPER).join(id)])
+            .collect();
+        let writable = |folder: &&PathBuf| {
+            fs::create_dir_all(folder).is_ok() && fs::write(folder.join(".writable"), b"").is_ok()
+        };
+        let lasting = folders.iter().find(|f| writable(f) && !in_memory(f));
+        lasting
+            .or_else(|| folders.iter().find(writable))
+            .cloned()
+            .unwrap_or_else(std::env::temp_dir)
+    }
+
+    // The TVs' f_type is narrower than x86-64's, which clippy checks.
+    #[allow(clippy::unnecessary_cast)]
+    fn in_memory(folder: &Path) -> bool {
+        let Ok(path) = CString::new(folder.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+        let found = unsafe { libc::statfs(path.as_ptr(), &mut stats) } == 0;
+        found && stats.f_type as i64 == libc::TMPFS_MAGIC as i64
     }
 
     pub fn main() {
@@ -295,6 +313,12 @@ mod run {
         let log = data.join(browser::logs::FILE);
         // The TV sends a native app's own output nowhere.
         browser::logs::start(Some(&log), Box::new(|_, _| {}));
+        if in_memory(&data) {
+            log::warn!(
+                "{} is in memory, so it empties at power off",
+                data.display()
+            );
+        }
         let tv = match Tv::open(&id) {
             Ok(tv) => tv,
             Err(e) => {
