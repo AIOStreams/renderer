@@ -23,6 +23,7 @@ enum Order {
     /// With when the clock of its motions began.
     Show(Box<Recording>, Instant),
     SeeThrough(bool),
+    Trim,
     /// A picture is ready that it may be waiting for.
     #[cfg(feature = "libass")]
     Wake,
@@ -123,6 +124,10 @@ impl Display {
 
     pub fn see_through(&self, is_see_through: bool) {
         self.order(Order::SeeThrough(is_see_through));
+    }
+
+    pub fn trim(&self) {
+        self.order(Order::Trim);
     }
 
     #[cfg(feature = "libass")]
@@ -244,6 +249,11 @@ impl Shown {
                     painter.set_see_through(is_see_through);
                 }
                 self.is_due = true;
+            }
+            Order::Trim => {
+                if let Some(painter) = &mut self.painter {
+                    painter.trim();
+                }
             }
             #[cfg(feature = "libass")]
             Order::Wake => {}

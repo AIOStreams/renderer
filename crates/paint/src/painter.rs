@@ -225,7 +225,7 @@ impl Painter {
         };
         let fetched = unsafe { self.upload_pictures(&recording.pictures, pictures) };
         self.recording = Some(recording);
-        self.let_go();
+        self.let_go(PICTURE_BUDGET);
         fetched
     }
 
@@ -417,10 +417,15 @@ impl Painter {
         }
     }
 
+    /// Lets go of every picture the last frames didn't draw.
+    pub fn trim(&mut self) {
+        self.let_go(0);
+    }
+
     /// Past the budget, an old backdrop goes before twenty cards that take as much.
-    fn let_go(&mut self) {
+    fn let_go(&mut self, budget: usize) {
         let mut held = self.held();
-        while held > PICTURE_BUDGET {
+        while held > budget {
             let weight = |p: &Held| (self.frames - p.used) * p.bytes as u64;
             let heaviest = self
                 .pictures

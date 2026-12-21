@@ -372,6 +372,15 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_picked(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_trimMemory(
+    _: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+) {
+    unsafe { page(handle).trim_memory() };
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_stop(
     _: *mut JNIEnv,
     _: jobject,

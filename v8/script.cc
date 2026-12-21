@@ -266,6 +266,8 @@ void script_heap(Script *script, double out[3]) {
   out[2] = heap.external_memory() / 1048576.0;
 }
 
+void script_collect_garbage(Script *script) { script->isolate->LowMemoryNotification(); }
+
 double call_number(Call *call, int at) {
   return (*call->info)[at]->NumberValue(call->isolate->GetCurrentContext()).FromMaybe(NAN);
 }

@@ -400,6 +400,12 @@ impl Running {
                 });
                 self.script.call(c"hostPicked", &args.collect::<Vec<_>>());
             }
+            Message::TrimMemory => {
+                log::info!("memory is low");
+                self.script.collect_garbage();
+                with(|page| page.pictures.trim());
+                view.display.trim();
+            }
             Message::Answer(page, answer) if page == self.number => {
                 section(c"answer", || answer(self.script))
             }

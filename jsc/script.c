@@ -221,6 +221,8 @@ void script_heap(Script *script, double out[3]) {
   out[0] = out[1] = out[2] = 0;
 }
 
+void script_collect_garbage(Script *script) { JSGarbageCollect(script->context); }
+
 double call_number(Call *call, int at) { return JSValueToNumber(call->context, argument(call, at), NULL); }
 
 bool call_has(Call *call, int at) {

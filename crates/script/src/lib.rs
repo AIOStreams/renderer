@@ -103,6 +103,14 @@ impl Script {
         unsafe { ffi::script_heap(self.0, &mut out) };
         out
     }
+
+    pub fn collect_garbage(self) {
+        // V8's library has it from its next build.
+        #[cfg(target_vendor = "apple")]
+        unsafe {
+            ffi::script_collect_garbage(self.0)
+        };
+    }
 }
 
 /// How many of a call's first arguments v8/script.cc has room for the text of.

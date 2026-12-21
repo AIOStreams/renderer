@@ -47,6 +47,7 @@ void script_idle(Script *);
 
 // In MB: what objects take, what the heap holds, and what is kept outside it.
 void script_heap(Script *, double out[3]);
+void script_collect_garbage(Script *);
 
 // What a call was given. Text and bytes last as long as the call.
 double call_number(Call *, int at);

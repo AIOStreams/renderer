@@ -2,8 +2,10 @@ package io.github.aiostreams.renderer
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Insets
 import android.graphics.Matrix
 import android.graphics.PixelFormat
@@ -118,6 +120,20 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         override fun onCopy(text: String) = tell { clipboard.setPrimaryClip(ClipData.newPlainText(null, text)) }
 
         override fun onPaste() = tell { ifOpen { pasted(it, clipText()) } }
+    }
+
+    private val memory = object : ComponentCallbacks2 {
+        // The UI going out of sight, or the app to the background, says nothing of memory.
+        @Suppress("DEPRECATION")
+        override fun onTrimMemory(level: Int) {
+            val unseen = level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && !unseen) ifOpen(renderer::trimMemory)
+        }
+
+        override fun onConfigurationChanged(config: Configuration) = Unit
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = ifOpen(renderer::trimMemory)
     }
 
     init {
@@ -386,6 +402,16 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             values.valueAt(i).takeIf { it.isText }?.let { values.keyAt(i).toString() to it.textValue.toString() }
         }
         ifOpen { renderer.fill(it, filled.map { f -> f.first }.toTypedArray(), filled.map { f -> f.second }.toTypedArray()) }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        context.applicationContext.registerComponentCallbacks(memory)
+    }
+
+    override fun onDetachedFromWindow() {
+        context.applicationContext.unregisterComponentCallbacks(memory)
+        super.onDetachedFromWindow()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) = Unit

@@ -128,6 +128,16 @@ impl Pictures {
         pictures
     }
 
+    /// Lets go of what was decoded and not drawn since.
+    pub fn trim(&self) {
+        let mut store = self.store.lock().unwrap();
+        for (key, blur, _) in std::mem::take(&mut store.unused) {
+            if let Some(entry) = store.entries.get_mut(&key) {
+                entry.decodes.remove(&blur);
+            }
+        }
+    }
+
     /// Fetches a picture unless it is on disk.
     pub fn fetch(&self, url: String, done: impl FnOnce(Option<Loaded>) + Send + 'static) {
         let this = self.clone();

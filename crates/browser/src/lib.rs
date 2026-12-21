@@ -182,6 +182,7 @@ enum Message {
     Pasted(Option<String>),
     Fill(Vec<(u32, String)>),
     Picked(Vec<Picked>),
+    TrimMemory,
     /// What another thread has for the page with this number.
     Answer(u32, Answer),
     Stop,
@@ -264,6 +265,11 @@ impl Handle {
     /// None when the person picked none.
     pub fn picked(&self, files: Vec<Picked>) {
         self.tell(Message::Picked(files));
+    }
+
+    /// Lets go of what can be made again.
+    pub fn trim_memory(&self) {
+        self.tell(Message::TrimMemory);
     }
 
     pub fn stop(&self) {

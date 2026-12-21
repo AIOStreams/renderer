@@ -101,6 +101,8 @@ internal abstract class Renderer {
         bottomRadius: Float,
     )
 
+    external fun trimMemory(handle: Long)
+
     external fun stop(handle: Long)
 
     private companion object {

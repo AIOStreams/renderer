@@ -60,6 +60,8 @@ unsafe extern "C" {
     ) -> c_double;
     pub fn script_idle(script: *mut Script);
     pub fn script_heap(script: *mut Script, out: *mut [c_double; 3]);
+    #[cfg(target_vendor = "apple")]
+    pub fn script_collect_garbage(script: *mut Script);
 
     pub fn call_number(call: *mut Call, at: c_int) -> c_double;
     pub fn call_has(call: *mut Call, at: c_int) -> bool;
