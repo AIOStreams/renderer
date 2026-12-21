@@ -12,7 +12,7 @@ pub use loopback::Loopback;
 pub use runs::Runs;
 pub use video::VideoPlane;
 
-use browser::{Handle, Key, Phase, Pointer, PointerInput, PointerKind, Wheel, Window};
+use browser::{Handle, Key, Phase, Pointer, PointerInput, PointerKind, Shape, Wheel, Window};
 use screen::Screen;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -22,6 +22,9 @@ use std::sync::{Arc, Mutex};
 
 const WHEEL_STEP: f32 = 120.0;
 const CURSOR_HIDE: i32 = 485;
+/// What LG's keyboard covers of the screen's bottom, which SDL doesn't say.
+const KEYBOARD_SHARE: f32 = 0.41;
+const KEYBOARD_CHECK_MS: i32 = 32;
 
 pub struct Tv {
     window: sdl::Window,
@@ -167,7 +170,8 @@ impl Tv {
         Pointer::Fine
     }
 
-    pub fn run(&self, page: &Handle) {
+    /// `shape` is the page's, as it started.
+    pub fn run(&self, page: &Handle, mut shape: Shape) {
         page.attach(Window {
             native: self.window,
             refresh_rate: self.refresh_rate,
@@ -176,30 +180,33 @@ impl Tv {
         let mut mouse = Mouse::default();
         let mut event = sdl::Event::new(0);
         let has_keyboard = unsafe { sdl::SDL_HasScreenKeyboardSupport() != 0 };
-        let mut shown = false;
         loop {
-            // LG consumes Back without a key or focus event. Its keyboard can
-            // disappear while SDL still considers text input active.
-            let watching = has_keyboard && self.is_typing.load(Ordering::Relaxed);
-            let visible = watching && unsafe { sdl::SDL_IsScreenKeyboardShown(self.window) != 0 };
-            if visible != shown {
-                shown = visible;
-                if !visible && self.is_typing.swap(false, Ordering::Relaxed) {
-                    // Let the next OK start text input again on the same field.
+            // LG puts its keyboard away on Back without an event and with text input left on, so while typing
+            // the keyboard itself is watched.
+            let is_typing = has_keyboard && self.is_typing.load(Ordering::Relaxed);
+            let shows = is_typing && unsafe { sdl::SDL_IsScreenKeyboardShown(self.window) != 0 };
+            if shows != (shape.keyboard > 0.0) {
+                if !shows && self.is_typing.swap(false, Ordering::Relaxed) {
                     unsafe { sdl::SDL_StopTextInput() };
                 }
-                page.post(
-                    serde_json::json!({"type": "keyboard-visibility", "visible": visible})
-                        .to_string(),
-                );
+                shape.keyboard = if shows {
+                    shape.size.1 as f32 * KEYBOARD_SHARE
+                } else {
+                    0.0
+                };
+                page.resize(shape);
             }
-            // Pump SDL on the window thread while waiting for the keyboard to
-            // appear or disappear. Otherwise sleep until the next event.
-            if watching {
-                if unsafe { sdl::SDL_WaitEventTimeout(&mut event, 32) } == 0 {
+            let waited = unsafe {
+                if is_typing {
+                    sdl::SDL_WaitEventTimeout(&mut event, KEYBOARD_CHECK_MS)
+                } else {
+                    sdl::SDL_WaitEvent(&mut event)
+                }
+            };
+            if waited == 0 {
+                if is_typing {
                     continue;
                 }
-            } else if unsafe { sdl::SDL_WaitEvent(&mut event) } == 0 {
                 break;
             }
             match event.kind {

@@ -6,7 +6,7 @@ import { checkFocus } from './focus';
 import { noteScrolled, takeScrolled } from './geometry';
 import { define, expose } from './host';
 import { parseHtml } from './html';
-import { checkField, watchFields } from './fields';
+import { checkField, keyboardClosed, watchFields } from './fields';
 import './keyboard';
 import { glideToTop } from './pointer';
 import { setAddress } from './location';
@@ -66,6 +66,10 @@ expose({
 
   hostMessage(text: string) {
     port.dispatchEvent(new MessageEvent('message', { data: text }));
+  },
+
+  hostKeyboardClosed() {
+    keyboardClosed();
   },
 
   hostResize(width: number, height: number, ratio: number) {

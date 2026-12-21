@@ -93,6 +93,11 @@ function showMenu() {
   host.editMenu(true);
 }
 
+/** The system put its keyboard away by itself, so OK opens it again. */
+export function keyboardClosed(): void {
+  keyboardField = null;
+}
+
 export function showKeyboardField(): void {
   if (keyboardField && keyboardField === document.activeElement) keyboardField.scrollIntoView({ block: 'shown', inline: 'shown' });
 }
