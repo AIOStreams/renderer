@@ -134,7 +134,6 @@ static bool run(Script *script, const char *name, JSStringRef code, JSValueRef *
 }
 
 Script *script_new(const char *flags, void (*log)(const char *)) {
-  (void)flags;
   if (!forwarder) {
     JSClassDefinition definition = kJSClassDefinitionEmpty;
     definition.className = "Function";
@@ -149,6 +148,7 @@ Script *script_new(const char *flags, void (*log)(const char *)) {
     free(script);
     return NULL;
   }
+  JSGlobalContextSetInspectable(context, strstr(flags, "--inspectable") != NULL);
   script->host = JSObjectMake(context, NULL, NULL);
   JSObjectRef global = JSContextGetGlobalObject(context);
   set_property(context, global, "host", script->host);

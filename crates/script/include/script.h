@@ -23,7 +23,8 @@ typedef struct {
   size_t size;
 } Arg;
 
-// Null when the engine can't run here, with the reason logged.
+// Null when the engine can't run here, with the reason logged. `flags` are V8's, and JavaScriptCore takes
+// `--inspectable` for Safari's Web Inspector.
 Script *script_new(const char *flags, void (*log)(const char *text));
 void script_free(Script *);
 const char *script_version(void);
