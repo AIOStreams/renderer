@@ -14,6 +14,7 @@ import { clipboard, showKeyboardField } from './fields';
 import { DOMRect, DOMRectReadOnly, Metric, metricOf, type ScrollOptions } from './geometry';
 import { HEIGHT, POINTER, RATIO, WIDTH, define, setShape } from './host';
 import { history, location, resolveUrl } from './location';
+import { DOMMatrix, DOMMatrixReadOnly, DOMPoint, DOMPointReadOnly } from './matrix';
 import { MediaQueryList, tellMediaQueries } from './media';
 import { MutationObserver } from './mutations';
 import * as observers from './observers';
@@ -165,6 +166,10 @@ export function setUpWindow(userAgent: string, language: string): void {
     // No element has one.
     ShadowRoot: class ShadowRoot extends DocumentFragment {},
     DOMException,
+    DOMMatrix,
+    DOMMatrixReadOnly,
+    DOMPoint,
+    DOMPointReadOnly,
     DOMRect,
     DOMRectReadOnly,
     Image,

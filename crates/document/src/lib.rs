@@ -11,6 +11,7 @@ mod select;
 mod sheet;
 mod views;
 
+pub use blitz_dom::parse_transform_matrix;
 pub use blitz_traits::shell::Pointer;
 pub use field::{Edit, FieldBoxes, FieldState, Pick, To};
 pub use measure::{Metrics, Resized};

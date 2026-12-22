@@ -79,6 +79,11 @@ pub const ALL: &[(&str, Handler)] = &[
     ("supports", |p, c| {
         c.give_bool(p.document.supports(c.text(0)))
     }),
+    ("parseTransform", |_, c| {
+        if let Some((matrix, is_2d)) = document::parse_transform_matrix(c.text(0)) {
+            c.give_numbers(&[&matrix[..], &[f64::from(u8::from(is_2d))]].concat());
+        }
+    }),
     ("transitions", |p, c| {
         c.give_text(&p.document.transitions(c.node(0)))
     }),

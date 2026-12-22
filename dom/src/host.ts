@@ -35,6 +35,8 @@ interface Host {
   /** Of what `rect` and the like answer with, in ms. */
   time(): number;
   supports(condition: string): boolean;
+  /** A transform list's numbers, m11 to m44, then 1 if it is 2D. None if it doesn't parse or has relative lengths. */
+  parseTransform(text: string): number[] | undefined;
   /** A line for each property on its way to another value: its name, a tab and that value. */
   transitions(node: number): string;
   /** Whether a style sheet's animation runs on the node or in it. */
