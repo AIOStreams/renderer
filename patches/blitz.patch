@@ -1364,7 +1364,7 @@ index 2685fa9..9dfce7f 100644
                          boxes.push(InlineLayoutBox {
                              node_id,
 diff --git a/packages/blitz-dom/src/layout/inline/layout.rs b/packages/blitz-dom/src/layout/inline/layout.rs
-index e083856..6bf1b94 100644
+index e083856..133a293 100644
 --- a/packages/blitz-dom/src/layout/inline/layout.rs
 +++ b/packages/blitz-dom/src/layout/inline/layout.rs
 @@ -23,8 +23,10 @@ use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
@@ -1399,7 +1399,21 @@ index e083856..6bf1b94 100644
  /// Layout inputs for an atomic inline box, with any sizing keyword on its `width` style
  /// (`min-content`, `max-content`, `fit-content`, `fit-content(...)`, `stretch`) resolved
  /// into the available space or known width the box is measured with.
-@@ -563,6 +579,27 @@ impl LayoutPassState<'_> {
+@@ -98,6 +114,13 @@ fn inline_box_inputs(
+     inputs
+ }
+ 
++/// Rounded up a few ulps: dividing by the scale can land below the CSS widths it was summed
++/// from, and content laid out in that room wraps.
++fn css_content_width(device_width: f32, scale: f32) -> f32 {
++    let width = device_width / scale;
++    width + width.abs() * 8.0 * f32::EPSILON
++}
++
+ /// Inline-box metrics saved across a horizontal `ComputeSize` pass so the fast
+ /// path can restore them without cloning the full `parley::Layout`.
+ #[derive(Clone, Copy)]
+@@ -563,6 +586,27 @@ impl LayoutPassState<'_> {
              };
          for index in 0..inline_box_count {
              inline_layout.layout.edit_inline_box(index, |ibox| {
@@ -1427,7 +1441,7 @@ index e083856..6bf1b94 100644
                  let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
                  let margin = style
                      .margin()
-@@ -595,7 +632,12 @@ impl LayoutPassState<'_> {
+@@ -595,7 +639,12 @@ impl LayoutPassState<'_> {
                  let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
                  let exports_baseline = !(contain_layout
                      || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
@@ -1441,7 +1455,18 @@ index e083856..6bf1b94 100644
                  drop(style);
  
                  let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
-@@ -1081,6 +1123,14 @@ impl LayoutPassState<'_> {
+@@ -658,8 +707,8 @@ impl LayoutPassState<'_> {
+                 // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
+                 // we need to store both a min-content and max-content size on each box.
+                 let content_sizes = inline_layout.layout.calculate_content_widths();
+-                let min_content_width = content_sizes.min / scale;
+-                let max_content_width = content_sizes.max / scale;
++                let min_content_width = css_content_width(content_sizes.min, scale);
++                let max_content_width = css_content_width(content_sizes.max, scale);
+ 
+                 #[cfg(feature = "floats")]
+                 let float_width = match available_space.width {
+@@ -1081,6 +1130,14 @@ impl LayoutPassState<'_> {
              }
          }
  
@@ -1456,7 +1481,7 @@ index e083856..6bf1b94 100644
          let height = height / scale;
          #[cfg(feature = "floats")]
          let height = if is_bfc_root {
-@@ -1143,7 +1193,9 @@ impl LayoutPassState<'_> {
+@@ -1143,7 +1200,9 @@ impl LayoutPassState<'_> {
              let lines = has_inline_boxes.then(|| inline_layout.layout.lines());
              for line in lines.into_iter().flatten() {
                  for item in line.items() {
@@ -1467,7 +1492,7 @@ index e083856..6bf1b94 100644
                          let node = &self.nodes[NodeId::from_u64(ibox.id)];
                          let style = self.child_layout_style(node);
                          let padding = style
-@@ -1176,8 +1228,9 @@ impl LayoutPassState<'_> {
+@@ -1176,8 +1235,9 @@ impl LayoutPassState<'_> {
                                  .bottom
                                  .maybe_resolve(container_content_size.height, resolve_calc_value),
                          };
