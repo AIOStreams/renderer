@@ -26,6 +26,7 @@ blitz-paint = { path = "sources/blitz/packages/blitz-paint", default-features = 
 blitz-traits = { path = "sources/blitz/packages/blitz-traits" }
 data-url = "0.3"
 fast_image_resize = { version = "6", features = ["image"] }
+flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 glow = "0.18"
 libc = "0.2"

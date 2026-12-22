@@ -5,6 +5,7 @@ import { expose } from './host';
 import { location } from './location';
 import { loadPicture, type Picture } from './pictures';
 import { isInApp, pathInApp } from './scripts';
+import { ReadableStream, readAll } from './streams';
 import { setTimeout } from './tasks';
 import { URL, URLSearchParams, blobOf } from './url';
 
@@ -115,10 +116,14 @@ export class Response {
   readonly type = 'basic';
   readonly bodyUsed = false;
   readonly body = null;
-  readonly #bytes: Uint8Array;
+  #bytes: Uint8Array | Promise<Uint8Array>;
   readonly #picture: Picture | null;
-  constructor(body?: Body, init: ResponseInit = {}) {
-    this.#bytes = encodeBody(body);
+  constructor(body?: Body | ReadableStream, init: ResponseInit = {}) {
+    if (body instanceof ReadableStream) {
+      const bytes = readAll(body);
+      bytes.catch(() => undefined);
+      this.#bytes = bytes;
+    } else this.#bytes = encodeBody(body);
     this.#picture = init.picture ?? null;
     this.status = init.status ?? 200;
     this.statusText = init.statusText ?? '';
@@ -131,20 +136,22 @@ export class Response {
   }
   clone() {
     const { status, statusText, headers, url, redirected } = this;
-    return new Response(this.#bytes, { status, statusText, headers, url, redirected, picture: this.#picture });
+    const copy = new Response(null, { status, statusText, headers, url, redirected, picture: this.#picture });
+    copy.#bytes = this.#bytes;
+    return copy;
   }
   async text() {
-    return host.decode(this.#bytes);
+    return host.decode(await this.#bytes);
   }
   async json() {
-    return JSON.parse(host.decode(this.#bytes)) as unknown;
+    return JSON.parse(host.decode(await this.#bytes)) as unknown;
   }
   async arrayBuffer() {
-    return this.#bytes.slice().buffer;
+    return (await this.#bytes).slice().buffer;
   }
   async blob() {
     if (this.#picture) return Blob.ofPicture(this.#picture);
-    return new Blob([this.#bytes], { type: this.headers.get('content-type') ?? '' });
+    return new Blob([await this.#bytes], { type: this.headers.get('content-type') ?? '' });
   }
 }
 

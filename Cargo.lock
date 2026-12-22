@@ -267,6 +267,7 @@ version = "0.1.0"
 dependencies = [
  "document",
  "fast_image_resize",
+ "flate2",
  "futures-util",
  "glow",
  "image",

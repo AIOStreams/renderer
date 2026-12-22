@@ -20,6 +20,7 @@ import { MutationObserver } from './mutations';
 import * as observers from './observers';
 import { WebSocket } from './sockets';
 import { Storage, localStorage, sessionStorage } from './storage';
+import { DecompressionStream, ReadableStream, TransformStream, WritableStream } from './streams';
 import { CSSStyleDeclaration, propertyOf } from './style';
 import { queueTask } from './tasks';
 import { CharacterData, Comment, DocumentFragment, Node, Text, escapeSelector, numberOf } from './tree';
@@ -161,6 +162,7 @@ export function setUpWindow(userAgent: string, language: string): void {
     CharacterData,
     Comment,
     CSSStyleDeclaration,
+    DecompressionStream,
     Document,
     DocumentFragment,
     // No element has one.
@@ -179,12 +181,15 @@ export function setUpWindow(userAgent: string, language: string): void {
     MutationObserver,
     Node,
     NodeFilter,
+    ReadableStream,
     Storage,
     Text,
+    TransformStream,
     URL,
     URLSearchParams,
     WebSocket,
     Window,
+    WritableStream,
 
     window: globalThis,
     self: globalThis,

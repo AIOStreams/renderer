@@ -119,6 +119,8 @@ interface Host {
   log(text: string): void;
   encode(text: string): Uint8Array;
   decode(bytes: Uint8Array): string;
+  /** `deflate`, `deflate-raw` or `gzip`. None for data that doesn't unpack. */
+  inflate(format: string, data: Uint8Array): Uint8Array | undefined;
   random(count: number): Uint8Array;
   parseUrl(url: string, base?: string): string | undefined;
   changeUrl(url: string, part: string, value: string): string | undefined;

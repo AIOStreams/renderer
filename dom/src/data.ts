@@ -1,5 +1,6 @@
 import { Event, EventTarget } from './events';
 import { DOMException } from './exceptions';
+import { ReadableStream } from './streams';
 import { queueTask } from './tasks';
 import { blobOf } from './url';
 import type { Picture } from './pictures';
@@ -96,6 +97,15 @@ export class Blob {
   }
   async text() {
     return host.decode(this.bytes);
+  }
+  stream() {
+    const bytes = this.bytes.slice();
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (bytes.length) controller.enqueue(bytes);
+        controller.close();
+      },
+    });
   }
 }
 

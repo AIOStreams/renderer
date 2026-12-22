@@ -6,6 +6,7 @@ use crate::page::{Page, with};
 use crate::pictures::Loaded;
 use crate::saved::Job;
 use document::{Phase, Shown, Span};
+use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use script::{Arg, Call, RawCall};
 use std::ffi::c_int;
 use std::fs::File;
@@ -203,6 +204,7 @@ pub const ALL: &[(&str, Handler)] = &[
     ("decode", |_, c| {
         c.give_text(&String::from_utf8_lossy(c.bytes(0)))
     }),
+    ("inflate", inflate),
     ("random", random),
     ("parseUrl", parse_url),
     ("changeUrl", change_url),
@@ -305,6 +307,20 @@ fn show_views(page: &mut Page, call: &Call) {
 fn query_all(page: &mut Page, call: &Call) {
     let found = page.document.query_all(some(call.node(0)), call.text(1));
     call.give_numbers(&found.into_iter().map(f64::from).collect::<Vec<_>>());
+}
+
+fn inflate(_: &mut Page, call: &Call) {
+    let data = call.bytes(1);
+    let mut out = Vec::new();
+    let read = match call.text(0) {
+        "deflate" => ZlibDecoder::new(data).read_to_end(&mut out),
+        "deflate-raw" => DeflateDecoder::new(data).read_to_end(&mut out),
+        "gzip" => GzDecoder::new(data).read_to_end(&mut out),
+        _ => return,
+    };
+    if read.is_ok() {
+        call.give_bytes(&out);
+    }
 }
 
 fn read(page: &mut Page, call: &Call) {
