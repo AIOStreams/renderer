@@ -102,6 +102,7 @@ interface ResponseInit {
   statusText?: string;
   headers?: HeaderInit;
   url?: string;
+  redirected?: boolean;
   picture?: Picture | null;
 }
 
@@ -110,7 +111,7 @@ export class Response {
   readonly statusText: string;
   readonly headers: Headers;
   readonly url: string;
-  readonly redirected = false;
+  readonly redirected: boolean;
   readonly type = 'basic';
   readonly bodyUsed = false;
   readonly body = null;
@@ -123,13 +124,14 @@ export class Response {
     this.statusText = init.statusText ?? '';
     this.headers = new Headers(init.headers);
     this.url = init.url ?? '';
+    this.redirected = init.redirected ?? false;
   }
   get ok() {
     return this.status >= 200 && this.status < 300;
   }
   clone() {
-    const { status, statusText, headers, url } = this;
-    return new Response(this.#bytes, { status, statusText, headers, url, picture: this.#picture });
+    const { status, statusText, headers, url, redirected } = this;
+    return new Response(this.#bytes, { status, statusText, headers, url, redirected, picture: this.#picture });
   }
   async text() {
     return host.decode(this.#bytes);
@@ -173,6 +175,7 @@ export class Request {
 }
 
 interface Waiting {
+  url: string;
   resolve(response: Response): void;
   reject(reason: unknown): void;
 }
@@ -199,7 +202,7 @@ export function fetch(input: unknown, init?: RequestInit): Promise<Response> {
       void loadPicture(url).then((picture) => resolve(new Response(null, { status: picture ? 200 : 404, url, picture })));
       return;
     }
-    waiting.set(id, { resolve, reject });
+    waiting.set(id, { url, resolve, reject });
     const headers = [...request.headers].map(([name, value]) => `${name}: ${value}`).join('\n');
     host.fetch(id, request.method, url, headers, encodeBody(request.body));
   });
@@ -210,11 +213,12 @@ expose({
   hostFetched(id: number, status: number, url: string, headers: string, body: Uint8Array) {
     const request = waiting.get(id);
     waiting.delete(id);
-    if (!status) return request?.reject(new TypeError(`Failed to fetch: ${url}`));
+    if (!request) return;
+    if (!status) return request.reject(new TypeError(`Failed to fetch: ${url}`));
     const pairs = headers.split('\n').filter(Boolean).map((line) => {
       const at = line.indexOf(': ');
       return [line.slice(0, at), line.slice(at + 2)] as const;
     });
-    request?.resolve(new Response(body, { status, url, headers: pairs }));
+    request.resolve(new Response(body, { status, url, headers: pairs, redirected: url !== request.url }));
   },
 });
