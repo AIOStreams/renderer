@@ -40,7 +40,8 @@ sed -n 's/^ *pub fn \(SDL_[A-Za-z0-9_]*\)(.*/void \1(void) {}/p' "$root/crates/w
 export CC_armv7_tv_linux_gnueabi="$tools/cc" AR_armv7_tv_linux_gnueabi="$tools/ar"
 export CARGO_TARGET_ARMV7_TV_LINUX_GNUEABI_LINKER="$tools/cc"
 export CARGO_PROFILE_RELEASE_DEBUG=0
-export RUSTFLAGS="${RUSTFLAGS:-} -L native=$tools/lib -C link-arg=-Wl,--hash-style=both -C link-arg=-Wl,-rpath,\$ORIGIN:\$ORIGIN/lib"
+# The kernel's getrandom: glibc before 2.25 has none, and a TV app may have no /dev/random to fall back on.
+export RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"linux_raw\" -L native=$tools/lib -C link-arg=-Wl,--hash-style=both -C link-arg=-Wl,-rpath,\$ORIGIN:\$ORIGIN/lib"
 cd "$root"
 cargo +nightly build --release -p "$crate" \
   -Z build-std=std,panic_abort -Z json-target-spec \
