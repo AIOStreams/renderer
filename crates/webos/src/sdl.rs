@@ -167,3 +167,42 @@ pub fn error() -> String {
         .to_string_lossy()
         .into_owned()
 }
+
+/// LG's keyboard code dispatches once after asking for the keyboard's Wayland globals, and goes on
+/// whether they came or not, so its dispatch waits for every reply.
+pub unsafe fn start_text_input() {
+    match unsafe { keyboard_dispatch() } {
+        Some((slot, dispatch, roundtrip)) => unsafe {
+            slot.write(roundtrip);
+            SDL_StartTextInput();
+            slot.write(dispatch);
+        },
+        None => unsafe { SDL_StartTextInput() },
+    }
+}
+
+type Address = *mut c_void;
+
+/// SDL's own pointers to libwayland's dispatch and roundtrip, which share a signature.
+unsafe fn keyboard_dispatch() -> Option<(*mut Address, Address, Address)> {
+    let symbol = |name: &CStr| unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    if symbol(c"WebOSShowScreenKeyboard").is_null() {
+        return None;
+    }
+    let slot = symbol(c"WAYLAND_wl_display_dispatch").cast::<Address>();
+    let wait = symbol(c"WAYLAND_wl_display_roundtrip").cast::<Address>();
+    if slot.is_null() || wait.is_null() {
+        return None;
+    }
+    let dispatch = unsafe { slot.read() };
+    let roundtrip = unsafe { wait.read() };
+    let matches = |address: Address, name: &CStr| unsafe {
+        let mut info = std::mem::zeroed();
+        !address.is_null()
+            && libc::dladdr(address, &mut info) != 0
+            && !info.dli_sname.is_null()
+            && CStr::from_ptr(info.dli_sname) == name
+    };
+    (matches(dispatch, c"wl_display_dispatch") && matches(roundtrip, c"wl_display_roundtrip"))
+        .then_some((slot, dispatch, roundtrip))
+}
