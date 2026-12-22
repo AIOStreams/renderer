@@ -168,34 +168,22 @@ pub fn error() -> String {
         .into_owned()
 }
 
-/// LG's SDL 2.0.14 asks Wayland for the keyboard globals, then dispatches once.
-/// A pending event can satisfy that dispatch before the seat and text model
-/// arrive. Wait for the registry replies inside SDL_StartTextInput only.
-///
-/// # Safety
-/// Run on the SDL event thread with the video subsystem initialized. No
-/// other thread may dispatch SDL's Wayland events or unload SDL here.
+/// LG's keyboard code dispatches once after asking for the keyboard's Wayland globals, and goes on
+/// whether they came or not, so its dispatch waits for every reply.
 pub unsafe fn start_text_input() {
-    let mut version = Version::default();
-    unsafe { SDL_GetVersion(&mut version) };
-    if (version.major, version.minor, version.patch) == (2, 0, 14)
-        && let Some((slot, dispatch, roundtrip)) = unsafe { keyboard_dispatch() }
-    {
-        unsafe {
-            // The slot belongs to this process. Restore it before pumping events again.
+    match unsafe { keyboard_dispatch() } {
+        Some((slot, dispatch, roundtrip)) => unsafe {
             slot.write(roundtrip);
             SDL_StartTextInput();
             slot.write(dispatch);
-        }
-    } else {
-        unsafe { SDL_StartTextInput() };
+        },
+        None => unsafe { SDL_StartTextInput() },
     }
 }
 
 type Address = *mut c_void;
 
-/// On LG's SDL these are writable function pointers with the same ABI:
-/// int (*)(struct wl_display *). Leave other backends and overrides alone.
+/// SDL's own pointers to libwayland's dispatch and roundtrip, which share a signature.
 unsafe fn keyboard_dispatch() -> Option<(*mut Address, Address, Address)> {
     let symbol = |name: &CStr| unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
     if symbol(c"WebOSShowScreenKeyboard").is_null() {
