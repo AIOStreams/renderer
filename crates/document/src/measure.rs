@@ -8,6 +8,7 @@ use kurbo::{Affine, Rect, Size};
 #[derive(Default)]
 pub struct Metrics {
     pub scroll: (f64, f64),
+    pub scroll_min: (f64, f64),
     pub scroll_size: (f64, f64),
     pub client_size: (f64, f64),
     pub offset: (f64, f64),
@@ -56,8 +57,10 @@ impl Document {
             return Metrics::default();
         };
         let offset = doc.offset_rect(node.id);
+        let (scroll_min, _) = node.scroll_range();
         let mut metrics = Metrics {
             scroll: (node.scroll_offset().x, node.scroll_offset().y),
+            scroll_min: (scroll_min.x, scroll_min.y),
             scroll_size: (node.scroll_width() as f64, node.scroll_height() as f64),
             client_size: (node.client_width() as f64, node.client_height() as f64),
             offset: offset.as_ref().map_or((0.0, 0.0), |o| (o.x, o.y)),
@@ -70,6 +73,7 @@ impl Document {
             let window = (width as f64 / scale, height as f64 / scale);
             let page = node.final_layout().size.height as f64;
             metrics.scroll = (scroll.x, scroll.y);
+            metrics.scroll_min = (0.0, 0.0);
             metrics.client_size = window;
             metrics.scroll_size.0 = metrics.scroll_size.0.max(window.0);
             metrics.scroll_size.1 = metrics.scroll_size.1.max(window.1).max(page);
@@ -80,12 +84,13 @@ impl Document {
     /// Scrolls as far as there is to scroll.
     pub fn scroll_to(&mut self, number: u32, x: f64, y: f64) {
         let Metrics {
+            scroll_min: min,
             scroll_size,
             client_size,
             ..
         } = self.metrics(number);
-        let x = x.clamp(0.0, (scroll_size.0 - client_size.0).max(0.0));
-        let y = y.clamp(0.0, (scroll_size.1 - client_size.1).max(0.0));
+        let x = x.clamp(min.0, min.0 + (scroll_size.0 - client_size.0).max(0.0));
+        let y = y.clamp(min.1, min.1 + (scroll_size.1 - client_size.1).max(0.0));
         if y > 0.0 {
             self.scrolled.insert(number);
         } else {

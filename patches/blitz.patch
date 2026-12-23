@@ -2453,7 +2453,7 @@ index e97afd6..c02e756 100644
 -pub use text::{GeneratedTextInputEvent, TextInputData};
 +pub use text::{GeneratedTextInputEvent, TextInputData, line_limit};
 diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
-index 9d6799a..7668319 100644
+index 9d6799a..caec957 100644
 --- a/packages/blitz-dom/src/node/node.rs
 +++ b/packages/blitz-dom/src/node/node.rs
 @@ -1,4 +1,6 @@
@@ -2846,6 +2846,15 @@ index 9d6799a..7668319 100644
                          if !is_in_target(NodeId::from_u64(inline_box.id)) {
                              continue;
                          }
+@@ -2120,7 +2278,7 @@ impl Node {
+     }
+ 
+     /// Signed CSSOM scroll offsets, with zero at the initial scroll position.
+-    pub(crate) fn scroll_range(&self) -> (crate::Point<f64>, crate::Point<f64>) {
++    pub fn scroll_range(&self) -> (crate::Point<f64>, crate::Point<f64>) {
+         let layout = self.final_layout();
+         let reversed = layout.scrollable_overflow_rect.is_reversed();
+         let width = layout.scroll_width() as f64;
 @@ -2137,6 +2295,14 @@ impl Node {
          )
      }

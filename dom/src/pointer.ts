@@ -2,6 +2,7 @@ import { document } from './document';
 import { Event, MouseEvent, PointerEvent, Touch, TouchEvent, WheelEvent } from './events';
 import { dragField, fieldAt, hideMenu, holdField, noteTap, tapField } from './fields';
 import { Boost, velocityOf, type Fling, type Move } from './fling';
+import { Metric, metricOf } from './geometry';
 import { expose } from './host';
 import { cancelAnimationFrame, clearTimeout, requestAnimationFrame, setTimeout, wake } from './tasks';
 import { nodeOf, numberOf } from './tree';
@@ -230,15 +231,17 @@ function scrollWith(p: Pointer) {
 
 function scrollerOf(from: Element, dx: number, dy: number): Element | null {
   for (let at: Element | null = from; at && at !== root() && at.localName !== 'body'; at = at.parentElement) {
-    const [overflow, position, size, view] = dx
-      ? [styleOf(at, 'overflow-x'), at.scrollLeft, at.scrollWidth, at.clientWidth]
-      : [styleOf(at, 'overflow-y'), at.scrollTop, at.scrollHeight, at.clientHeight];
-    const hasRoom = (dx || dy) > 0 ? position < size - view - 1 : position > 0;
-    if (/auto|scroll/.test(overflow) && size > view && hasRoom) return at;
+    if (/auto|scroll/.test(styleOf(at, dx ? 'overflow-x' : 'overflow-y')) && hasRoom(at, dx, dy)) return at;
   }
   const page = root();
-  const [position, size, view] = dx ? [page.scrollLeft, page.scrollWidth, page.clientWidth] : [page.scrollTop, page.scrollHeight, page.clientHeight];
-  return size > view && ((dx || dy) > 0 ? position < size - view - 1 : position > 0) ? page : null;
+  return hasRoom(page, dx, dy) ? page : null;
+}
+
+function hasRoom(box: Element, dx: number, dy: number): boolean {
+  const [position, min, size, view] = dx
+    ? [box.scrollLeft, metricOf(box, Metric.ScrollLeftMin), box.scrollWidth, box.clientWidth]
+    : [box.scrollTop, metricOf(box, Metric.ScrollTopMin), box.scrollHeight, box.clientHeight];
+  return size > view && ((dx || dy) > 0 ? position < min + size - view - 1 : position > min);
 }
 
 function canPan(from: Element, isAcross: boolean): boolean {

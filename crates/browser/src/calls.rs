@@ -285,6 +285,7 @@ fn metrics(page: &mut Page, call: &Call) {
         m.client_size,
         m.offset,
         m.offset_size,
+        m.scroll_min,
     ];
     page.script
         .set_numbers(pairs.map(|(a, b)| [a, b]).as_flattened());

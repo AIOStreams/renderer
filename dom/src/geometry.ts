@@ -52,6 +52,8 @@ export const enum Metric {
   OffsetTop,
   OffsetWidth,
   OffsetHeight,
+  ScrollLeftMin,
+  ScrollTopMin,
 }
 
 export function metricOf(element: Element, metric: Metric): number {
