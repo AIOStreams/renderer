@@ -441,6 +441,11 @@ pub unsafe extern "C" fn renderer_keyboard_closed(running: &Running) {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_hidden(running: &Running, is_hidden: bool) {
+    running.page.set_hidden(is_hidden);
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_trim_memory(running: &Running) {
     running.page.trim_memory();
 }

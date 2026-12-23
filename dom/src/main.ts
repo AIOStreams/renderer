@@ -1,6 +1,6 @@
 import { playAnimations } from './animation';
 import { showCanvases } from './canvas';
-import { adoptPage, document } from './document';
+import { adoptPage, document, setHidden } from './document';
 import { AnimationEvent, Event, EventTarget, MessageEvent, PromiseRejectionEvent, TransitionEvent, report } from './events';
 import { checkFocus } from './focus';
 import { noteScrolled, takeScrolled } from './geometry';
@@ -83,6 +83,10 @@ expose({
 
   hostPrefer(reducedMotion: number, moreContrast: number) {
     prefer(reducedMotion === 1, moreContrast === 1);
+  },
+
+  hostVisibility(hidden: number) {
+    setHidden(hidden === 1);
   },
 
   hostScrolled() {

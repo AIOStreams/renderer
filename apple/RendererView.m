@@ -214,8 +214,8 @@ static void logLine(int level, const char *line) {
   _renderer = renderer_start(&start, tell, (__bridge void *)self);
 
   NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-  [center addObserver:self selector:@selector(attach) name:UIApplicationWillEnterForegroundNotification object:nil];
-  [center addObserver:self selector:@selector(detach) name:UIApplicationDidEnterBackgroundNotification object:nil];
+  [center addObserver:self selector:@selector(enteringForeground) name:UIApplicationWillEnterForegroundNotification object:nil];
+  [center addObserver:self selector:@selector(enteredBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
   [center addObserver:self selector:@selector(trimMemory) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
   [center addObserver:self selector:@selector(sceneEnded:) name:UISceneDidDisconnectNotification object:nil];
   for (NSNotificationName name in @[ UIAccessibilityReduceMotionStatusDidChangeNotification, UIAccessibilityDarkerSystemColorsStatusDidChangeNotification ])
@@ -343,6 +343,16 @@ static int kindOf(UITouch *touch) {
   if (!_renderer || !_isAttached) return;
   _isAttached = NO;
   renderer_detach(_renderer);
+}
+
+- (void)enteringForeground {
+  if (_renderer) renderer_hidden(_renderer, false);
+  [self attach];
+}
+
+- (void)enteredBackground {
+  if (_renderer) renderer_hidden(_renderer, true);
+  [self detach];
 }
 
 - (void)prefer {

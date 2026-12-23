@@ -66,7 +66,7 @@ namespace Renderer.Tizen
         readonly Tell tell;
         readonly Send post, type;
         readonly Stop stop, focus;
-        readonly Toggle seeThrough;
+        readonly Toggle seeThrough, hidden;
         readonly CutPage cut;
         IntPtr running;
 
@@ -92,6 +92,7 @@ namespace Renderer.Tizen
             stop = Function<Stop>("renderer_stop");
             focus = Function<Stop>("renderer_focus");
             seeThrough = Function<Toggle>("renderer_see_through");
+            hidden = Function<Toggle>("renderer_hidden");
             cut = Function<CutPage>("renderer_cut");
             var scale = Function<Measure>("renderer_scale");
 
@@ -182,6 +183,9 @@ namespace Renderer.Tizen
 
         /// <summary>Whether what the page leaves unpainted shows the app's windows beneath.</summary>
         public void SeeThrough(bool on) => seeThrough(running, on ? 1 : 0);
+
+        /// <summary>Whether the app is out of sight, as when paused.</summary>
+        public void Hidden(bool on) => hidden(running, on ? 1 : 0);
 
         /// <summary>Leaves part of the page clear, in the window's pixels, or with a width of 0 fills it in again.</summary>
         public void Cut(float left, float top, float width, float height, float topRadius, float bottomRadius) =>

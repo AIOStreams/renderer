@@ -60,8 +60,6 @@ export class Document extends ParentNode {
   readyState: 'loading' | 'interactive' | 'complete' = 'loading';
   currentScript: HTMLScriptElement | null = null;
   cookie = '';
-  readonly visibilityState = 'visible';
-  readonly hidden = false;
   readonly referrer = '';
   readonly compatMode = 'CSS1Compat';
   readonly characterSet = 'UTF-8';
@@ -90,6 +88,12 @@ export class Document extends ParentNode {
   }
   get fonts(): FontFaceSet {
     return (this.#fonts ??= new FontFaceSet());
+  }
+  get hidden(): boolean {
+    return isHidden;
+  }
+  get visibilityState(): 'visible' | 'hidden' {
+    return isHidden ? 'hidden' : 'visible';
   }
   get documentElement(): Element {
     return this.firstElementChild!;
@@ -214,6 +218,14 @@ Object.assign(Document.prototype, { oninput: null });
 takeParentNode(Document);
 
 export const document = new Document();
+
+let isHidden = false;
+
+export function setHidden(hidden: boolean): void {
+  if (hidden === isHidden) return;
+  isHidden = hidden;
+  document.dispatchEvent(new Event('visibilitychange'));
+}
 setPage(document);
 
 /** Joins the parsed page to the root, head and body the host starts with, its nodes 1 to 3. */

@@ -102,6 +102,8 @@ internal abstract class Renderer {
         bottomRadius: Float,
     )
 
+    external fun setHidden(handle: Long, isHidden: Boolean)
+
     external fun trimMemory(handle: Long)
 
     external fun stop(handle: Long)

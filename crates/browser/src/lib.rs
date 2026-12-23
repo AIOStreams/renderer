@@ -205,6 +205,7 @@ enum Message {
     Cut(Option<Hole>),
     SeeThrough(bool),
     Prefer(Preferences),
+    Hidden(bool),
     ScrollToTop,
     Edit(Edit),
     Pasted(Option<String>),
@@ -283,6 +284,11 @@ impl Handle {
 
     pub fn prefer(&self, preferences: Preferences) {
         self.tell(Message::Prefer(preferences));
+    }
+
+    /// Out of sight, as in an app in the background. A window detached for a moment is not.
+    pub fn set_hidden(&self, is_hidden: bool) {
+        self.tell(Message::Hidden(is_hidden));
     }
 
     pub fn scroll_to_top(&self) {

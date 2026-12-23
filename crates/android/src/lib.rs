@@ -363,6 +363,16 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_picked(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_setHidden(
+    _: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    is_hidden: jboolean,
+) {
+    unsafe { page(handle).set_hidden(is_hidden) };
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_trimMemory(
     _: *mut JNIEnv,
     _: jobject,

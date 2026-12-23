@@ -411,6 +411,11 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         context.applicationContext.registerComponentCallbacks(memory)
     }
 
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        ifOpen { renderer.setHidden(it, !isVisible) }
+    }
+
     override fun onDetachedFromWindow() {
         context.applicationContext.unregisterComponentCallbacks(memory)
         super.onDetachedFromWindow()

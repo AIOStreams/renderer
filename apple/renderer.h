@@ -124,6 +124,8 @@ void renderer_see_through(const Renderer *, bool is_see_through);
 void renderer_prefer(const Renderer *, bool reduced_motion, bool more_contrast);
 // Glides the page to its top.
 void renderer_scroll_to_top(const Renderer *);
+// Out of sight, as in the background. Detaching for a moment is not.
+void renderer_hidden(const Renderer *, bool is_hidden);
 // Lets go of what can be made again.
 void renderer_trim_memory(const Renderer *);
 // In device pixels; a width of 0 fills the hole in again.

@@ -396,6 +396,10 @@ impl Running {
                 self.script.call(c"hostWake", &[]);
             }
             Message::SeeThrough(is_see_through) => view.display.see_through(is_see_through),
+            Message::Hidden(is_hidden) => {
+                let hidden = [Arg::Number(is_hidden as u8 as f64)];
+                self.script.call(c"hostVisibility", &hidden);
+            }
             Message::ScrollToTop => drop(self.script.call(c"hostScrollToTop", &[])),
             Message::Prefer(preferences) => {
                 view.preferences = preferences;

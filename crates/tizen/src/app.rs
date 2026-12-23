@@ -159,6 +159,11 @@ pub unsafe extern "C" fn renderer_see_through(running: &mut Running, is_see_thro
     running.page.see_through(is_see_through != 0);
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_hidden(running: &Running, is_hidden: c_int) {
+    running.page.set_hidden(is_hidden != 0);
+}
+
 /// The window's pixels to a CSS pixel.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_scale(running: &Running) -> f32 {
