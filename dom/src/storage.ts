@@ -24,20 +24,22 @@ export class Storage {
     return Storage.of(this).#items.get(String(key)) ?? null;
   }
   setItem(key: unknown, value: unknown) {
-    Storage.of(this).#items.set(String(key), String(value));
-    Storage.of(this).#changed();
+    const own = Storage.of(this);
+    own.#items.set(String(key), String(value));
+    own.#changed();
   }
   removeItem(key: unknown) {
-    if (Storage.of(this).#items.delete(String(key))) Storage.of(this).#changed();
+    const own = Storage.of(this);
+    if (own.#items.delete(String(key))) own.#changed();
   }
   clear() {
-    Storage.of(this).#items.clear();
-    Storage.of(this).#changed();
+    const own = Storage.of(this);
+    own.#items.clear();
+    own.#changed();
   }
   entries() {
     return [...Storage.of(this).#items];
   }
-  /** Itself, or the one inside a proxy its methods are called on. */
   static of(storage: Storage): Storage {
     return inside.get(storage) ?? storage;
   }
@@ -48,7 +50,7 @@ const AS_PROPERTIES: ProxyHandler<Storage> = {
   get(storage, name, proxy) {
     if (typeof name === 'symbol') return undefined;
     if (!(name in storage)) return storage.getItem(name) ?? undefined;
-    // `this` in its methods is the proxy, as `localStorage` is in a browser, and the Storage is found from it.
+    // Bound to the proxy, which is what a script sees as `localStorage`.
     const own: unknown = Reflect.get(storage, name, storage);
     return typeof own === 'function' ? own.bind(proxy) : own;
   },
