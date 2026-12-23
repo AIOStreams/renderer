@@ -4,6 +4,9 @@ import { setTimeout } from './tasks';
 /** Writes are gathered for this long, as each writes everything. */
 const SAVE_MS = 500;
 
+/** The Storage inside each proxy, for its methods called on the proxy. */
+const inside = new WeakMap<object, Storage>();
+
 export class Storage {
   readonly #items: Map<string, string>;
   readonly #changed: () => void;
@@ -12,37 +15,44 @@ export class Storage {
     this.#changed = changed;
   }
   get length() {
-    return this.#items.size;
+    return Storage.of(this).#items.size;
   }
   key(index: number) {
-    return [...this.#items.keys()][index] ?? null;
+    return [...Storage.of(this).#items.keys()][index] ?? null;
   }
   getItem(key: unknown) {
-    return this.#items.get(String(key)) ?? null;
+    return Storage.of(this).#items.get(String(key)) ?? null;
   }
   setItem(key: unknown, value: unknown) {
-    this.#items.set(String(key), String(value));
-    this.#changed();
+    const own = Storage.of(this);
+    own.#items.set(String(key), String(value));
+    own.#changed();
   }
   removeItem(key: unknown) {
-    if (this.#items.delete(String(key))) this.#changed();
+    const own = Storage.of(this);
+    if (own.#items.delete(String(key))) own.#changed();
   }
   clear() {
-    this.#items.clear();
-    this.#changed();
+    const own = Storage.of(this);
+    own.#items.clear();
+    own.#changed();
   }
   entries() {
-    return [...this.#items];
+    return [...Storage.of(this).#items];
+  }
+  static of(storage: Storage): Storage {
+    return inside.get(storage) ?? storage;
   }
 }
 
 /** Items can be read and written as properties too. */
 const AS_PROPERTIES: ProxyHandler<Storage> = {
-  get(storage, name) {
+  get(storage, name, proxy) {
     if (typeof name === 'symbol') return undefined;
     if (!(name in storage)) return storage.getItem(name) ?? undefined;
+    // Bound to the proxy, which is what a script sees as `localStorage`.
     const own: unknown = Reflect.get(storage, name, storage);
-    return typeof own === 'function' ? own.bind(storage) : own;
+    return typeof own === 'function' ? own.bind(proxy) : own;
   },
   set(storage, name, value) {
     storage.setItem(name, value);
@@ -59,7 +69,12 @@ const AS_PROPERTIES: ProxyHandler<Storage> = {
     return value === null ? undefined : { value, configurable: true, enumerable: true, writable: true };
   },
 };
-const create = (items: [string, string][], changed?: () => void) => new Proxy(new Storage(items, changed), AS_PROPERTIES);
+function create(items: [string, string][], changed?: () => void): Storage {
+  const storage = new Storage(items, changed);
+  const proxy = new Proxy(storage, AS_PROPERTIES);
+  inside.set(proxy, storage);
+  return proxy;
+}
 
 let isSaving = false;
 
