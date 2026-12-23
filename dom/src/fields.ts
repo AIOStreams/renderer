@@ -233,9 +233,17 @@ function act(field: HTMLInputElement) {
   fire(field, new KeyboardEvent('keyup', about));
 }
 
+function missingIn(form: Element | null): HTMLInputElement | undefined {
+  if (!form || form.hasAttribute('novalidate')) return;
+  const fields = [...form.querySelectorAll('input, textarea')].filter(isField);
+  return fields.find((other) => other.hasAttribute('required') && !isLocked(other) && !other.value);
+}
+
 function submit(field: HTMLInputElement) {
   finishComposing(field);
-  (field.form as { requestSubmit?(): void } | null)?.requestSubmit?.();
+  const missing = missingIn(field.form);
+  if (missing) missing.focus();
+  else (field.form as { requestSubmit?(): void } | null)?.requestSubmit?.();
   keyboardField = null;
   host.keyboard(false);
 }
