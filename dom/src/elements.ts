@@ -43,7 +43,6 @@ export class HTMLElement extends Element {
   get offsetHeight() {
     return Math.round(metricOf(this, Metric.OffsetHeight));
   }
-  /** What `offsetLeft` and `offsetTop` are measured from: null for the body, as a walk up the parents ends there. */
   get offsetParent(): Element | null {
     const node = numberOf(this);
     return node ? (nodeOf(host.offsetParent(node)) as Element | null) : null;

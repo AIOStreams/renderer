@@ -36,16 +36,15 @@ impl Document {
             .is_some_and(|id| is_displayed(&self.doc, id) && !is_skipped(&self.doc, id))
     }
 
-    /// Its `offsetParent`: what `offsetLeft` and `offsetTop` are measured from. None for the root and the body, and
-    /// for one not laid out.
     pub fn offset_parent(&mut self, number: u32) -> Option<u32> {
         self.settle();
+        let id = self.id(number)?;
         let doc: &BaseDocument = &self.doc;
-        let node = doc.get_node(self.id(number)?)?;
-        if number == ROOT || node.data.is_element_with_tag_name(&local_name!("body")) {
+        let node = doc.get_node(id)?;
+        let is_body = node.data.is_element_with_tag_name(&local_name!("body"));
+        if number == ROOT || is_body || !is_displayed(doc, id) {
             return None;
         }
-        node.primary_styles()?;
         self.number(Some(node.offset_parent()?.id))
     }
 
