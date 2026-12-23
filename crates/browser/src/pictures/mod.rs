@@ -1,7 +1,7 @@
 mod copies;
 mod decode;
 
-use crate::net::{Client, Request, Stack};
+use crate::net::{Client, Order, Pool, Request};
 use crate::threads::PICTURES;
 use crate::trace::section;
 use copies::Copies;
@@ -96,11 +96,10 @@ pub struct Pictures {
     store: Arc<Mutex<Store>>,
     cache: Arc<PathBuf>,
     client: Client,
-    /// Downloads, newest first.
-    fetches: Stack,
-    /// What needs only the disk, newest first: never behind a download.
-    files: Stack,
-    decodes: Stack,
+    fetches: Pool,
+    /// What needs only the disk, which never waits behind a download.
+    files: Pool,
+    decodes: Pool,
     copies: Copies,
     canvases: Arc<Mutex<HashMap<u32, String>>>,
     /// In device pixels, as nothing is drawn larger.
@@ -119,9 +118,10 @@ impl Pictures {
             store: Default::default(),
             cache: Arc::new(cache.into()),
             client,
-            fetches: Stack::new("pictures", 4, PICTURES),
-            files: Stack::new("picture files", 2, PICTURES),
-            decodes: Stack::new("decoder", 2, PICTURES),
+            // Newest first: what was asked for last is on screen, what came before was scrolled past.
+            fetches: Pool::new("pictures", 4, PICTURES, Order::Newest),
+            files: Pool::new("picture files", 2, PICTURES, Order::Newest),
+            decodes: Pool::new("decoder", 2, PICTURES, Order::Newest),
             copies: Copies::new(),
             canvases: Default::default(),
             screen,
@@ -142,7 +142,7 @@ impl Pictures {
         }
     }
 
-    /// Fetches a picture unless it is on disk, which is looked at first, apart from the downloads.
+    /// Fetches a picture unless it is on disk.
     pub fn fetch(&self, url: String, done: impl FnOnce(Option<Loaded>) + Send + 'static) {
         let this = self.clone();
         self.files.run(move || {
@@ -151,7 +151,7 @@ impl Pictures {
                 return done(this.know(name, &file));
             }
             let again = this.clone();
-            this.fetches.run(move || done(again.find(url)));
+            this.fetches.run(move || done(again.download(url, name)));
         });
     }
 
@@ -163,30 +163,25 @@ impl Pictures {
         });
     }
 
-    /// Its file, if it is on disk (an SVG under its own name).
     fn kept(&self, name: &str) -> Option<(Vec<u8>, String)> {
         [name.to_string(), format!("{name}.svg")]
             .into_iter()
             .find_map(|name| Some((std::fs::read(self.cache.join(&name)).ok()?, name)))
     }
 
-    fn find(&self, url: String) -> Option<Loaded> {
-        let name = name_for(&url);
-        let found = self.kept(&name).or_else(|| {
-            let answer = section(c"download", || {
-                self.client.send(&Request {
-                    method: "GET".into(),
-                    url,
-                    headers: "accept: image/webp,image/png,image/jpeg,*/*;q=0.5\n".into(),
-                    body: Vec::new(),
-                })
-            });
-            let answer = answer
-                .ok()
-                .filter(|r| r.status == 200 && !r.body.is_empty())?;
-            self.write(name, answer.body)
+    fn download(&self, url: String, name: String) -> Option<Loaded> {
+        let answer = section(c"download", || {
+            self.client.send(&Request {
+                method: "GET".into(),
+                url,
+                headers: "accept: image/webp,image/png,image/jpeg,*/*;q=0.5\n".into(),
+                body: Vec::new(),
+            })
         });
-        let (file, name) = found?;
+        let answer = answer
+            .ok()
+            .filter(|r| r.status == 200 && !r.body.is_empty())?;
+        let (file, name) = self.write(name, answer.body)?;
         self.know(name, &file)
     }
 

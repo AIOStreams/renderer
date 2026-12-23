@@ -1,6 +1,6 @@
 use crate::display::Display;
 use crate::fields::{self, Fields};
-use crate::net::{Client, Pool};
+use crate::net::{Client, Order, Pool};
 use crate::pictures::Pictures;
 use crate::saved::{self, Job};
 use crate::sockets::{News, Sockets};
@@ -206,7 +206,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             files: setup.files.clone(),
             app: app.clone(),
             client: client.clone(),
-            requests: Pool::new("requests", 6, NORMAL),
+            requests: Pool::new("requests", 6, NORMAL, Order::Oldest),
             pictures: pictures.clone(),
             sockets: Sockets::new(move |id, what| tell_of_socket(&news, id, what)),
             saved: saved::start(setup.data.join("saved.db")),

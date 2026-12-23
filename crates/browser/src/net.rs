@@ -1,5 +1,5 @@
 use crate::threads::set_priority;
-use std::sync::mpsc::{Sender, channel};
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use ureq::{Agent, ResponseExt, http};
@@ -23,84 +23,67 @@ pub struct Response {
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Threads that take jobs in turn.
-#[derive(Clone)]
-pub struct Pool(Sender<Job>);
-
-impl Pool {
-    pub fn new(name: &str, threads: usize, priority: i32) -> Self {
-        let (to, from) = channel::<Job>();
-        let from = Arc::new(Mutex::new(from));
-        for _ in 0..threads {
-            let from = from.clone();
-            let work = move || {
-                set_priority(priority);
-                loop {
-                    let Ok(job) = from.lock().unwrap().recv() else {
-                        return;
-                    };
-                    job();
-                }
-            };
-            std::thread::Builder::new()
-                .name(name.into())
-                .spawn(work)
-                .unwrap();
-        }
-        Self(to)
-    }
-
-    pub fn run(&self, job: impl FnOnce() + Send + 'static) {
-        let _ = self.0.send(Box::new(job));
-    }
+#[derive(Clone, Copy)]
+pub enum Order {
+    Oldest,
+    Newest,
 }
 
-/**
- * Threads that take the newest job first. For pictures: the ones asked for last are the ones on screen now, and those
- * asked for while scrolling past are worth less the longer they wait. A first-come queue made the poster focus came to
- * rest on wait for every poster scrolled past, seconds on a TV.
- */
-#[derive(Clone)]
-pub struct Stack(Arc<StackHandle>);
+struct Queue {
+    jobs: VecDeque<Job>,
+    closed: bool,
+}
 
-struct StackJobs {
-    jobs: Mutex<(Vec<Job>, bool)>,
+struct Shared {
+    queue: Mutex<Queue>,
     ready: Condvar,
+    order: Order,
 }
 
-/// Dropped with the last `Stack`, which lets the threads end once the jobs are done.
-struct StackHandle(Arc<StackJobs>);
+impl Shared {
+    fn next(&self) -> Option<Job> {
+        let mut queue = self.queue.lock().unwrap();
+        loop {
+            let job = match self.order {
+                Order::Oldest => queue.jobs.pop_front(),
+                Order::Newest => queue.jobs.pop_back(),
+            };
+            if job.is_some() || queue.closed {
+                return job;
+            }
+            queue = self.ready.wait(queue).unwrap();
+        }
+    }
+}
 
-impl Drop for StackHandle {
+/// The threads hold the `Shared` too, so only this one's drop says the pool is gone.
+struct Owner(Arc<Shared>);
+
+impl Drop for Owner {
     fn drop(&mut self) {
-        self.0.jobs.lock().unwrap().1 = true;
+        self.0.queue.lock().unwrap().closed = true;
         self.0.ready.notify_all();
     }
 }
 
-impl Stack {
-    pub fn new(name: &str, threads: usize, priority: i32) -> Self {
-        let shared = Arc::new(StackJobs {
-            jobs: Mutex::new((Vec::new(), false)),
+#[derive(Clone)]
+pub struct Pool(Arc<Owner>);
+
+impl Pool {
+    pub fn new(name: &str, threads: usize, priority: i32, order: Order) -> Self {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
             ready: Condvar::new(),
+            order,
         });
         for _ in 0..threads {
             let shared = shared.clone();
             let work = move || {
                 set_priority(priority);
-                loop {
-                    let job = {
-                        let mut jobs = shared.jobs.lock().unwrap();
-                        loop {
-                            if let Some(job) = jobs.0.pop() {
-                                break job;
-                            }
-                            if jobs.1 {
-                                return;
-                            }
-                            jobs = shared.ready.wait(jobs).unwrap();
-                        }
-                    };
+                while let Some(job) = shared.next() {
                     job();
                 }
             };
@@ -109,12 +92,12 @@ impl Stack {
                 .spawn(work)
                 .unwrap();
         }
-        Self(Arc::new(StackHandle(shared)))
+        Self(Arc::new(Owner(shared)))
     }
 
     pub fn run(&self, job: impl FnOnce() + Send + 'static) {
         let shared = &self.0.0;
-        shared.jobs.lock().unwrap().0.push(Box::new(job));
+        shared.queue.lock().unwrap().jobs.push_back(Box::new(job));
         shared.ready.notify_one();
     }
 }
