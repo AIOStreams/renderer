@@ -247,7 +247,8 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             Fling::Chromium => 0.0,
             Fling::UIKit => 1.0,
         };
-        script.set_numbers(&[width, height, scale, pointer, fling]);
+        let long_press = setup.long_press_ms as f64;
+        script.set_numbers(&[width, height, scale, pointer, fling, long_press]);
         log::info!(
             "loading page {number}, {}, on {}",
             setup.address,

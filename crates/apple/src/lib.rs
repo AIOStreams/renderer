@@ -246,6 +246,7 @@ pub unsafe extern "C" fn renderer_start(
             more_contrast: start.more_contrast,
         },
         fling: Fling::UIKit,
+        long_press_ms: 500,
         address: text(start.address),
         start_script: text(start.start_script),
         port: text(start.port),

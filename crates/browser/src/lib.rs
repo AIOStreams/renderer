@@ -118,6 +118,7 @@ pub struct Setup {
     pub pointer: Pointer,
     pub preferences: Preferences,
     pub fling: Fling,
+    pub long_press_ms: u32,
     /// The address the page believes it was loaded from.
     pub address: String,
     /// Runs before any script of the page's own.

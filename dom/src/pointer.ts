@@ -3,7 +3,7 @@ import { Event, MouseEvent, PointerEvent, Touch, TouchEvent, WheelEvent } from '
 import { dragField, fieldAt, hideMenu, holdField, noteTap, tapField } from './fields';
 import { Boost, velocityOf, type Fling, type Move, type Vector } from './fling';
 import { Metric, metricOf } from './geometry';
-import { expose } from './host';
+import { LONG_PRESS_MS, expose } from './host';
 import { cancelAnimationFrame, clearTimeout, requestAnimationFrame, setTimeout, wake } from './tasks';
 import { nodeOf, numberOf } from './tree';
 import type { Element } from './element';
@@ -11,7 +11,6 @@ import type { HTMLInputElement } from './elements';
 
 /** How far a finger moves before it scrolls, in CSS pixels. */
 const SLOP = 8;
-const LONG_PRESS_MS = 500;
 const TO_TOP_MS = 300;
 /** How many of a finger's movements its speed is taken from at most. */
 const MOVES = 20;

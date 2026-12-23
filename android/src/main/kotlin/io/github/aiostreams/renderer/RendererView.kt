@@ -25,6 +25,7 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewStructure
 import android.view.WindowInsets
 import android.view.autofill.AutofillManager
@@ -166,6 +167,7 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
             data = dataFolder(context).path,
             isSeeThrough = true,
             pointer = pointerKind(),
+            longPressMs = ViewConfiguration.getLongPressTimeout(),
         )
         resize()
         if (holder.surface.isValid) attach()

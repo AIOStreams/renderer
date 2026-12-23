@@ -89,6 +89,7 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
     data: jstring,
     is_see_through: jboolean,
     pointer: jint,
+    long_press_ms: jint,
 ) -> jlong {
     browser::logs::start(None, Box::new(logcat::write));
     let handle = unsafe {
@@ -109,6 +110,7 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_start(
             },
             preferences: Preferences::default(),
             fling: Fling::Chromium,
+            long_press_ms: long_press_ms.max(0) as u32,
             address: text(env, address),
             start_script: text(env, start_script),
             port: text(env, port),

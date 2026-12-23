@@ -46,6 +46,7 @@ internal abstract class Renderer {
         isSeeThrough: Boolean,
         /** 0 for none, 1 for a finger, 2 for a mouse. */
         pointer: Int,
+        longPressMs: Int,
     ): Long
 
     external fun attach(handle: Long, surface: Surface, refreshRate: Float)

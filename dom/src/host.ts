@@ -156,3 +156,4 @@ export function setShape(width: number, height: number, ratio: number): void {
 export const POINTER = host.numbers[3];
 /** 0 for Chromium's flings, 1 for UIKit's. */
 export const FLING = host.numbers[4];
+export const LONG_PRESS_MS = host.numbers[5];

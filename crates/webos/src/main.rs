@@ -367,6 +367,7 @@ mod run {
             pointer: tv.pointer(),
             preferences: Preferences::default(),
             fling: Fling::Chromium,
+            long_press_ms: 500,
             address: page_info["address"].as_str().unwrap_or_default().into(),
             start_script,
             port: page_info["port"].as_str().unwrap_or_default().into(),

@@ -125,6 +125,7 @@ pub unsafe extern "C" fn renderer_start(start: &Start, tell: Tell) -> *mut Runni
         pointer: tv.pointer(),
         preferences: Preferences::default(),
         fling: Fling::Chromium,
+        long_press_ms: 500,
         address: text(start.address),
         start_script: text(start.start_script),
         port: text(start.port),
