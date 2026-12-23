@@ -110,17 +110,40 @@ export abstract class Node extends EventTarget {
   static readonly DOCUMENT_POSITION_CONTAINED_BY = 16;
 
   number = 0;
-  parentNode: Node | null = null;
-  firstChild: Node | null = null;
-  lastChild: Node | null = null;
-  nextSibling: Node | null = null;
-  previousSibling: Node | null = null;
+  readonly #type: number;
+  readonly #name: string;
+  #parent: Node | null = null;
+  #first: Node | null = null;
+  #last: Node | null = null;
+  #next: Node | null = null;
+  #previous: Node | null = null;
 
-  constructor(
-    readonly nodeType: number,
-    readonly nodeName: string
-  ) {
+  constructor(type: number, name: string) {
     super();
+    [this.#type, this.#name] = [type, name];
+  }
+
+  // Getters on the prototype, as libraries take a browser's own from there.
+  get nodeType() {
+    return this.#type;
+  }
+  get nodeName() {
+    return this.#name;
+  }
+  get parentNode() {
+    return this.#parent;
+  }
+  get firstChild() {
+    return this.#first;
+  }
+  get lastChild() {
+    return this.#last;
+  }
+  get nextSibling() {
+    return this.#next;
+  }
+  get previousSibling() {
+    return this.#previous;
   }
 
   canCopy(): boolean {
@@ -178,13 +201,13 @@ export abstract class Node extends EventTarget {
     // Within the document a move is one change, as the host takes the node from wherever it was.
     if (node.parentNode) node.parentNode.unlink(node);
     const previous = next ? next.previousSibling : this.lastChild;
-    node.parentNode = this;
-    node.previousSibling = previous;
-    node.nextSibling = next;
-    if (previous) previous.nextSibling = node;
-    else this.firstChild = node;
-    if (next) next.previousSibling = node;
-    else this.lastChild = node;
+    node.#parent = this;
+    node.#previous = previous;
+    node.#next = next;
+    if (previous) previous.#next = node;
+    else this.#first = node;
+    if (next) next.#previous = node;
+    else this.#last = node;
     if (this.number) placeCopy(node);
     else if (node.number) removeCopy(node);
     if (isWatched()) changed(this, 'childList', { addedNodes: [node], previousSibling: previous, nextSibling: next });
@@ -194,11 +217,11 @@ export abstract class Node extends EventTarget {
   }
   private unlink(node: Node) {
     const { previousSibling, nextSibling } = node;
-    if (previousSibling) previousSibling.nextSibling = nextSibling;
-    else this.firstChild = nextSibling;
-    if (nextSibling) nextSibling.previousSibling = previousSibling;
-    else this.lastChild = previousSibling;
-    node.parentNode = node.previousSibling = node.nextSibling = null;
+    if (previousSibling) previousSibling.#next = nextSibling;
+    else this.#first = nextSibling;
+    if (nextSibling) nextSibling.#previous = previousSibling;
+    else this.#last = previousSibling;
+    node.#parent = node.#previous = node.#next = null;
     if (isWatched()) changed(this, 'childList', { removedNodes: [node], previousSibling, nextSibling });
   }
   removeChild<T extends Node>(node: T): T {
@@ -389,6 +412,14 @@ export abstract class ParentNode extends Node {
   }
 }
 
+/** Copies ParentNode's members onto `Kind`'s own prototype, where a browser has them. */
+export function takeParentNode(Kind: { prototype: object }): void {
+  for (const name of Object.getOwnPropertyNames(ParentNode.prototype)) {
+    if (name === 'constructor' || Object.hasOwn(Kind.prototype, name)) continue;
+    Object.defineProperty(Kind.prototype, name, Object.getOwnPropertyDescriptor(ParentNode.prototype, name)!);
+  }
+}
+
 export function escapeSelector(text: string): string {
   return String(text).replace(/^\d|[^\w-]/g, (c) => (/\d/.test(c) ? `\\3${c} ` : `\\${c}`));
 }
@@ -401,5 +432,6 @@ export class DocumentFragment extends ParentNode {
     return new DocumentFragment();
   }
 }
+takeParentNode(DocumentFragment);
 
 Object.assign(Node.prototype, { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 });

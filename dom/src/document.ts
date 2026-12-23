@@ -4,7 +4,7 @@ import { Event, EventTarget } from './events';
 import { activeElement, forgetLost } from './focus';
 import { DOMRect } from './geometry';
 import { location, navigate } from './location';
-import { Comment, DocumentFragment, Node, ParentNode, Text, listOf, nodeOf, placeCopy, setNumber, setPage } from './tree';
+import { Comment, DocumentFragment, Node, ParentNode, Text, listOf, nodeOf, placeCopy, setNumber, setPage, takeParentNode } from './tree';
 
 export const selection = {
   rangeCount: 0,
@@ -214,6 +214,7 @@ export class Document extends ParentNode {
 
 // React decides how to hear of typing by whether the document has this.
 Object.assign(Document.prototype, { oninput: null });
+takeParentNode(Document);
 
 export const document = new Document();
 setPage(document);

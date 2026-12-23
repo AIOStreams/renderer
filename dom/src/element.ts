@@ -6,7 +6,7 @@ import { parseHtml, toHtml } from './html';
 import { changed, isWatched } from './mutations';
 import { CSSStyleDeclaration, DATASET, DOMTokenList } from './style';
 import { wake } from './tasks';
-import { Node, ParentNode, nodeOf, numberOf } from './tree';
+import { Node, ParentNode, nodeOf, numberOf, takeParentNode } from './tree';
 
 export const HTML = 'http://www.w3.org/1999/xhtml';
 export const SVG = 'http://www.w3.org/2000/svg';
@@ -20,7 +20,8 @@ const HANDLED = new Set(['src', 'srcset', 'style', 'loading']);
 export const pseudoElements = new Map<string, Element>();
 
 export class Element extends ParentNode {
-  readonly tagName: string;
+  readonly #localName: string;
+  readonly #namespaceURI: string;
   readonly attributeMap = new Map<string, string>();
   /** The name of the picture it shows. */
   picture = '';
@@ -31,12 +32,19 @@ export class Element extends ParentNode {
   #classes?: DOMTokenList;
   #dataset?: Record<string, string>;
 
-  constructor(
-    readonly localName: string,
-    readonly namespaceURI: string
-  ) {
+  constructor(localName: string, namespaceURI: string) {
     super(Node.ELEMENT_NODE, namespaceURI === HTML ? localName.toUpperCase() : localName);
-    this.tagName = this.nodeName;
+    [this.#localName, this.#namespaceURI] = [localName, namespaceURI];
+  }
+
+  get localName() {
+    return this.#localName;
+  }
+  get namespaceURI() {
+    return this.#namespaceURI;
+  }
+  get tagName() {
+    return this.nodeName;
   }
 
   override canCopy() {
@@ -285,6 +293,7 @@ export function reflectFlags(Class: { prototype: Element }, properties: string[]
 }
 
 reflect(Element, { id: 'id', slot: 'slot', role: 'role' });
+takeParentNode(Element);
 
 export class SVGElement extends Element {
   constructor(tag = 'svg') {
