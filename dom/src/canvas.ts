@@ -266,7 +266,6 @@ Object.assign(HTMLCanvasElement.prototype, {
     const { width, height, data } = pixelsOf(this);
     return `data:image/png;base64,${toBase64(host.encodePicture(width, height, data))}`;
   },
-  /** A PNG whatever is asked for, as a browser gives for a type it can't write. */
   toBlob(this: HTMLCanvasElement, give: (blob: Blob | null) => void) {
     const { width, height, data } = pixelsOf(this);
     const blob = width && height ? new Blob([host.encodePicture(width, height, data)], { type: 'image/png' }) : null;
