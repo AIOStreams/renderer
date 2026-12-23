@@ -3,7 +3,7 @@
 /// Turns tvOS's focus moves into steps for a page that keeps its own focus: tvOS moves focus through an invisible grid
 /// of poster-sized cells over the page as it would through an app's posters. Focus goes back to the middle once the
 /// remote rests.
-@interface FocusGrid : UICollectionView
+@interface FocusGrid : UIView
 @property(nonatomic, copy) void (^onStep)(UIFocusHeading heading);
 - (instancetype)initWithFrame:(CGRect)frame;
 @end
