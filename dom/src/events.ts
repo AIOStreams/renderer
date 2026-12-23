@@ -147,6 +147,14 @@ export function report(error: unknown, where: string): void {
   isReporting = false;
 }
 
+const PASSIVE_BY_DEFAULT = new Set(['touchstart', 'touchmove', 'wheel', 'mousewheel']);
+
+function isPassiveByDefault(target: EventTarget, type: string): boolean {
+  if (!PASSIVE_BY_DEFAULT.has(type)) return false;
+  const page = global.document as { documentElement?: unknown; body?: unknown } | undefined;
+  return target === (global as unknown) || target === page || target === page?.documentElement || target === page?.body;
+}
+
 function listenersOf(target: EventTarget, type: string): Entry[] | undefined {
   return (target as unknown as { [LISTENERS]?: Map<string, Entry[]> })[LISTENERS]?.get(type);
 }
@@ -189,7 +197,8 @@ export class EventTarget {
 
   addEventListener(type: string, listener: Listener | null, options?: Options | boolean) {
     const target = (this ?? global) as EventTarget & { [LISTENERS]?: Map<string, Entry[]> };
-    const { capture = false, once = false, passive = false, signal } = typeof options === 'object' && options ? options : { capture: !!options };
+    const given: Options = typeof options === 'object' && options ? options : { capture: !!options };
+    const { capture = false, once = false, passive = isPassiveByDefault(target, type), signal } = given;
     if (!listener || signal?.aborted) return;
     const map: Map<string, Entry[]> = (target[LISTENERS] ??= new Map());
     const all = map.get(type) ?? [];

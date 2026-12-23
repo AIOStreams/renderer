@@ -1,7 +1,7 @@
 import { document } from './document';
 import { Event, MouseEvent, PointerEvent, Touch, TouchEvent, WheelEvent } from './events';
 import { dragField, fieldAt, hideMenu, holdField, noteTap, tapField } from './fields';
-import { Boost, velocityOf, type Fling, type Move } from './fling';
+import { Boost, velocityOf, type Fling, type Move, type Vector } from './fling';
 import { Metric, metricOf } from './geometry';
 import { expose } from './host';
 import { cancelAnimationFrame, clearTimeout, requestAnimationFrame, setTimeout, wake } from './tasks';
@@ -16,9 +16,13 @@ const TO_TOP_MS = 300;
 /** How many of a finger's movements its speed is taken from at most. */
 const MOVES = 20;
 
+type Axis = 'x' | 'y';
+type Pans = [x: boolean, y: boolean];
+
 interface Pointer {
   pointerId: number;
   kind: string;
+  isPrimary: boolean;
   x: number;
   y: number;
   buttons: number;
@@ -35,7 +39,7 @@ interface Pointer {
   /** Whether the press gets mouse events too, which a prevented `pointerdown` takes away from a finger. */
   hasMouseEvents: boolean;
   scroller: Element | null;
-  isAcross: boolean;
+  pans: Pans;
   moves: Move[];
   longPress: number;
   field: HTMLInputElement | null;
@@ -68,7 +72,7 @@ function pointerEvent(type: string, p: Pointer, more: object = {}) {
     ...at(p),
     pointerId: p.pointerId,
     pointerType: p.kind,
-    isPrimary: true,
+    isPrimary: p.isPrimary,
     pressure: p.buttons ? 0.5 : 0,
     button: p.button,
     buttons: p.buttons,
@@ -112,23 +116,25 @@ function moveOver(p: Pointer, next: Element | null, withMouse: boolean) {
   const last = p.over;
   if (last === next) return;
   p.over = next;
+  cross(p, last, next, true, withMouse);
+}
+
+let tapped: Element | null = null;
+
+function cross(p: Pointer, last: Element | null, next: Element | null, withPointer: boolean, withMouse: boolean) {
   const common = shared(last, next);
   const below = (from: Element | null) => ancestors(from).slice(0, common ? ancestors(from).indexOf(common) : undefined);
+  const tell = (at: Element, kind: string, related: Element | null) => {
+    if (withPointer) fire(at, pointerEvent(`pointer${kind}`, p, { relatedTarget: related }));
+    if (withMouse) fire(at, mouseEvent(`mouse${kind}`, p, { relatedTarget: related }));
+  };
   if (last?.isConnected) {
-    fire(last, pointerEvent('pointerout', p, { relatedTarget: next }));
-    if (withMouse) fire(last, mouseEvent('mouseout', p, { relatedTarget: next }));
-    for (const left of below(last)) {
-      fire(left, pointerEvent('pointerleave', p, { relatedTarget: next }));
-      if (withMouse) fire(left, mouseEvent('mouseleave', p, { relatedTarget: next }));
-    }
+    tell(last, 'out', next);
+    for (const left of below(last)) tell(left, 'leave', next);
   }
   if (!next) return;
-  fire(next, pointerEvent('pointerover', p, { relatedTarget: last }));
-  if (withMouse) fire(next, mouseEvent('mouseover', p, { relatedTarget: last }));
-  for (const entered of below(next).reverse()) {
-    fire(entered, pointerEvent('pointerenter', p, { relatedTarget: last }));
-    if (withMouse) fire(entered, mouseEvent('mouseenter', p, { relatedTarget: last }));
-  }
+  tell(next, 'over', last);
+  for (const entered of below(next).reverse()) tell(entered, 'enter', last);
 }
 
 const FOCUSABLE = 'a[href], area[href], button, input, select, textarea, summary, [tabindex], [contenteditable]';
@@ -161,7 +167,8 @@ function press(p: Pointer, target: Element) {
   p.from = p.last = [p.x, p.y];
   // A finger that stops a fling does nothing else.
   p.canClick = !stopped || !isTouch(p);
-  p.canScroll = isTouch(p);
+  p.isPrimary = !isTouch(p) || ![...pointers.values()].some((other) => other !== p && isTouch(other) && other.pressed);
+  p.canScroll = isTouch(p) && p.isPrimary;
   p.hasLeftSlop = false;
   p.scroller = null;
   p.moves = [[time, p.x, p.y]];
@@ -214,11 +221,12 @@ function move(p: Pointer, target: Element) {
 
 function startScroll(p: Pointer, pressed: Element) {
   const [dx, dy] = [p.x - p.from[0], p.y - p.from[1]];
-  const isAcross = Math.abs(dx) > Math.abs(dy);
-  const scroller = scrollerOf(pressed, isAcross ? -dx : 0, isAcross ? 0 : -dy);
-  if (!scroller || !canPan(pressed, isAcross)) return;
+  const [panX, panY] = pansOf(pressed);
+  if (Math.abs(dx) > Math.abs(dy) ? !panX : !panY) return;
+  const scroller = scrollerOf(pressed, -dx, -dy);
+  if (!scroller) return;
   p.scroller = scroller;
-  p.isAcross = isAcross;
+  p.pans = [panX && movesAlong(scroller, 'x'), panY && movesAlong(scroller, 'y')];
   p.last = [p.x, p.y];
   host.cancelPointer();
   fire(pressed, pointerEvent('pointercancel', p));
@@ -227,54 +235,69 @@ function startScroll(p: Pointer, pressed: Element) {
 
 function scrollWith(p: Pointer) {
   const scroller = p.scroller!;
-  const [dx, dy] = [p.last[0] - p.x, p.last[1] - p.y];
-  if (p.isAcross) scroller.scrollLeft += dx;
-  else scroller.scrollTop += dy;
-  boost.drag(p.isAcross ? [dx, 0] : [0, dy], time);
+  const [dx, dy] = [p.pans[0] ? p.last[0] - p.x : 0, p.pans[1] ? p.last[1] - p.y : 0];
+  if (dx) scroller.scrollLeft += dx;
+  if (dy) scroller.scrollTop += dy;
+  boost.drag([dx, dy], time);
   p.last = [p.x, p.y];
 }
 
 function scrollerOf(from: Element, dx: number, dy: number): Element | null {
+  // Only the way it mostly goes, or a row that scrolls across would take drags down the page.
+  const [axis, by] = Math.abs(dx) > Math.abs(dy) ? (['x', dx] as const) : (['y', dy] as const);
   for (let at: Element | null = from; at && at !== root() && at.localName !== 'body'; at = at.parentElement) {
-    if (/auto|scroll/.test(styleOf(at, dx ? 'overflow-x' : 'overflow-y')) && hasRoom(at, dx, dy)) return at;
+    if (!scrollsAlong(at, axis)) continue;
+    if (hasRoom(at, axis, by)) return at;
+    if (overflows(at, axis) && styleOf(at, `overscroll-behavior-${axis}`) !== 'auto') return null;
   }
-  const page = root();
-  return hasRoom(page, dx, dy) ? page : null;
+  return hasRoom(root(), axis, by) ? root() : null;
 }
 
-function hasRoom(box: Element, dx: number, dy: number): boolean {
-  const [position, min, size, view] = dx
-    ? [box.scrollLeft, metricOf(box, Metric.ScrollLeftMin), box.scrollWidth, box.clientWidth]
-    : [box.scrollTop, metricOf(box, Metric.ScrollTopMin), box.scrollHeight, box.clientHeight];
-  return size > view && ((dx || dy) > 0 ? position < min + size - view - 1 : position > min);
+const scrollsAlong = (box: Element, axis: Axis) => /auto|scroll/.test(styleOf(box, `overflow-${axis}`));
+const overflows = (box: Element, axis: Axis) => (axis === 'x' ? box.scrollWidth > box.clientWidth : box.scrollHeight > box.clientHeight);
+const movesAlong = (box: Element, axis: Axis) => overflows(box, axis) && (box === root() || scrollsAlong(box, axis));
+
+function hasRoom(box: Element, axis: Axis, by: number): boolean {
+  if (!by || !overflows(box, axis)) return false;
+  const [position, min, size, view] =
+    axis === 'x'
+      ? [box.scrollLeft, metricOf(box, Metric.ScrollLeftMin), box.scrollWidth, box.clientWidth]
+      : [box.scrollTop, metricOf(box, Metric.ScrollTopMin), box.scrollHeight, box.clientHeight];
+  return by > 0 ? position < min + size - view - 1 : position > min;
 }
 
-function canPan(from: Element, isAcross: boolean): boolean {
-  return ancestors(from).every((at) => {
+function pansOf(from: Element): Pans {
+  const pans: Pans = [true, true];
+  for (let at: Element | null = from; at; at = at.parentElement) {
     const action = styleOf(at, 'touch-action');
-    if (action === 'none') return false;
-    if (action === 'pan-x') return isAcross;
-    if (action === 'pan-y') return !isAcross;
-    return true;
-  });
+    if (action !== 'auto' && action !== 'manipulation') {
+      const words = action.split(' ');
+      pans[0] &&= words.includes('pan-x');
+      pans[1] &&= words.includes('pan-y');
+    }
+    if (scrollsAlong(at, 'x') || scrollsAlong(at, 'y')) break;
+  }
+  return pans;
 }
 
 function startFling(p: Pointer) {
+  const { pans } = p;
+  const scroller = p.scroller!;
   const [vx, vy] = velocityOf(p.moves, time);
-  const of = boost.start(p.isAcross ? [-vx, 0] : [0, -vy], p.moves[p.moves.length - 1][0]);
+  const of = boost.start([pans[0] ? -vx : 0, pans[1] ? -vy : 0], p.moves[p.moves.length - 1][0]);
   if (!of) return;
-  const { scroller, isAcross } = p;
-  const position = () => (isAcross ? scroller!.scrollLeft : scroller!.scrollTop);
+  const position = (): Vector => [scroller.scrollLeft, scroller.scrollTop];
   const start = position();
   let last = start;
   const step = (now: number) => {
     const { x, y, isOver } = of.at(now);
-    const to = start + (isAcross ? x : y);
-    if (isAcross) scroller!.scrollLeft = to;
-    else scroller!.scrollTop = to;
+    const to: Vector = [start[0] + x, start[1] + y];
+    if (pans[0]) scroller.scrollLeft = to[0];
+    if (pans[1]) scroller.scrollTop = to[1];
+    const at = position();
     // Something else has scrolled it, or it is at its end.
-    const isHeld = Math.abs(position() - to) > 1 && position() === last;
-    last = position();
+    const isHeld = pans.every((along, i) => !along || (Math.abs(at[i] - to[i]) > 1 && at[i] === last[i]));
+    last = at;
     fling = isOver || isHeld ? null : { of, frame: requestAnimationFrame(step) };
   };
   fling = { of, frame: requestAnimationFrame(step) };
@@ -293,12 +316,15 @@ function lift(p: Pointer, target: Element) {
       return;
     }
     fire(p.captured ?? pressed, pointerEvent('pointerup', p));
-    const isTap = fire(pressed, touchEvent('touchend', p)) && p.canClick;
+    const isTap = fire(pressed, touchEvent('touchend', p)) && p.canClick && p.isPrimary;
     moveOver(p, null, false);
     endCapture(p);
     if (!isTap) return;
     noteTap();
+    if (tapped !== pressed) cross(p, tapped, pressed, false, true);
+    tapped = pressed;
     if (p.hasMouseEvents) {
+      fire(pressed, mouseEvent('mousemove', p));
       const pressing = { button: 0, buttons: 1 };
       if (fire(pressed, mouseEvent('mousedown', p, pressing))) focusFor(pressed);
       fire(pressed, mouseEvent('mouseup', p, { button: 0, buttons: 0 }));
@@ -343,6 +369,7 @@ function pointerOf(pointerId: number, kind: string): Pointer {
   const p: Pointer = {
     pointerId,
     kind,
+    isPrimary: true,
     x: 0,
     y: 0,
     buttons: 0,
@@ -357,7 +384,7 @@ function pointerOf(pointerId: number, kind: string): Pointer {
     hasLeftSlop: false,
     hasMouseEvents: true,
     scroller: null,
-    isAcross: false,
+    pans: [false, false],
     moves: [],
     longPress: 0,
     field: null,
@@ -421,7 +448,7 @@ expose({
     if (fire(target, event)) {
       stopFling();
       const scroller = scrollerOf(target, dx, dy);
-      if (scroller) scroller.scrollBy(dx, dy);
+      if (scroller) scroller.scrollBy(movesAlong(scroller, 'x') ? dx : 0, movesAlong(scroller, 'y') ? dy : 0);
     }
     wake();
   },
