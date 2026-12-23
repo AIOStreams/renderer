@@ -31,6 +31,7 @@ interface Pointer {
   last: [number, number];
   canClick: boolean;
   canScroll: boolean;
+  hasLeftSlop: boolean;
   /** Whether the press gets mouse events too, which a prevented `pointerdown` takes away from a finger. */
   hasMouseEvents: boolean;
   scroller: Element | null;
@@ -161,6 +162,7 @@ function press(p: Pointer, target: Element) {
   // A finger that stops a fling does nothing else.
   p.canClick = !stopped || !isTouch(p);
   p.canScroll = isTouch(p);
+  p.hasLeftSlop = false;
   p.scroller = null;
   p.moves = [[time, p.x, p.y]];
   moveOver(p, target, !isTouch(p));
@@ -193,18 +195,21 @@ function move(p: Pointer, target: Element) {
   if (!pressed) return;
   p.moves.push([time, p.x, p.y]);
   if (p.moves.length > MOVES) p.moves.shift();
-  if (!p.scroller && Math.hypot(p.x - p.from[0], p.y - p.from[1]) > SLOP) {
-    p.canClick = false;
-    clearTimeout(p.longPress);
-    if (p.canScroll && !p.captured) startScroll(p, pressed);
-  }
   if (p.scroller) {
     scrollWith(p);
     fire(pressed, touchEvent('touchmove', p, false));
     return;
   }
   fire(p.captured ?? pressed, pointerEvent('pointermove', p));
+  if (!p.hasLeftSlop && Math.hypot(p.x - p.from[0], p.y - p.from[1]) > SLOP) {
+    p.hasLeftSlop = true;
+    p.canClick = false;
+    clearTimeout(p.longPress);
+  }
+  if (!p.hasLeftSlop && p.canScroll) return;
   if (!fire(pressed, touchEvent('touchmove', p))) p.canScroll = false;
+  if (p.canScroll && !p.captured) startScroll(p, pressed);
+  if (p.scroller) scrollWith(p);
 }
 
 function startScroll(p: Pointer, pressed: Element) {
@@ -349,6 +354,7 @@ function pointerOf(pointerId: number, kind: string): Pointer {
     last: [0, 0],
     canClick: false,
     canScroll: false,
+    hasLeftSlop: false,
     hasMouseEvents: true,
     scroller: null,
     isAcross: false,
