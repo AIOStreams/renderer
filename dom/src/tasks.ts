@@ -21,7 +21,6 @@ let lastId = 0;
 let frameTime = 0;
 
 let areFramesHeld = false;
-/** The last thing run was a task: a timer that is due goes next. */
 let wasTask = false;
 
 export function wake(): void {
@@ -56,15 +55,13 @@ expose({
   hostWake: wake,
 
   /**
-   * Runs one thing that is due, or says how long until the next: 0 for at once, less for never. After running
-   * something it is always asked again, as the promises it settled run only once this has returned, and a timer they
-   * set would be slept through.
+   * Runs one thing that is due and says 0, to be asked again once the promises it settled have run, as a timer they
+   * set would be slept through. Else how long until the next: less for never.
    */
   hostTask(): number {
     const now = host.now();
+    // Tasks and due timers take turns, or a page that keeps posting itself tasks would hold its timers back.
     const timer = tasks.length && !wasTask ? undefined : nextTimer();
-    // In turns, as in a browser: a page that posts itself its next piece of work, as React does, always has a task
-    // waiting, and its timers never ran until all of it was done.
     const isDue = !!timer && timer.due <= now;
     const task = isDue ? undefined : tasks.shift();
     wasTask = !!task;
