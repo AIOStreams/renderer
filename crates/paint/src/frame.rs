@@ -171,7 +171,7 @@ impl Around {
                 a,
                 b,
                 c: m.c - a * shift.x as f32 - b * shift.y as f32,
-                row: m.row,
+                ..*m
             }
         });
         for mask in self.masks.iter() {
@@ -284,6 +284,8 @@ impl Frame {
         self.is_moving = false;
         let window = Rect::new(0.0, 0.0, width as f64, height as f64);
         self.add(drawing, &Around::new(window), clock);
+        // The painter draws no flat inside another.
+        self.flatten_fades(&is_opaque);
         self.finish(&is_opaque, &mut has);
     }
 
@@ -342,30 +344,11 @@ impl Frame {
         let window = Rect::new(0.0, 0.0, self.size.0, self.size.1);
         frame.add(drawing, &Around::new(window), clock);
         self.is_moving |= frame.is_moving;
-        let boxes = frame.vertices.as_chunks::<4>().0.iter().map(|[a, .., d]| {
-            let [x0, y0, x1, y1] = [a.pos[0], a.pos[1], d.pos[0], d.pos[1]].map(f64::from);
-            Rect::new(x0, y0, x1, y1)
-        });
+        let boxes = (0..frame.quads.len()).map(|quad| box_of_quad(&frame.vertices, quad));
         let Some(area) = boxes.reduce(|a, b| a.union(b)).map(|area| area.expand()) else {
             return;
         };
-        let (clip, clip_radii) = placed(None);
-        let corner = |x: f64, y: f64| Vertex {
-            pos: [x as f32, y as f32],
-            uv: [(x > area.x0) as u8 as f32, (y > area.y0) as u8 as f32],
-            color: [255; 4],
-            kind: PICTURE,
-            shape: centre(area),
-            clip,
-            clip_radii,
-            ..Default::default()
-        };
-        let Some(corners) = around.place(&[
-            corner(area.x0, area.y0),
-            corner(area.x1, area.y0),
-            corner(area.x0, area.y1),
-            corner(area.x1, area.y1),
-        ]) else {
+        let Some(corners) = around.place(&flat_corners(area)) else {
             return;
         };
         let quad = self.quads.len();
@@ -379,6 +362,143 @@ impl Frame {
         });
         let part = Part::whole(area);
         self.flats.push(Flat { part, frame, quad });
+    }
+
+    /// A mask fades each quad by itself, so where quads overlap in a gradient's fade, those beneath show through.
+    /// There they are drawn to a texture that the mask fades as one.
+    fn flatten_fades(&mut self, is_opaque: &impl Fn(u64) -> bool) {
+        let mut first = 0;
+        while first < self.quads.len() {
+            first = match self.masked_run(first) {
+                Some((mask, end)) if self.flatten_fade(first..end, mask, is_opaque) => end + 1,
+                Some((_, end)) => end,
+                None => first + 1,
+            };
+        }
+    }
+
+    fn masked_run(&self, first: usize) -> Option<(MaskGradient, usize)> {
+        let quads = &self.quads[first..];
+        let fading = self.quads[first].masks.iter().filter(|m| m.fade.is_some());
+        let runs = fading.map(|mask| {
+            let on = quads
+                .iter()
+                .take_while(|q| q.masks.iter().any(|m| m == mask));
+            (*mask, first + on.count())
+        });
+        runs.max_by_key(|&(_, end)| end)
+            .filter(|&(_, end)| end > first + 1)
+    }
+
+    fn flatten_fade(
+        &mut self,
+        run: Range<usize>,
+        mask: MaskGradient,
+        is_opaque: &impl Fn(u64) -> bool,
+    ) -> bool {
+        let boxes: Vec<Rect> = run
+            .clone()
+            .map(|i| box_of_quad(&self.vertices, i))
+            .collect();
+        let area = boxes.iter().fold(boxes[0], |all, b| all.union(*b));
+        let Some((strip, shown)) = mask.split(area) else {
+            return false;
+        };
+        let crossing: Vec<usize> = run
+            .clone()
+            .filter(|&i| overlap(boxes[i - run.start], strip))
+            .collect();
+        let is_flattened = |i: usize| self.flats.iter().any(|flat| flat.quad == i);
+        let can_move = |i: &usize| {
+            let quad = &self.quads[*i];
+            quad.glass.is_none() && quad.cut.is_none() && !is_flattened(*i)
+        };
+        let is_under_glass = self
+            .panes
+            .iter()
+            .any(|pane| run.start < pane.first && pane.first < run.end);
+        if !self.overlap_apart(&crossing, strip, is_opaque)
+            || !crossing.iter().all(can_move)
+            || is_under_glass
+        {
+            return false;
+        }
+        let mut faded = Frame {
+            size: self.size,
+            ..Default::default()
+        };
+        let to_strip = Around::new(strip);
+        for &i in &crossing {
+            if let Some(corners) = to_strip.place(self.vertices[i * 4..].first_chunk().unwrap()) {
+                faded.vertices.extend(corners);
+                let masks = self.quads[i].masks.without(&mask);
+                faded.quads.push(Quad {
+                    masks,
+                    ..self.quads[i]
+                });
+            }
+        }
+        let to_shown = Around::new(shown);
+        for i in run.clone() {
+            self.quads[i].masks = self.quads[i].masks.without(&mask);
+            match to_shown.place(self.vertices[i * 4..].first_chunk().unwrap()) {
+                Some(corners) => self.vertices[i * 4..i * 4 + 4].copy_from_slice(&corners),
+                None => self.hide(i),
+            }
+        }
+        let mut masks = Masks::default();
+        masks.add(mask);
+        self.insert_flat(run.end, faded, strip.expand(), masks);
+        true
+    }
+
+    /// Not counting pictures stacked the same size, which `mask_as_one` fades as one. Past a few, some are taken to.
+    fn overlap_apart(
+        &self,
+        quads: &[usize],
+        strip: Rect,
+        is_opaque: &impl Fn(u64) -> bool,
+    ) -> bool {
+        if quads.len() > MOST_COMPARED {
+            return true;
+        }
+        let boxes: Vec<Rect> = quads
+            .iter()
+            .map(|&i| box_of_quad(&self.vertices, i).intersect(strip))
+            .collect();
+        let is_one_stack = |below: usize, above: usize| {
+            (below..above)
+                .all(|i| self.is_stacked(i) && self.quads[i + 1].picture.is_some_and(is_opaque))
+        };
+        (0..quads.len()).any(|n| {
+            (n + 1..quads.len())
+                .any(|m| overlap(boxes[n], boxes[m]) && !is_one_stack(quads[n], quads[m]))
+        })
+    }
+
+    fn insert_flat(&mut self, at: usize, frame: Frame, area: Rect, masks: Masks) {
+        let picture = Some(flat_id(self.flats.len()));
+        self.vertices.splice(at * 4..at * 4, flat_corners(area));
+        self.quads.insert(
+            at,
+            Quad {
+                picture,
+                masks,
+                ..Default::default()
+            },
+        );
+        for pane in &mut self.panes {
+            pane.first += (pane.first >= at) as usize;
+        }
+        for flat in &mut self.flats {
+            flat.quad += (flat.quad >= at) as usize;
+        }
+        let part = Part::whole(area);
+        self.flats.push(Flat {
+            part,
+            frame,
+            quad: at,
+        });
     }
 
     fn add_quads(
@@ -613,6 +733,42 @@ impl Frame {
         first
     }
 }
+
+fn flat_corners(area: Rect) -> [Vertex; 4] {
+    let (clip, clip_radii) = placed(None);
+    let corner = |x: f64, y: f64| Vertex {
+        pos: [x as f32, y as f32],
+        uv: [(x > area.x0) as u8 as f32, (y > area.y0) as u8 as f32],
+        color: [255; 4],
+        kind: PICTURE,
+        shape: centre(area),
+        clip,
+        clip_radii,
+        ..Default::default()
+    };
+    [
+        corner(area.x0, area.y0),
+        corner(area.x1, area.y0),
+        corner(area.x0, area.y1),
+        corner(area.x1, area.y1),
+    ]
+}
+
+fn box_of_quad(vertices: &[Vertex], quad: usize) -> Rect {
+    let (a, d) = (&vertices[quad * 4], &vertices[quad * 4 + 3]);
+    Rect::new(
+        a.pos[0] as f64,
+        a.pos[1] as f64,
+        d.pos[0] as f64,
+        d.pos[1] as f64,
+    )
+}
+
+fn overlap(a: Rect, b: Rect) -> bool {
+    !a.intersect(b).is_zero_area()
+}
+
+const MOST_COMPARED: usize = 16;
 
 fn area_of(vertices: &[Vertex], quad: usize) -> f64 {
     let (a, d) = (&vertices[quad * 4], &vertices[quad * 4 + 3]);

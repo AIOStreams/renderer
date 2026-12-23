@@ -18,7 +18,8 @@ use anyrender::{
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, Vec2};
 use peniko::color::Srgb;
 use peniko::{
-    BlendMode, Color, Compose, Fill, FontData, Gradient, GradientKind, ImageBrushRef, StyleRef,
+    BlendMode, Color, ColorStop, Compose, Extend, Fill, FontData, Gradient, GradientKind,
+    ImageBrushRef, StyleRef,
 };
 use std::sync::Arc;
 
@@ -123,6 +124,22 @@ fn line_of(gradient: &Gradient, transform: Affine) -> Option<(f64, f64, f64)> {
     let d = to - from;
     let l = d.hypot2();
     (l > 0.0).then(|| (d.x / l, d.y / l, -(from.x * d.x + from.y * d.y) / l))
+}
+
+fn fade_of(gradient: &Gradient) -> Option<[f32; 2]> {
+    if gradient.extend != Extend::Pad {
+        return None;
+    }
+    let stops = &gradient.stops;
+    let alpha = |stop: &ColorStop| stop.color.components[3];
+    let leading = |value: f32| stops.iter().take_while(|s| alpha(s) == value).last();
+    let trailing = |value: f32| stops.iter().rev().take_while(|s| alpha(s) == value).last();
+    let (clear, opaque) = match (alpha(stops.first()?), alpha(stops.last()?)) {
+        (0.0, 1.0) => (leading(0.0)?, trailing(1.0)?),
+        (1.0, 0.0) => (trailing(0.0)?, leading(1.0)?),
+        _ => return None,
+    };
+    Some([clear.offset, opaque.offset])
 }
 
 fn middle_color(gradient: &Gradient) -> Color {
@@ -686,6 +703,7 @@ impl<'a> Scene<'a> {
             b: b as f32,
             c: c as f32,
             row: self.memory.ramps.row(gradient),
+            fade: fade_of(gradient),
         };
         let mut layers = self.layers.iter().rev();
         let content = layers.find(|layer| layer.kind == LayerKind::Content);
@@ -1023,6 +1041,10 @@ impl PaintScene for Scene<'_> {
             if self.mask(&paint, bounds, brush) {
                 return;
             }
+        } else if let Paint::Gradient(gradient) = &paint
+            && gradient.stops.iter().all(|s| s.color.components[3] == 0.0)
+        {
+            return;
         }
         if let Some(found) = rounded(shape, transform) {
             return self.fill_box(found, &paint, transform, brush_transform);

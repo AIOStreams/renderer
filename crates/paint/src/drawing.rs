@@ -1,6 +1,7 @@
 //! What the page's thread hands over to be drawn: quads, and between them the drawings that are kept or move.
 use crate::glass::Glass;
 use crate::pictures::Blur;
+use crate::ramps::WIDTH;
 use crate::shapes::Rounded;
 use crate::tint::Tint;
 use anyrender::Motion;
@@ -54,6 +55,38 @@ pub struct MaskGradient {
     pub b: f32,
     pub c: f32,
     pub row: u16,
+    /// Where along the ramp it is last wholly clear and first wholly opaque, if it is one or the other past them.
+    pub fade: Option<[f32; 2]>,
+}
+
+impl MaskGradient {
+    /// Of `area`, the strip where it fades, if it fades along an axis, and the part where it lets all through.
+    pub fn split(&self, area: Rect) -> Option<(Rect, Rect)> {
+        let [clear, opaque] = self.fade?;
+        let (along_x, slope) = match (self.a, self.b) {
+            (a, 0.0) if a != 0.0 => (true, a),
+            (0.0, b) if b != 0.0 => (false, b),
+            _ => return None,
+        };
+        // Linear filtering blends each texel of the ramp with its neighbours.
+        let margin = 2.0 / WIDTH as f32 * (opaque - clear).signum();
+        let at = |t: f32| ((t - self.c) / slope) as f64;
+        let (clear, opaque) = (at(clear - margin), at(opaque + margin));
+        let (from, to) = (clear.min(opaque).floor(), clear.max(opaque).ceil());
+        let span = |from: f64, to: f64| {
+            if along_x {
+                Rect::new(from.max(area.x0), area.y0, to.min(area.x1), area.y1)
+            } else {
+                Rect::new(area.x0, from.max(area.y0), area.x1, to.min(area.y1))
+            }
+        };
+        let shown = if opaque > clear {
+            span(to, f64::INFINITY)
+        } else {
+            span(f64::NEG_INFINITY, from)
+        };
+        Some((span(from, to), shown))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -79,6 +112,14 @@ impl Masks {
 
     pub fn map(&self, f: impl Fn(&MaskGradient) -> MaskGradient) -> Self {
         Self(self.0.map(|m| if m.row > 0 { f(&m) } else { m }))
+    }
+
+    pub fn without(&self, mask: &MaskGradient) -> Self {
+        let mut left = Self::default();
+        for kept in self.iter().filter(|m| *m != mask) {
+            left.add(*kept);
+        }
+        left
     }
 
     /// For the shader, with each row beside its gradient.
