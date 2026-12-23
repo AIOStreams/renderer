@@ -9,6 +9,10 @@ import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.CompletionInfo
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -88,7 +92,7 @@ internal class Field(json: String) {
 
 /** The keyboard edits a copy of the field here at once, each change goes to the page, and the page's account [take]s over. */
 internal class FieldConnection(
-    view: View,
+    private val view: View,
     field: Field,
     private val edit: (kind: Int, a: Int, b: Int, text: String?) -> Unit,
     private val paste: () -> Unit,
@@ -96,6 +100,8 @@ internal class FieldConnection(
 ) : BaseInputConnection(view, true) {
     var editedAt = 0L
         private set
+    private val isMultiline = field.kind == "textarea"
+    private var watcher: ExtractedTextRequest? = null
 
     init {
         take(field)
@@ -107,6 +113,30 @@ internal class FieldConnection(
         Selection.setSelection(copy, field.anchor.coerceAtMost(copy.length), field.focus.coerceAtMost(copy.length))
         val composing = field.composing
         if (composing == null) removeComposingSpans(copy) else setComposingRegionOnly(composing[0], composing[1])
+        tellExtracted()
+    }
+
+    override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
+        if (flags and InputConnection.GET_EXTRACTED_TEXT_MONITOR != 0) watcher = request
+        return extracted()
+    }
+
+    private fun extracted(): ExtractedText? {
+        val copy = editable ?: return null
+        return ExtractedText().apply {
+            text = copy.toString()
+            partialStartOffset = -1
+            partialEndOffset = -1
+            selectionStart = Selection.getSelectionStart(copy)
+            selectionEnd = Selection.getSelectionEnd(copy)
+            if (!isMultiline) flags = ExtractedText.FLAG_SINGLE_LINE
+        }
+    }
+
+    private fun tellExtracted() {
+        val token = watcher?.token ?: return
+        val text = extracted() ?: return
+        view.context.getSystemService(InputMethodManager::class.java).updateExtractedText(view, token, text)
     }
 
     private fun setComposingRegionOnly(start: Int, end: Int) {
@@ -117,6 +147,7 @@ internal class FieldConnection(
     private fun send(kind: Int, a: Int = 0, b: Int = 0, text: String? = null): Boolean {
         editedAt = android.os.SystemClock.uptimeMillis()
         edit(kind, a, b, text)
+        tellExtracted()
         return true
     }
 
