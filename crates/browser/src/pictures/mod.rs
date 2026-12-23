@@ -1,7 +1,7 @@
 mod copies;
 mod decode;
 
-use crate::net::{Client, Pool, Request};
+use crate::net::{Client, Order, Pool, Request};
 use crate::threads::PICTURES;
 use crate::trace::section;
 use copies::Copies;
@@ -97,6 +97,8 @@ pub struct Pictures {
     cache: Arc<PathBuf>,
     client: Client,
     fetches: Pool,
+    /// What needs only the disk, which never waits behind a download.
+    files: Pool,
     decodes: Pool,
     copies: Copies,
     canvases: Arc<Mutex<HashMap<u32, String>>>,
@@ -116,8 +118,10 @@ impl Pictures {
             store: Default::default(),
             cache: Arc::new(cache.into()),
             client,
-            fetches: Pool::new("pictures", 4, PICTURES),
-            decodes: Pool::new("decoder", 2, PICTURES),
+            // Newest first: what was asked for last is on screen, what came before was scrolled past.
+            fetches: Pool::new("pictures", 4, PICTURES, Order::Newest),
+            files: Pool::new("picture files", 2, PICTURES, Order::Newest),
+            decodes: Pool::new("decoder", 2, PICTURES, Order::Newest),
             copies: Copies::new(),
             canvases: Default::default(),
             screen,
@@ -141,44 +145,50 @@ impl Pictures {
     /// Fetches a picture unless it is on disk.
     pub fn fetch(&self, url: String, done: impl FnOnce(Option<Loaded>) + Send + 'static) {
         let this = self.clone();
-        self.fetches.run(move || done(this.find(url)));
+        self.files.run(move || {
+            let name = name_for(&url);
+            if let Some((file, name)) = this.kept(&name) {
+                return done(this.know(name, &file));
+            }
+            let again = this.clone();
+            this.fetches.run(move || done(again.download(url, name)));
+        });
     }
 
     pub fn recall(&self, name: String, done: impl FnOnce(Option<Loaded>) + Send + 'static) {
         let this = self.clone();
-        self.fetches.run(move || {
+        self.files.run(move || {
             let file = std::fs::read(this.cache.join(&name)).ok();
             done(file.and_then(|file| this.know(name, &file)));
         });
     }
 
-    fn find(&self, url: String) -> Option<Loaded> {
-        let name = name_for(&url);
-        let kept = [name.clone(), format!("{name}.svg")]
+    fn kept(&self, name: &str) -> Option<(Vec<u8>, String)> {
+        [name.to_string(), format!("{name}.svg")]
             .into_iter()
-            .find_map(|name| Some((std::fs::read(self.cache.join(&name)).ok()?, name)));
-        let found = kept.or_else(|| {
-            let answer = section(c"download", || {
-                self.client.send(&Request {
-                    method: "GET".into(),
-                    url,
-                    headers: "accept: image/webp,image/png,image/jpeg,*/*;q=0.5\n".into(),
-                    body: Vec::new(),
-                })
-            });
-            let answer = answer
-                .ok()
-                .filter(|r| r.status == 200 && !r.body.is_empty())?;
-            self.write(name, answer.body)
+            .find_map(|name| Some((std::fs::read(self.cache.join(&name)).ok()?, name)))
+    }
+
+    fn download(&self, url: String, name: String) -> Option<Loaded> {
+        let answer = section(c"download", || {
+            self.client.send(&Request {
+                method: "GET".into(),
+                url,
+                headers: "accept: image/webp,image/png,image/jpeg,*/*;q=0.5\n".into(),
+                body: Vec::new(),
+            })
         });
-        let (file, name) = found?;
+        let answer = answer
+            .ok()
+            .filter(|r| r.status == 200 && !r.body.is_empty())?;
+        let (file, name) = self.write(name, answer.body)?;
         self.know(name, &file)
     }
 
     /// Takes a file the page has.
     pub fn take_file(&self, file: Vec<u8>, done: impl FnOnce(Option<Loaded>) + Send + 'static) {
         let this = self.clone();
-        self.fetches.run(move || {
+        self.files.run(move || {
             let written = this.write(name_for(&file), file);
             done(written.and_then(|(file, name)| this.know(name, &file)));
         });

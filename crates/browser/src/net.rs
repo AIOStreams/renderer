@@ -1,6 +1,6 @@
 use crate::threads::set_priority;
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use ureq::{Agent, ResponseExt, http};
 
@@ -23,22 +23,67 @@ pub struct Response {
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Threads that take jobs in turn.
+#[derive(Clone, Copy)]
+pub enum Order {
+    Oldest,
+    Newest,
+}
+
+struct Queue {
+    jobs: VecDeque<Job>,
+    closed: bool,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+    order: Order,
+}
+
+impl Shared {
+    fn next(&self) -> Option<Job> {
+        let mut queue = self.queue.lock().unwrap();
+        loop {
+            let job = match self.order {
+                Order::Oldest => queue.jobs.pop_front(),
+                Order::Newest => queue.jobs.pop_back(),
+            };
+            if job.is_some() || queue.closed {
+                return job;
+            }
+            queue = self.ready.wait(queue).unwrap();
+        }
+    }
+}
+
+/// The threads hold the `Shared` too, so only this one's drop says the pool is gone.
+struct Owner(Arc<Shared>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.0.queue.lock().unwrap().closed = true;
+        self.0.ready.notify_all();
+    }
+}
+
 #[derive(Clone)]
-pub struct Pool(Sender<Job>);
+pub struct Pool(Arc<Owner>);
 
 impl Pool {
-    pub fn new(name: &str, threads: usize, priority: i32) -> Self {
-        let (to, from) = channel::<Job>();
-        let from = Arc::new(Mutex::new(from));
+    pub fn new(name: &str, threads: usize, priority: i32, order: Order) -> Self {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            ready: Condvar::new(),
+            order,
+        });
         for _ in 0..threads {
-            let from = from.clone();
+            let shared = shared.clone();
             let work = move || {
                 set_priority(priority);
-                loop {
-                    let Ok(job) = from.lock().unwrap().recv() else {
-                        return;
-                    };
+                while let Some(job) = shared.next() {
                     job();
                 }
             };
@@ -47,11 +92,13 @@ impl Pool {
                 .spawn(work)
                 .unwrap();
         }
-        Self(to)
+        Self(Arc::new(Owner(shared)))
     }
 
     pub fn run(&self, job: impl FnOnce() + Send + 'static) {
-        let _ = self.0.send(Box::new(job));
+        let shared = &self.0.0;
+        shared.queue.lock().unwrap().jobs.push_back(Box::new(job));
+        shared.ready.notify_one();
     }
 }
 
