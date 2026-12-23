@@ -167,9 +167,13 @@ export class FormData {
 }
 
 /** What an address of the page's own holds, or nothing for one that has to be fetched. */
-export function dataOf(url: string): { bytes: Uint8Array; picture?: Picture } | null {
+export function dataOf(url: string): { bytes: Uint8Array; type: string; picture?: Picture } | null {
   if (url.startsWith('blob:')) return blobOf(url) ?? new Blob();
   const [, about, data] = /^data:([^,]*),(.*)$/s.exec(url) ?? [];
   if (data === undefined) return null;
-  return { bytes: /;base64/i.test(about) ? fromBase64(data) : host.encode(decodeURIComponent(data)) };
+  const isBase64 = /;base64$/i.test(about);
+  return {
+    bytes: isBase64 ? fromBase64(data) : host.encode(decodeURIComponent(data)),
+    type: (isBase64 ? about.slice(0, -';base64'.length) : about) || 'text/plain;charset=US-ASCII',
+  };
 }

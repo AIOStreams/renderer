@@ -197,12 +197,11 @@ export function fetch(input: unknown, init?: RequestInit): Promise<Response> {
     const blob = blobOf(url);
     if (blob) return resolve(new Response(blob, { headers: { 'content-type': blob.type }, picture: blob.picture }));
     if (url.startsWith('data:')) {
-      const type = /^data:([^,]*?)(?:;base64)?,/is.exec(url)?.[1] || 'text/plain;charset=US-ASCII';
       try {
         const data = dataOf(url);
-        if (data) return resolve(new Response(data.bytes, { headers: { 'content-type': type }, url }));
+        if (data) return resolve(new Response(data.bytes, { headers: { 'content-type': data.type }, url }));
       } catch {}
-      return reject(new TypeError('Failed to fetch: a data URL that cannot be read'));
+      return reject(new TypeError('Failed to fetch'));
     }
     if (isInApp(url)) {
       const file = host.read(pathInApp(url));
