@@ -1,6 +1,6 @@
 //! The system's fonts, for characters that the page's own lack.
+use crate::FontFamilyName;
 use blitz_dom::{BULLET_FONT, FontContext};
-use parley::FontFamilyName;
 use parley::fontique::{
     Blob, Collection, CollectionOptions, FamilyId, FontInfoOverride, FontStyle, FontWeight,
     FontWidth, GenericFamily, Script, SourceCache, SourceKind,
@@ -147,26 +147,23 @@ pub fn system() -> FontContext {
     }
 }
 
-pub fn file(families: &str, bold: bool) -> Option<(PathBuf, u32)> {
+pub fn file(name: &FontFamilyName, bold: bool) -> Option<(PathBuf, u32)> {
     let mut fonts = SYSTEM.get()?.lock().unwrap();
     let weight = if bold {
         FontWeight::BOLD
     } else {
         FontWeight::NORMAL
     };
-    let mut names = FontFamilyName::parse_css_list(families).flatten();
-    names.find_map(|name| {
-        let id = match name {
-            FontFamilyName::Named(name) => fonts.family_id(&name),
-            FontFamilyName::Generic(generic) => fonts.generic_families(generic).next(),
-        }?;
-        let family = fonts.family(id)?;
-        let font = family.match_font(FontWidth::NORMAL, FontStyle::Normal, weight, false)?;
-        match &font.source().kind {
-            SourceKind::Path(path) => Some((path.to_path_buf(), font.index())),
-            SourceKind::Memory(_) => None,
-        }
-    })
+    let id = match name {
+        FontFamilyName::Named(name) => fonts.family_id(name),
+        FontFamilyName::Generic(generic) => fonts.generic_families(*generic).next(),
+    }?;
+    let family = fonts.family(id)?;
+    let font = family.match_font(FontWidth::NORMAL, FontStyle::Normal, weight, false)?;
+    match &font.source().kind {
+        SourceKind::Path(path) => Some((path.to_path_buf(), font.index())),
+        SourceKind::Memory(_) => None,
+    }
 }
 
 fn ids(fonts: &mut Collection, names: &[&str]) -> Vec<FamilyId> {

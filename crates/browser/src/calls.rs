@@ -5,6 +5,8 @@ use crate::net::Request;
 use crate::page::{Page, with};
 use crate::pictures::Loaded;
 use crate::saved::Job;
+#[cfg(feature = "libass")]
+use document::FontSource;
 use document::{Phase, Shown, Span};
 use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use script::{Arg, Call, RawCall};
@@ -41,6 +43,15 @@ pub const ALL: &[(&str, Handler)] = &[
         p.document.set_style(c.node(0), c.text(1), c.text_if_any(2))
     }),
     ("setSheet", set_sheet),
+    ("isFont", |_, c| c.give_bool(document::is_font(c.bytes(0)))),
+    ("addFontFace", |p, c| {
+        let (number, weight) = (c.number(0) as u32, c.number(3) as f32);
+        p.document
+            .add_font_face(number, c.text(1), c.bytes(2), weight, c.flag(4))
+    }),
+    ("removeFontFace", |p, c| {
+        p.document.remove_font_face(c.number(0) as u32)
+    }),
     ("insert", |p, c| {
         p.document.insert(c.node(0), c.node(1), some(c.node(2)))
     }),
@@ -517,7 +528,13 @@ fn ass_style(page: &mut Page, call: &Call) {
         _ => Override::None,
     };
     let bold = call.flag(9);
-    let face = document::font_file(call.text(2), bold).map(|(path, index)| Face { path, index });
+    let face = page
+        .document
+        .font_source(call.text(2), bold)
+        .map(|source| match source {
+            FontSource::System(path, index) => Face::File(path, index),
+            FontSource::Page(number, data) => Face::Page(number, data),
+        });
     let style = Style {
         font: String::new(),
         color: call.number(3) as u32,

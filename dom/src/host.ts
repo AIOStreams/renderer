@@ -11,6 +11,9 @@ interface Host {
   setAttribute(node: number, name: string, value?: string): void;
   setStyle(node: number, property: string, value?: string): void;
   setSheet(node: number, path: string): void;
+  isFont(data: Uint8Array): boolean;
+  addFontFace(face: number, family: string, data: Uint8Array, weight: number, isItalic: boolean): void;
+  removeFontFace(face: number): void;
   insert(parent: number, node: number, before: number): void;
   remove(node: number): void;
   forget(node: number): void;

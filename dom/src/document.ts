@@ -2,6 +2,7 @@ import { Element, HTML, SVG, SVGElement } from './element';
 import { CLASSES, HTMLElement, HTMLButtonElement, HTMLInputElement, type HTMLAnchorElement, type HTMLLabelElement, type HTMLScriptElement, SVGImageElement } from './elements';
 import { Event, EventTarget } from './events';
 import { activeElement, forgetLost } from './focus';
+import { FontFaceSet } from './fonts';
 import { DOMRect } from './geometry';
 import { location, navigate } from './location';
 import { Comment, DocumentFragment, Node, ParentNode, Text, listOf, nodeOf, placeCopy, setNumber, setPage, takeParentNode } from './tree';
@@ -70,14 +71,7 @@ export class Document extends ParentNode {
   readonly implementation = {};
   readonly styleSheets = [];
   readonly timeline = { currentTime: 0 };
-  readonly fonts = Object.assign(new EventTarget(), {
-    ready: Promise.resolve(),
-    status: 'loaded',
-    add() {},
-    delete() {},
-    check: () => true,
-    load: () => Promise.resolve([]),
-  });
+  #fonts: FontFaceSet | null = null;
 
   constructor() {
     super(Node.DOCUMENT_NODE, '#document');
@@ -93,6 +87,9 @@ export class Document extends ParentNode {
   }
   get defaultView() {
     return globalThis;
+  }
+  get fonts(): FontFaceSet {
+    return (this.#fonts ??= new FontFaceSet());
   }
   get documentElement(): Element {
     return this.firstElementChild!;

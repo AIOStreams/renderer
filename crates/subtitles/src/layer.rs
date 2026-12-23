@@ -42,10 +42,11 @@ pub enum Order {
     Taken,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct Face {
-    pub path: PathBuf,
-    pub index: u32,
+pub enum Face {
+    /// At its index in a file.
+    File(PathBuf, u32),
+    /// By the number the page gave it.
+    Page(u32, Arc<[u8]>),
 }
 
 /// The video's place as the player last told it, moving on at `rate`.
@@ -233,7 +234,7 @@ struct Worker {
     delay_ms: f64,
     /// What it rendered last, which an unchanged moment shares.
     last: Option<Arc<Picture>>,
-    families: HashMap<Face, String>,
+    families: HashMap<(Option<PathBuf>, u32), String>,
     wake: Box<dyn Fn() + Send>,
 }
 
@@ -292,17 +293,28 @@ impl Worker {
 
     /// The name libass finds the face by, which is the one in the font, not the system's for it.
     fn family(&mut self, face: Face) -> Option<String> {
-        if let Some(family) = self.families.get(&face) {
+        let key = match &face {
+            Face::File(path, index) => (Some(path.clone()), *index),
+            Face::Page(number, _) => (None, *number),
+        };
+        if let Some(family) = self.families.get(&key) {
             return Some(family.clone());
         }
-        let data = std::fs::read(&face.path).ok()?;
-        let font = skrifa::FontRef::from_index(&data, face.index).ok()?;
+        let file;
+        let (data, index) = match &face {
+            Face::File(path, index) => {
+                file = std::fs::read(path).ok()?;
+                (&file[..], *index)
+            }
+            Face::Page(_, data) => (&data[..], 0),
+        };
+        let font = skrifa::FontRef::from_index(data, index).ok()?;
         let family = font
             .localized_strings(StringId::FAMILY_NAME)
             .english_or_first()?
             .to_string();
-        self.ass.add_fonts([(family.as_str(), &data[..])]);
-        self.families.insert(face, family.clone());
+        self.ass.add_fonts([(family.as_str(), data)]);
+        self.families.insert(key, family.clone());
         Some(family)
     }
 

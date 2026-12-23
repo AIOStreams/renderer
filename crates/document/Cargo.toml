@@ -18,6 +18,7 @@ blitz-traits.workspace = true
 data-url.workspace = true
 kurbo.workspace = true
 parley.workspace = true
+skrifa.workspace = true
 stylo.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

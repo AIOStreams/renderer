@@ -1,5 +1,6 @@
 //! A page as the CSS engine sees it. Nodes go by numbers the caller gives them.
 mod anchor;
+mod faces;
 mod field;
 #[cfg(feature = "system-fonts")]
 mod fonts;
@@ -13,6 +14,7 @@ mod views;
 
 pub use blitz_dom::parse_transform_matrix;
 pub use blitz_traits::shell::Pointer;
+pub use faces::{FontSource, is_font};
 pub use field::{Edit, FieldBoxes, FieldState, Pick, To};
 pub use measure::{Metrics, Resized};
 pub use motion::Span;
@@ -27,20 +29,27 @@ use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use blitz_traits::time::Timestamp;
 use motion::Track;
+use parley::FontFamilyName;
 use resources::Provider;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use style::device::Device;
 
 /// The file of the first family of a CSS `font-family` list that the system has, and the face's index in it, once a
 /// page has started.
-pub fn font_file(families: &str, bold: bool) -> Option<(std::path::PathBuf, u32)> {
+pub fn font_file(families: &str, bold: bool) -> Option<(PathBuf, u32)> {
+    let mut names = FontFamilyName::parse_css_list(families).flatten();
+    names.find_map(|name| system_font(&name, bold))
+}
+
+fn system_font(name: &FontFamilyName, bold: bool) -> Option<(PathBuf, u32)> {
     #[cfg(feature = "system-fonts")]
-    return fonts::file(families, bold);
+    return fonts::file(name, bold);
     #[cfg(not(feature = "system-fonts"))]
     {
-        let _ = (families, bold);
+        let _ = (name, bold);
         None
     }
 }
@@ -130,6 +139,7 @@ pub struct Document {
     held: Vec<u32>,
     tracks: HashMap<NodeId, Vec<Track>>,
     parts: views::Parts,
+    faces: HashMap<u32, faces::Face>,
     shape: Shape,
     /// Whether styles and layout have what scripts changed.
     is_settled: bool,
@@ -193,6 +203,7 @@ impl Document {
             held: Vec::new(),
             tracks: HashMap::new(),
             parts: views::Parts::default(),
+            faces: HashMap::new(),
             shape,
             is_settled: false,
             is_current: false,
