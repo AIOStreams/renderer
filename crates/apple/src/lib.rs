@@ -23,6 +23,7 @@ enum News {
     Copy,
     Paste,
     PickFiles,
+    Storage,
 }
 
 pub type Tell = extern "C" fn(data: *mut c_void, kind: c_int, text: *const c_char, flag: c_int);
@@ -94,6 +95,12 @@ impl App for Host {
         }
         self.tell(News::Paste, "", false);
         true
+    }
+
+    fn on_storage(&self, json: &str) {
+        if cfg!(target_os = "tvos") {
+            self.tell(News::Storage, json, false);
+        }
     }
 }
 
@@ -168,6 +175,7 @@ pub struct Start {
     language: *const c_char,
     cache: *const c_char,
     data: *const c_char,
+    kept_storage: *const c_char,
     shape: PageShape,
     refresh_rate: f32,
     pointer: c_int,
@@ -219,6 +227,10 @@ pub unsafe extern "C" fn renderer_start(
     data: *mut c_void,
 ) -> *mut Running {
     let host = Host { tell, data };
+    let saved = PathBuf::from(text(start.data));
+    if !start.kept_storage.is_null() {
+        browser::restore_storage(&saved, &text(start.kept_storage));
+    }
     let page = browser::start(Setup {
         files: Arc::new(Folder(PathBuf::from(text(start.folder)))),
         app: Box::new(host),
@@ -242,7 +254,7 @@ pub unsafe extern "C" fn renderer_start(
         cache: PathBuf::from(text(start.cache)),
         picture_cache_bytes: 128 << 20,
         subtitle_cache_mb: 0,
-        data: PathBuf::from(text(start.data)),
+        data: saved,
         is_see_through: start.is_see_through,
         flags: if start.is_inspectable {
             "--inspectable"

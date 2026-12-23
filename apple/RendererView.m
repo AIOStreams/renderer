@@ -11,6 +11,12 @@ static const NSTimeInterval kRepeatDelay = 0.4;
 static const NSTimeInterval kRepeatInterval = 0.1;
 
 #if TARGET_OS_TV
+static NSString *const kStorageKey = @"renderer.storage";
+// Well inside the 500 KB of its defaults that tvOS keeps for an app.
+static const NSUInteger kStorageMost = 400 << 10;
+#endif
+
+#if TARGET_OS_TV
 @interface RendererView () <UITextFieldDelegate>
 #else
 @interface RendererView () <UIDocumentPickerDelegate, UIScrollViewDelegate>
@@ -65,6 +71,26 @@ static const void *functionNamed(void *view, const char *name) {
   return [surfaceOf(view) functionNamed:name];
 }
 
+#if TARGET_OS_TV
+static void keepStorage(NSString *json) {
+  NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+  if (data.length > kStorageMost) {
+    NSMutableArray<NSArray<NSString *> *> *items =
+        [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:nil];
+    if (![items isKindOfClass:NSMutableArray.class]) return;
+    [items sortUsingComparator:^NSComparisonResult(NSArray<NSString *> *a, NSArray<NSString *> *b) {
+      return [@(b.lastObject.length) compare:@(a.lastObject.length)];
+    }];
+    do {
+      [items removeObjectAtIndex:0];
+      data = [NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+    } while (items.count && data.length > kStorageMost);
+  }
+  NSString *kept = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+  if (kept) [NSUserDefaults.standardUserDefaults setObject:kept forKey:kStorageKey];
+}
+#endif
+
 static void tell(void *data, int kind, const char *text, int flag) {
   __weak RendererView *weakView = (__bridge RendererView *)data;
   NSString *string = @(text) ?: @"";
@@ -82,6 +108,9 @@ static void tell(void *data, int kind, const char *text, int flag) {
       case RENDERER_COPY: return [view copyText:string];
       case RENDERER_PASTE: return [view paste];
       case RENDERER_PICK_FILES: return [view pickFiles:string multiple:flag != 0];
+#if TARGET_OS_TV
+      case RENDERER_STORAGE: return keepStorage(string);
+#endif
     }
   });
 }
@@ -148,9 +177,15 @@ static void logLine(int level, const char *line) {
 #endif
 
   NSFileManager *files = NSFileManager.defaultManager;
-  // tvOS keeps no other folder for an app.
   NSURL *caches = [files URLForDirectory:NSCachesDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
-  NSURL *cache = [caches URLByAppendingPathComponent:@"renderer"], *data = [caches URLByAppendingPathComponent:@"page"];
+#if TARGET_OS_TV
+  NSURL *saved = caches;
+  NSString *keptStorage = [NSUserDefaults.standardUserDefaults stringForKey:kStorageKey];
+#else
+  NSURL *saved = [files URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
+  NSString *keptStorage = nil;
+#endif
+  NSURL *cache = [caches URLByAppendingPathComponent:@"renderer"], *data = [saved URLByAppendingPathComponent:@"page"];
   for (NSURL *url in @[ cache, data ]) [files createDirectoryAtURL:url withIntermediateDirectories:YES attributes:nil error:nil];
 
   RendererStart start = {
@@ -166,6 +201,7 @@ static void logLine(int level, const char *line) {
       .language = NSLocale.preferredLanguages.firstObject.UTF8String ?: "en",
       .cache = cache.fileSystemRepresentation,
       .data = data.fileSystemRepresentation,
+      .kept_storage = keptStorage.UTF8String,
       .shape = _shape,
       .refresh_rate = (float)screen.maximumFramesPerSecond,
       .pointer = TARGET_OS_TV ? 0 : 1,

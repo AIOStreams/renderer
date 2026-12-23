@@ -26,7 +26,7 @@ pub use folder::Folder;
 pub use paint::Hole;
 use script::Script;
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -82,6 +82,18 @@ pub trait App: Send {
     /// Asks for the clipboard's text, which comes to [`Handle::pasted`]. False where there is none.
     fn on_paste(&self) -> bool {
         false
+    }
+    /// localStorage as JSON, each time the page has saved it.
+    fn on_storage(&self, json: &str) {
+        let _ = json;
+    }
+}
+
+/// Only where the page saving in `data` has none of its own.
+pub fn restore_storage(data: &Path, json: &str) {
+    let path = data.join(page::STORAGE);
+    if !path.exists() {
+        let _ = calls::save(&path, json);
     }
 }
 

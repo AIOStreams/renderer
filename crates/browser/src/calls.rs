@@ -176,7 +176,7 @@ pub const ALL: &[(&str, Handler)] = &[
     ("assOnGpu", |p, c| p.subtitles.draw_on_gpu(c.flag(0))),
     // What is saved
     ("storage", storage),
-    ("setStorage", |p, c| drop(save(&p.storage, c.text(0)))),
+    ("setStorage", set_storage),
     ("database", database),
     // The app
     ("post", |p, c| p.app.on_message(c.text(0))),
@@ -543,7 +543,14 @@ fn storage(page: &mut Page, call: &Call) {
 }
 
 /// Through a new file moved over the old, so that losing power leaves one of them whole.
-fn save(path: &Path, text: &str) -> std::io::Result<()> {
+fn set_storage(page: &mut Page, call: &Call) {
+    let json = call.text(0);
+    if save(&page.storage, json).is_ok() {
+        page.app.on_storage(json);
+    }
+}
+
+pub(crate) fn save(path: &Path, text: &str) -> std::io::Result<()> {
     let new = path.with_extension("new");
     let mut file = File::create(&new)?;
     file.write_all(text.as_bytes())?;

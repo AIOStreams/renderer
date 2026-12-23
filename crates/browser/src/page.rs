@@ -26,6 +26,8 @@ const HOST: &[u8] = include_bytes!(concat!(
     "/../../dom/dist/host.js"
 ));
 
+pub(crate) const STORAGE: &str = "storage.json";
+
 /// Tasks run this long before a frame that is waiting gets its turn.
 const TURN: Duration = Duration::from_millis(8);
 /// Compiled scripts are saved once the page has settled down.
@@ -212,7 +214,7 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             saved: saved::start(setup.data.join("saved.db")),
             bitmaps: HashMap::new(),
             scripts: VecDeque::new(),
-            storage: setup.data.join("storage.json"),
+            storage: setup.data.join(STORAGE),
             began,
             stats: FrameStats::default(),
             is_reloading: false,

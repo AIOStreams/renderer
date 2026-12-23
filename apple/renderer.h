@@ -23,6 +23,8 @@ enum {
   RENDERER_PASTE,
   // Asks for files of the types `<input accept>` names in `text`, several if `flag`, which go to `renderer_picked`.
   RENDERER_PICK_FILES,
+  // localStorage as JSON, each time the page saves it. Only on tvOS, which can empty every folder an app has.
+  RENDERER_STORAGE,
 };
 
 // What `renderer_edit` does to the focused field, with what each takes. Offsets count UTF-16 units.
@@ -69,6 +71,8 @@ typedef struct {
   const char *folder, *address, *start_script, *port;
   const char *user_agent, *language;
   const char *cache, *data;
+  // A copy of localStorage the app kept, put back where the page has none in its data folder. Null for none.
+  const char *kept_storage;
   RendererShape shape;
   float refresh_rate;
   // 0 for none, as with a TV's remote, 1 for a finger and 2 for a mouse.
