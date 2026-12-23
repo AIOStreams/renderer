@@ -31,7 +31,6 @@ static const NSTimeInterval kRepeatInterval = 0.1;
   FocusGrid *_grid;
   /// The system's own, for its full-screen keyboard.
   UITextField *_typing;
-  /// Its Done was pressed, for once it has ended.
   BOOL _isDone;
 #else
   FieldInput *_input;
