@@ -4,5 +4,5 @@ mod layer;
 mod masks;
 
 pub use ass::{Override, Style};
-pub use layer::{Layer, Order};
+pub use layer::{Face, Layer, Order};
 pub use masks::{BLOCK_TALLEST, BLOCK_WIDTH, Mask, Picture, Placed, Shelves, Source};

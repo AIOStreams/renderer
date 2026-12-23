@@ -1,13 +1,14 @@
 //! The system's fonts, for characters that the page's own lack.
 use blitz_dom::{BULLET_FONT, FontContext};
+use parley::FontFamilyName;
 use parley::fontique::{
-    Blob, Collection, CollectionOptions, FamilyId, FontInfoOverride, GenericFamily, Script,
-    SourceCache, SourceKind,
+    Blob, Collection, CollectionOptions, FamilyId, FontInfoOverride, FontStyle, FontWeight,
+    FontWidth, GenericFamily, Script, SourceCache, SourceKind,
 };
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
-pub static SANS_SERIF: OnceLock<Option<PathBuf>> = OnceLock::new();
+static SYSTEM: OnceLock<Mutex<Collection>> = OnceLock::new();
 
 /// Families to try for a script, the best first. The system's own list leaves many of them out.
 #[cfg(not(target_vendor = "apple"))]
@@ -139,20 +140,33 @@ pub fn system() -> FontContext {
         found.extend(&symbols);
         fonts.set_fallbacks(script, found.into_iter());
     }
-    SANS_SERIF.get_or_init(|| sans_serif(&mut fonts));
+    let _ = SYSTEM.set(Mutex::new(fonts.clone()));
     FontContext {
         collection: fonts,
         source_cache: SourceCache::new_shared(),
     }
 }
 
-fn sans_serif(fonts: &mut Collection) -> Option<PathBuf> {
-    let id = fonts.generic_families(GenericFamily::SansSerif).next()?;
-    let family = fonts.family(id)?;
-    match &family.default_font()?.source().kind {
-        SourceKind::Path(path) => Some(path.to_path_buf()),
-        SourceKind::Memory(_) => None,
-    }
+pub fn file(families: &str, bold: bool) -> Option<(PathBuf, u32)> {
+    let mut fonts = SYSTEM.get()?.lock().unwrap();
+    let weight = if bold {
+        FontWeight::BOLD
+    } else {
+        FontWeight::NORMAL
+    };
+    let mut names = FontFamilyName::parse_css_list(families).flatten();
+    names.find_map(|name| {
+        let id = match name {
+            FontFamilyName::Named(name) => fonts.family_id(&name),
+            FontFamilyName::Generic(generic) => fonts.generic_families(generic).next(),
+        }?;
+        let family = fonts.family(id)?;
+        let font = family.match_font(FontWidth::NORMAL, FontStyle::Normal, weight, false)?;
+        match &font.source().kind {
+            SourceKind::Path(path) => Some((path.to_path_buf(), font.index())),
+            SourceKind::Memory(_) => None,
+        }
+    })
 }
 
 fn ids(fonts: &mut Collection, names: &[&str]) -> Vec<FamilyId> {

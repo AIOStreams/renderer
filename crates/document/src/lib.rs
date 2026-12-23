@@ -33,12 +33,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use style::device::Device;
 
-/// The system's sans-serif font file, once a page has started.
-pub fn sans_serif_file() -> Option<std::path::PathBuf> {
+/// The file of the first family of a CSS `font-family` list that the system has, and the face's index in it, once a
+/// page has started.
+pub fn font_file(families: &str, bold: bool) -> Option<(std::path::PathBuf, u32)> {
     #[cfg(feature = "system-fonts")]
-    return fonts::SANS_SERIF.get().cloned().flatten();
+    return fonts::file(families, bold);
     #[cfg(not(feature = "system-fonts"))]
-    None
+    {
+        let _ = (families, bold);
+        None
+    }
 }
 
 /// Times closer than this many ms are the same.

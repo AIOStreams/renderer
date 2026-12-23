@@ -32,6 +32,8 @@ pub enum Override {
 /// The user's look, applied as `Override` says; colours as libass takes them.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Style {
+    /// A family of a font libass has; empty for its default.
+    pub font: String,
     pub color: u32,
     pub outline_color: u32,
     pub back_color: u32,
@@ -336,9 +338,13 @@ unsafe fn override_style(renderer: *mut sys::Renderer, how: Override, style: &St
             | sys::OVERRIDE_BIT_BLUR;
     }
     let scale = 288.0 / 720.0;
+    let font = CString::new(style.font.as_str())
+        .ok()
+        .filter(|font| !font.is_empty())
+        .unwrap_or_else(|| c"sans-serif".into());
     let style = sys::Style {
         Name: c"".as_ptr(),
-        FontName: c"sans-serif".as_ptr(),
+        FontName: font.as_ptr(),
         FontSize: 38.0 * scale,
         PrimaryColour: style.color,
         SecondaryColour: style.color,

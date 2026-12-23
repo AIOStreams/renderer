@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 #[cfg(feature = "libass")]
-use subtitles::{Order, Override, Style};
+use subtitles::{Face, Order, Override, Style};
 use url::{Url, quirks};
 
 /// The widest a picture is decoded for the page to read.
@@ -516,16 +516,20 @@ fn ass_style(page: &mut Page, call: &Call) {
         "scale" => Override::Scale,
         _ => Override::None,
     };
+    let bold = call.flag(9);
+    let face = document::font_file(call.text(2), bold).map(|(path, index)| Face { path, index });
     let style = Style {
-        color: call.number(2) as u32,
-        outline_color: call.number(3) as u32,
-        back_color: call.number(4) as u32,
-        outline: call.number(5),
-        shadow: call.number(6),
-        border_style: call.number(7) as i32,
-        bold: call.flag(8),
+        font: String::new(),
+        color: call.number(3) as u32,
+        outline_color: call.number(4) as u32,
+        back_color: call.number(5) as u32,
+        outline: call.number(6),
+        shadow: call.number(7),
+        border_style: call.number(8) as i32,
+        bold,
     };
-    page.subtitles.order(call.node(0), Order::Style(how, style));
+    page.subtitles
+        .order(call.node(0), Order::Style(how, style, face));
 }
 
 fn encode_picture(_: &mut Page, call: &Call) {

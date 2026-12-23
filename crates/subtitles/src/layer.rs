@@ -2,7 +2,10 @@
 //! moment it shows.
 
 use crate::masks::{MaskStore, Picture};
-use std::collections::VecDeque;
+use skrifa::MetadataProvider;
+use skrifa::string::StringId;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -30,13 +33,19 @@ pub enum Order {
     VideoSize(i32, i32),
     FontScale(f64),
     LinePosition(f64),
-    Style(ass::Override, ass::Style),
+    Style(ass::Override, ass::Style, Option<Face>),
     /// Lines show this many ms later.
     Delay(f64),
     FrameRate(f64),
     Threads(i32),
     /// The display took moments.
     Taken,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Face {
+    pub path: PathBuf,
+    pub index: u32,
 }
 
 /// The video's place as the player last told it, moving on at `rate`.
@@ -120,6 +129,7 @@ impl Layer {
             frame_ms: FRAME_MS,
             delay_ms: 0.0,
             last: None,
+            families: HashMap::new(),
             wake: Box::new(wake),
         };
         let thread = std::thread::Builder::new()
@@ -223,6 +233,7 @@ struct Worker {
     delay_ms: f64,
     /// What it rendered last, which an unchanged moment shares.
     last: Option<Arc<Picture>>,
+    families: HashMap<Face, String>,
     wake: Box<dyn Fn() + Send>,
 }
 
@@ -265,7 +276,10 @@ impl Worker {
             Order::VideoSize(w, h) => self.ass.set_storage_size(w, h),
             Order::FontScale(scale) => self.ass.set_font_scale(scale),
             Order::LinePosition(percent) => self.ass.set_line_position(percent),
-            Order::Style(how, style) => self.ass.set_style(how, style),
+            Order::Style(how, mut style, face) => {
+                style.font = face.and_then(|face| self.family(face)).unwrap_or_default();
+                self.ass.set_style(how, style);
+            }
             Order::Delay(ms) => self.delay_ms = ms,
             Order::FrameRate(fps) => self.frame_ms = 1000.0 / fps,
             Order::Threads(threads) => self.ass.set_threads(threads),
@@ -274,6 +288,22 @@ impl Worker {
         // Any other order changes how every queued moment looks.
         self.last = None;
         self.queue.lock().unwrap().drop_from(f64::NEG_INFINITY);
+    }
+
+    /// The name libass finds the face by, which is the one in the font, not the system's for it.
+    fn family(&mut self, face: Face) -> Option<String> {
+        if let Some(family) = self.families.get(&face) {
+            return Some(family.clone());
+        }
+        let data = std::fs::read(&face.path).ok()?;
+        let font = skrifa::FontRef::from_index(&data, face.index).ok()?;
+        let family = font
+            .localized_strings(StringId::FAMILY_NAME)
+            .english_or_first()?
+            .to_string();
+        self.ass.add_fonts([(family.as_str(), &data[..])]);
+        self.families.insert(face, family.clone());
+        Some(family)
     }
 
     /// Renders the next moment if there's room for it; returns how long to wait before looking again.

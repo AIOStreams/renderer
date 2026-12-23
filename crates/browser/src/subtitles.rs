@@ -56,7 +56,8 @@ impl Layers {
             shared.closed.push(old);
             return true;
         }
-        let font = document::sans_serif_file().and_then(|path| path.to_str().map(String::from));
+        let font = document::font_file("sans-serif", false)
+            .and_then(|(path, _)| path.to_str().map(String::from));
         let Some(layer) = Layer::new(font, shared.cache_mb, wake) else {
             return false;
         };

@@ -76,8 +76,8 @@ interface Host {
   assFontFiles?(node: number, paths: string): void;
   /** `video` (width, height), `frameRate`, `delay` in ms, `linePosition` in percent from the bottom, `fontScale` or `threads`. */
   assSet?(node: number, name: string, value: number, other?: number): void;
-  /** `none`, `scale` or `force`, with colours as libass takes them. */
-  assStyle?(node: number, how: string, color: number, outlineColor: number, backColor: number, outline: number, shadow: number, borderStyle: number, bold: boolean): void;
+  /** `none`, `scale` or `force`, a CSS `font-family` list, and colours as libass takes them. */
+  assStyle?(node: number, how: string, fontFamily: string, color: number, outlineColor: number, backColor: number, outline: number, shadow: number, borderStyle: number, bold: boolean): void;
   /** Where the video is, in ms, and how fast it moves: 0 while paused. */
   assClock?(node: number, positionMs: number, rate: number): void;
   assClose?(node: number): void;

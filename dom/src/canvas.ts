@@ -169,6 +169,8 @@ export interface AssEvent {
 /** How the user's look replaces a script's own, with colours as libass takes them: RGBA, the alpha counting transparency. */
 export interface AssStyle {
   how: 'none' | 'scale' | 'force';
+  /** Of the system's fonts; libass's own without one. */
+  fontFamily?: string;
   color: number;
   outlineColor: number;
   backColor: number;
@@ -237,7 +239,7 @@ export class LibassContext {
     this.#order((node) => host.assSet!(node, 'fontScale', scale));
   }
   setStyle(s: AssStyle) {
-    this.#order((node) => host.assStyle!(node, s.how, s.color, s.outlineColor, s.backColor, s.outline, s.shadow, s.borderStyle, s.bold));
+    this.#order((node) => host.assStyle!(node, s.how, s.fontFamily ?? '', s.color, s.outlineColor, s.backColor, s.outline, s.shadow, s.borderStyle, s.bold));
   }
   /** Where the video is and how fast it moves: 0 while paused. Lines move on with it until it's set again. */
   setClock(positionMs: number, rate: number) {
