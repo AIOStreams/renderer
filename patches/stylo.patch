@@ -325,7 +325,7 @@ index 6568ebb..aed2572 100644
  affects = "layout"
  
 diff --git a/style/properties/shorthands.rs b/style/properties/shorthands.rs
-index 6ff02d9..166422c 100644
+index 6ff02d9..fc60816 100644
 --- a/style/properties/shorthands.rs
 +++ b/style/properties/shorthands.rs
 @@ -518,7 +518,6 @@ pub mod border {
@@ -336,8 +336,16 @@ index 6ff02d9..166422c 100644
  pub mod container {
      use super::*;
      pub use crate::properties::generated::shorthands::container::*;
+@@ -1769,7 +1768,6 @@ pub mod view_timeline {
+     }
+ }
+ 
+-#[cfg(feature = "gecko")]
+ pub mod animation_range {
+     pub use crate::properties::generated::shorthands::animation_range::*;
+ 
 diff --git a/style/properties/shorthands.toml b/style/properties/shorthands.toml
-index 580db55..2368f16 100644
+index 580db55..dd79114 100644
 --- a/style/properties/shorthands.toml
 +++ b/style/properties/shorthands.toml
 @@ -209,7 +209,7 @@ spec = "https://wicg.github.io/overscroll-behavior/#overscroll-behavior-properti
@@ -349,6 +357,18 @@ index 580db55..2368f16 100644
  sub_properties = ["container-name", "container-type"]
  spec = "https://drafts.csswg.org/css-contain-3/#container-shorthand"
  
+@@ -373,10 +373,10 @@ spec = "https://drafts.csswg.org/scroll-animations-1/#view-timeline-shorthand"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
+ 
+ [animation-range]
+-engine = "gecko"
+ sub_properties = ["animation-range-start", "animation-range-end"]
+ spec = "https://drafts.csswg.org/scroll-animations-1/#animation-range"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
++servo_pref = "layout.css.scroll-driven-animations.enabled"
+ 
+ [list-style]
+ sub_properties = ["list-style-position", "list-style-image", "list-style-type"]
 diff --git a/style/selector_map.rs b/style/selector_map.rs
 index d5cb851..8772d34 100644
 --- a/style/selector_map.rs
@@ -564,10 +584,32 @@ index d5cb851..8772d34 100644
                  name: local_name,
                  lower_name: local_name,
 diff --git a/style/servo/animation.rs b/style/servo/animation.rs
-index 75d3742..28e4e3e 100644
+index 75d3742..c0eeb91 100644
 --- a/style/servo/animation.rs
 +++ b/style/servo/animation.rs
-@@ -1294,6 +1294,7 @@ impl ElementAnimationSet {
+@@ -29,7 +29,7 @@ use crate::style_resolver::StyleResolverForElement;
+ use crate::stylesheets::keyframes_rule::{KeyframesAnimation, KeyframesStep, KeyframesStepValue};
+ use crate::stylesheets::layer_rule::LayerOrder;
+ use crate::values::animated::{Animate, Procedure};
+-use crate::values::computed::TimingFunction;
++use crate::values::computed::{AnimationTimeline, TimingFunction};
+ use crate::values::generics::easing::BeforeFlag;
+ use crate::values::specified::TransitionBehavior;
+ use debug_unreachable::debug_unreachable;
+@@ -610,7 +610,11 @@ impl Animation {
+             None => return true,
+         };
+ 
+-        new_ui.animation_duration_mod(index).seconds() == 0.
++        match new_ui.animation_timeline_mod(index) {
++            AnimationTimeline::Auto => new_ui.animation_duration_mod(index).seconds() == 0.,
++            AnimationTimeline::Scroll(_) => false,
++            _ => true,
++        }
+     }
+ 
+     /// Given the current time, advances this animation to the next iteration,
+@@ -1294,6 +1298,7 @@ impl ElementAnimationSet {
          for animation in self.animations.iter_mut() {
              if animation.is_cancelled_in_new_style(new_style) {
                  animation.state = AnimationState::Canceled;
@@ -575,6 +617,50 @@ index 75d3742..28e4e3e 100644
              }
          }
  
+@@ -1823,7 +1828,18 @@ pub fn maybe_start_animations<E>(
+         };
+ 
+         debug!("maybe_start_animations: name={}", name);
+-        let duration = style.animation_duration_mod(i).seconds() as f64;
++        // One on a scroll timeline stays paused where the embedder seeks it to, a unit of
++        // progress long. View and named timelines aren't supported, so those have no effect.
++        let is_on_scroll = match style.animation_timeline_mod(i) {
++            AnimationTimeline::Auto => false,
++            AnimationTimeline::Scroll(_) => true,
++            _ => continue,
++        };
++        let duration = if is_on_scroll {
++            1.
++        } else {
++            style.animation_duration_mod(i).seconds() as f64
++        };
+         if duration == 0. {
+             continue;
+         }
+@@ -1837,7 +1853,11 @@ pub fn maybe_start_animations<E>(
+         // NB: This delay may be negative, meaning that the animation may be created
+         // in a state where we have advanced one or more iterations or even that the
+         // animation begins in a finished state.
+-        let delay = style.animation_delay_mod(i).seconds() as f64;
++        let delay = if is_on_scroll {
++            0.
++        } else {
++            style.animation_delay_mod(i).seconds() as f64
++        };
+ 
+         let iteration_count = style.animation_iteration_count_mod(i);
+         let iteration_state = if iteration_count.0.is_infinite() {
+@@ -1861,8 +1881,8 @@ pub fn maybe_start_animations<E>(
+         let started_at = now + delay;
+         let starting_progress = (now - started_at) / duration;
+         let state = match style.animation_play_state_mod(i) {
+-            AnimationPlayState::Paused => AnimationState::Paused(starting_progress),
+-            AnimationPlayState::Running => AnimationState::Pending,
++            AnimationPlayState::Running if !is_on_scroll => AnimationState::Pending,
++            _ => AnimationState::Paused(starting_progress),
+         };
+ 
+         // Determine the set of animating properties. This is not equivalent to the set of changed properties
 diff --git a/style/stylesheets/rule_parser.rs b/style/stylesheets/rule_parser.rs
 index a47bdee..dab2dbb 100644
 --- a/style/stylesheets/rule_parser.rs

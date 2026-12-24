@@ -99,7 +99,9 @@ impl Document {
         if number == ROOT {
             let mut scroll = self.doc.viewport_scroll();
             (scroll.x, scroll.y) = (x, y);
-            return self.doc.set_viewport_scroll(scroll);
+            self.doc.set_viewport_scroll(scroll);
+            self.is_current &= !self.doc.has_scroll_timelines();
+            return;
         }
         let Some(id) = self.id(number) else { return };
         if let Some(node) = self.doc.get_node_mut(id) {

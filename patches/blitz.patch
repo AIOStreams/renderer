@@ -12,7 +12,7 @@ index 219bf74..5efb57f 100644
  woff = ["dep:wuff"]
  accessibility = ["accesskit"]
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..c93e351 100644
+index 7cf4f49..a110013 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
 @@ -1,6 +1,8 @@
@@ -52,10 +52,11 @@ index 7cf4f49..c93e351 100644
      /// The time the document was created, on the embedder's clock
      pub(crate) time_origin: Timestamp,
      /// The time of the current frame, set by [`resolve_frame`](Self::resolve_frame)
-@@ -385,6 +392,12 @@ pub struct BaseDocument {
+@@ -385,6 +392,13 @@ pub struct BaseDocument {
      // TODO: collapse animating state into a bitflags
      /// Whether there are active CSS animations/transitions (so we should re-render every frame)
      pub(crate) has_active_animations: bool,
++    pub(crate) has_scroll_timelines: bool,
 +    pub(crate) motions: HashMap<NodeId, crate::Motion>,
 +    pub(crate) view_transition: Option<crate::ViewTransition>,
 +    pub(crate) painted_apart: HashSet<NodeId>,
@@ -65,7 +66,7 @@ index 7cf4f49..c93e351 100644
      /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
      pub(crate) has_canvas: bool,
      /// Whether there are subdocuments that are animating (so we should re-render every frame)
-@@ -394,6 +407,10 @@ pub struct BaseDocument {
+@@ -394,6 +408,10 @@ pub struct BaseDocument {
      /// May contain multiple nodes for the same id: `get_element_by_id`
      /// returns the first in tree order.
      pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
@@ -76,7 +77,7 @@ index 7cf4f49..c93e351 100644
      /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
      pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
      /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
-@@ -425,13 +442,14 @@ pub struct BaseDocument {
+@@ -425,13 +443,14 @@ pub struct BaseDocument {
  
      /// Tracks in-flight image requests. When an image is being fetched, additional
      /// requests for the same URL are queued here instead of starting new fetches.
@@ -93,7 +94,7 @@ index 7cf4f49..c93e351 100644
  
      // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
      // keyed by request id
-@@ -463,6 +481,12 @@ pub struct BaseDocument {
+@@ -463,6 +482,12 @@ pub struct BaseDocument {
      pub(crate) scratch: DocumentScratch,
  }
  
@@ -106,7 +107,7 @@ index 7cf4f49..c93e351 100644
  /// Buffers reused across runs of document-wide passes to avoid reallocating
  /// them. Recursive passes use them as stacks: each level pushes above the
  /// length it found and truncates back to it before returning.
-@@ -560,6 +584,7 @@ impl BaseDocument {
+@@ -560,6 +585,7 @@ impl BaseDocument {
              animations: DocumentAnimationSet::default(),
              snapshots,
              nodes_to_id,
@@ -114,7 +115,7 @@ index 7cf4f49..c93e351 100644
              viewport_initialized: viewport.window_size != (0, 0),
              viewport,
              media_type,
-@@ -567,6 +592,8 @@ impl BaseDocument {
+@@ -567,6 +593,8 @@ impl BaseDocument {
              flags: DocumentFlags::empty(),
              style_threading: config.style_threading,
              incremental_layout: config.incremental.unwrap_or(true),
@@ -123,10 +124,11 @@ index 7cf4f49..c93e351 100644
              time_origin: config.time_origin,
              frame_time: config.time_origin,
              subdocument_depth: config.subdocument_depth,
-@@ -591,6 +618,11 @@ impl BaseDocument {
+@@ -591,6 +619,12 @@ impl BaseDocument {
              active_node_id: None,
              mousedown_node_id: None,
              has_active_animations: false,
++            has_scroll_timelines: false,
 +            motions: HashMap::new(),
 +            view_transition: None,
 +            painted_apart: HashSet::new(),
@@ -135,7 +137,7 @@ index 7cf4f49..c93e351 100644
              subdoc_is_animating: false,
              has_canvas: false,
              sub_document_nodes: HashSet::new(),
-@@ -606,6 +638,8 @@ impl BaseDocument {
+@@ -606,6 +640,8 @@ impl BaseDocument {
              image_cache: HashMap::new(),
              pending_images: HashMap::new(),
              pending_style_image_nodes: Vec::new(),
@@ -144,7 +146,7 @@ index 7cf4f49..c93e351 100644
              pending_critical_resources: HashSet::new(),
              controls_to_form: HashMap::new(),
              net_provider,
-@@ -761,36 +795,109 @@ impl BaseDocument {
+@@ -761,36 +797,109 @@ impl BaseDocument {
      /// in which case `node_id` is queued for it. Callers check `image_cache` first.
      pub(crate) fn fetch_image(&mut self, url: url::Url, node_id: NodeId, image_type: ImageType) {
          let waiting = (node_id, image_type);
@@ -274,7 +276,7 @@ index 7cf4f49..c93e351 100644
      }
  
      pub fn favicon_url(&self) -> Option<String> {
-@@ -1210,9 +1317,17 @@ impl BaseDocument {
+@@ -1210,9 +1319,17 @@ impl BaseDocument {
      /// it so that stale NodeIds are never dereferenced after the slot is freed.
      pub(crate) fn remove_node_from_tree(&mut self, node_id: NodeId) -> Option<Node> {
          self.clear_interaction_state_for_removed_node(node_id);
@@ -292,7 +294,7 @@ index 7cf4f49..c93e351 100644
      /// The nearest element ancestor of `node_id` that is still in the
      /// document. Used to retarget hover/active state when the node they
      /// reference is removed. Tolerates already-removed ancestors (subtree
-@@ -1492,8 +1607,51 @@ impl BaseDocument {
+@@ -1492,8 +1609,51 @@ impl BaseDocument {
          // The document parser already supplies the style element's text.
          // HTML raw text and XML CDATA must retain literal entity spellings.
          let css = self.nodes[target_id].text_content();
@@ -346,7 +348,7 @@ index 7cf4f49..c93e351 100644
      }
  
      pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-@@ -1673,10 +1831,7 @@ impl BaseDocument {
+@@ -1673,10 +1833,7 @@ impl BaseDocument {
          let resource = match res.result {
              Ok(resource) => resource,
              Err(err) => {
@@ -358,7 +360,7 @@ index 7cf4f49..c93e351 100644
                  #[cfg(feature = "tracing")]
                  tracing::warn!(
                      url = res.request_url.as_str(),
-@@ -1685,7 +1840,8 @@ impl BaseDocument {
+@@ -1685,7 +1842,8 @@ impl BaseDocument {
                      "Resource load failed"
                  );
                  #[cfg(not(feature = "tracing"))]
@@ -368,7 +370,7 @@ index 7cf4f49..c93e351 100644
                  return;
              }
          };
-@@ -1706,13 +1862,13 @@ impl BaseDocument {
+@@ -1706,13 +1864,13 @@ impl BaseDocument {
              Resource::Image(_kind, width, height, image_data) => {
                  // Create the ImageData and cache it
                  let image = ImageData::Raster(RasterImageData::new(width, height, image_data));
@@ -384,7 +386,7 @@ index 7cf4f49..c93e351 100644
              }
              Resource::DocumentSrc(html) => {
                  let Some(node_id) = res.node_id else {
-@@ -1769,11 +1925,45 @@ impl BaseDocument {
+@@ -1769,11 +1927,45 @@ impl BaseDocument {
          }
      }
  
@@ -433,7 +435,7 @@ index 7cf4f49..c93e351 100644
  
          #[cfg(feature = "tracing")]
          tracing::info!(
-@@ -1787,12 +1977,12 @@ impl BaseDocument {
+@@ -1787,12 +1979,12 @@ impl BaseDocument {
  
          // Apply to all waiting nodes
          for (node_id, image_type) in waiting_nodes {
@@ -450,7 +452,7 @@ index 7cf4f49..c93e351 100644
                      let element = node.element_data_mut().unwrap();
                      #[cfg(feature = "custom-widget")]
                      if element.custom_widget_data().is_some() {
-@@ -1805,6 +1995,9 @@ impl BaseDocument {
+@@ -1805,6 +1997,9 @@ impl BaseDocument {
                      node.insert_damage(ALL_DAMAGE);
                  }
                  ImageType::Background(idx) | ImageType::Mask(idx) => {
@@ -460,7 +462,7 @@ index 7cf4f49..c93e351 100644
                      let layer_image = node.element_data_mut().and_then(|el| {
                          let images = match image_type {
                              ImageType::Background(_) => &mut el.background_images,
-@@ -1825,6 +2018,15 @@ impl BaseDocument {
+@@ -1825,6 +2020,15 @@ impl BaseDocument {
          }
      }
  
@@ -476,7 +478,7 @@ index 7cf4f49..c93e351 100644
      /// Snapshot the node's pre-mutation state (element state and attributes) ahead of
      /// an attribute mutation, so that the next style traversal can diff selector matches
      /// then-vs-now and invalidate the affected elements. `attr` is the attribute about to
-@@ -1849,6 +2051,7 @@ impl BaseDocument {
+@@ -1849,6 +2053,7 @@ impl BaseDocument {
          // makes Stylo's invalidation unwrap its (absent) primary style and panic.
          let has_been_styled = node.primary_styles().is_some();
          if !has_been_styled {
@@ -484,7 +486,7 @@ index 7cf4f49..c93e351 100644
              return;
          }
  
-@@ -1991,11 +2194,12 @@ impl BaseDocument {
+@@ -1991,11 +2196,12 @@ impl BaseDocument {
              viewport.window_size.0 as f32 / scale,
              viewport.window_size.1 as f32 / scale,
          );
@@ -499,7 +501,7 @@ index 7cf4f49..c93e351 100644
              // The point is within the viewport but over no box: the root element
              // (which covers the viewport in an HTML document) is the hit target
              return self.try_root_element().map(|root| root.id);
-@@ -2506,6 +2710,12 @@ impl BaseDocument {
+@@ -2506,6 +2712,12 @@ impl BaseDocument {
          true
      }
  
@@ -512,7 +514,19 @@ index 7cf4f49..c93e351 100644
      /// Re-resolve hover state against the current layout using the last known
      /// pointer position.
      ///
-@@ -2836,6 +3046,7 @@ impl BaseDocument {
+@@ -2773,6 +2985,11 @@ impl BaseDocument {
+         self.frame_time - self.time_origin
+     }
+ 
++    /// Whether scrolling moves on animations, which only a resolve brings up to date.
++    pub fn has_scroll_timelines(&self) -> bool {
++        self.has_scroll_timelines
++    }
++
+     pub fn is_animating(&self) -> bool {
+         #[cfg(feature = "custom-widget")]
+         let custom_widget_is_animating = self.custom_widget_nodes.iter().any(|&node_id| {
+@@ -2836,6 +3053,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -520,7 +534,7 @@ index 7cf4f49..c93e351 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -2946,6 +3157,13 @@ impl BaseDocument {
+@@ -2946,6 +3164,13 @@ impl BaseDocument {
          }
      }
  
@@ -534,7 +548,7 @@ index 7cf4f49..c93e351 100644
      pub fn stylist_device(&mut self) -> &Device {
          self.flush_pending_device_changes();
          self.stylist.device()
-@@ -3228,6 +3446,31 @@ impl BaseDocument {
+@@ -3228,6 +3453,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -566,7 +580,7 @@ index 7cf4f49..c93e351 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3250,7 +3493,7 @@ impl BaseDocument {
+@@ -3250,7 +3500,7 @@ impl BaseDocument {
  
      /// Recompute the scroll offset of the text input at `node_id` (if any) so that its caret
      /// remains visible within the input's content box.
@@ -575,7 +589,7 @@ index 7cf4f49..c93e351 100644
          let Some(node) = self.nodes.get_mut(node_id) else {
              return;
          };
-@@ -3272,7 +3515,7 @@ impl BaseDocument {
+@@ -3272,7 +3522,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };
@@ -3728,7 +3742,7 @@ index 4e62593..e88257e 100644
      /// `selector(:hover)`) or a bare declaration (e.g. `display: grid`), as
      /// used by the CSSOM `CSS.supports(conditionText)` API. Returns `false`
 diff --git a/packages/blitz-dom/src/stylo/animations.rs b/packages/blitz-dom/src/stylo/animations.rs
-index 9b6e75f..74a9918 100644
+index 9b6e75f..0f035b9 100644
 --- a/packages/blitz-dom/src/stylo/animations.rs
 +++ b/packages/blitz-dom/src/stylo/animations.rs
 @@ -57,7 +57,7 @@ impl AnimationDriver {
@@ -3753,18 +3767,12 @@ index 9b6e75f..74a9918 100644
                  set.animations.clear();
                  set.transitions.clear();
                  continue;
-@@ -80,14 +84,20 @@ impl AnimationDriver {
+@@ -80,14 +84,14 @@ impl AnimationDriver {
              // Finished `animation-fill-mode: forwards` animations stay in the set
              // but their values no longer change, so they don't need restyling.
              if set.needs_animation_ticks() {
 -                nodes[node_id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
-+                // Only the animated values change, so there are no selectors to match again. Those of
-+                // a pseudo-element are out of reach of that.
-+                nodes[node_id].set_restyle_hint(if key.pseudo_element.is_none() {
-+                    RestyleHint::RESTYLE_CSS_ANIMATIONS | RestyleHint::RESTYLE_CSS_TRANSITIONS
-+                } else {
-+                    RestyleHint::RESTYLE_SELF
-+                });
++                restyle_animated(nodes, node_id, key);
              }
  
              if !set.animations.is_empty() {
@@ -3776,7 +3784,7 @@ index 9b6e75f..74a9918 100644
  
              for animation in set.animations.iter_mut() {
                  // Stylo doesn't use the start time of a paused animation. Keep it at what it
-@@ -142,7 +152,8 @@ impl AnimationDriver {
+@@ -142,7 +146,8 @@ impl AnimationDriver {
          } = self;
          let mut sets = document.animations.sets.write();
          for (key, set) in sets.iter_mut() {
@@ -3786,7 +3794,7 @@ index 9b6e75f..74a9918 100644
              let old_animation_count = animation_counts.get(key).copied().unwrap_or(0);
  
              // Drop the animations and transitions of elements which the traversal has just
-@@ -211,7 +222,7 @@ impl AnimationDriver {
+@@ -211,7 +216,7 @@ impl AnimationDriver {
              if sets.keys().any(|key| key.node == node) {
                  continue;
              }
@@ -3795,7 +3803,20 @@ index 9b6e75f..74a9918 100644
              if let Some(data) = document
                  .nodes
                  .get(node_id)
-@@ -251,7 +262,7 @@ impl AnimationDriver {
+@@ -248,10 +253,20 @@ impl AnimationDriver {
+     }
+ }
+ 
++/// Only the animated values change, so there are no selectors to match again. Those of a
++/// pseudo-element are out of reach of that.
++pub(super) fn restyle_animated(nodes: &mut NodeTree, node_id: NodeId, key: &AnimationSetKey) {
++    nodes[node_id].set_restyle_hint(if key.pseudo_element.is_none() {
++        RestyleHint::RESTYLE_CSS_ANIMATIONS | RestyleHint::RESTYLE_CSS_TRANSITIONS
++    } else {
++        RestyleHint::RESTYLE_SELF
++    });
++}
++
  /// Whether the element of an animation set is in the document and generates a box: it has
  /// styles (those in a `display: none` subtree don't), and they aren't `display: none`
  fn is_rendered(document: &BaseDocument, key: &AnimationSetKey) -> bool {
@@ -3804,7 +3825,7 @@ index 9b6e75f..74a9918 100644
      document.nodes.get(node_id).is_some_and(|node| {
          node.flags.is_in_document()
              && node
-@@ -295,14 +306,19 @@ struct SetEvents<'a> {
+@@ -295,14 +310,19 @@ struct SetEvents<'a> {
  }
  
  impl<'a> SetEvents<'a> {
@@ -3965,10 +3986,10 @@ index 80bc140..cb0ee0a 100644
  
      fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
 diff --git a/packages/blitz-dom/src/stylo/mod.rs b/packages/blitz-dom/src/stylo/mod.rs
-index 0557b59..6702288 100644
+index 0557b59..ba10ef7 100644
 --- a/packages/blitz-dom/src/stylo/mod.rs
 +++ b/packages/blitz-dom/src/stylo/mod.rs
-@@ -4,8 +4,10 @@
+@@ -4,8 +4,11 @@
  mod animations;
  mod device;
  mod dom;
@@ -3976,6 +3997,7 @@ index 0557b59..6702288 100644
  mod prefs;
  mod presentational_hints;
 +mod relative_selectors;
++mod scroll_timelines;
  #[cfg(feature = "svg")]
  mod svg_attrs;
  mod traversal;
@@ -4071,12 +4093,14 @@ index 0000000..821d2f5
 +    })
 +}
 diff --git a/packages/blitz-dom/src/stylo/prefs.rs b/packages/blitz-dom/src/stylo/prefs.rs
-index 0f56ac3..c5f63f0 100644
+index 0f56ac3..cc2fa16 100644
 --- a/packages/blitz-dom/src/stylo/prefs.rs
 +++ b/packages/blitz-dom/src/stylo/prefs.rs
-@@ -14,6 +14,11 @@ pub(crate) fn init_stylo_prefs() {
+@@ -13,7 +13,13 @@ pub(crate) fn init_stylo_prefs() {
+         style_config::set_pref!("layout.css.basic-shape-shape.enabled", true);
          style_config::set_pref!("layout.css.tree-counting-functions.enabled", true);
          style_config::set_pref!("layout.css.progress-function.enabled", true);
++        style_config::set_pref!("layout.css.scroll-driven-animations.enabled", true);
          style_config::set_pref!("layout.css.font-variations.enabled", true);
 +        style_config::set_pref!("layout.css.has-selector.enabled", true);
 +        style_config::set_pref!("layout.css.nth-child-of.enabled", true);
@@ -4086,7 +4110,7 @@ index 0f56ac3..c5f63f0 100644
          style_config::set_pref!("layout.css.text-indent-keywords.enabled", true);
          style_config::set_pref!("layout.css.word-break.break-word.enabled", true);
          #[cfg(feature = "writing-mode")]
-@@ -30,6 +35,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -30,6 +36,7 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.corner-shape.enabled", true);
          style_config::set_pref!("layout.css.counters.enabled", true);
          style_config::set_pref!("layout.css.font-size-adjust.enabled", true);
@@ -4094,7 +4118,7 @@ index 0f56ac3..c5f63f0 100644
          style_config::set_pref!("layout.css.forced-color-adjust.enabled", true);
          style_config::set_pref!("layout.css.masking.enabled", true);
          style_config::set_pref!("layout.css.math-properties.enabled", true);
-@@ -38,6 +44,7 @@ pub(crate) fn init_stylo_prefs() {
+@@ -38,6 +45,7 @@ pub(crate) fn init_stylo_prefs() {
          style_config::set_pref!("layout.css.scroll-behavior.enabled", true);
          style_config::set_pref!("layout.css.scrollbar-styling.enabled", true);
          style_config::set_pref!("layout.css.text-decoration-inset.enabled", true);
@@ -4315,8 +4339,166 @@ index 0000000..06aeb4c
 +    }
 +    element.mark_ancestors_dirty();
 +}
+diff --git a/packages/blitz-dom/src/stylo/scroll_timelines.rs b/packages/blitz-dom/src/stylo/scroll_timelines.rs
+new file mode 100644
+index 0000000..78f90f9
+--- /dev/null
++++ b/packages/blitz-dom/src/stylo/scroll_timelines.rs
+@@ -0,0 +1,152 @@
++//! Animations on scroll timelines, which Stylo leaves paused for the document to seek.
++//!
++//! <https://drafts.csswg.org/scroll-animations-1/#scroll-timelines>
++
++use blitz_traits::node_id::NodeId;
++use style::animation::{Animation, AnimationSetKey, AnimationState, KeyframesIterationState};
++use style::properties::ComputedValues;
++use style::properties::longhands::animation_direction::computed_value::single_value::T as AnimationDirection;
++use style::servo_arc::Arc;
++use style::values::computed::{
++    AnimationRangeEnd, AnimationRangeStart, AnimationTimeline, Length, LengthPercentage,
++};
++use style::values::specified::animation::{ScrollAxis, ScrollFunction, Scroller};
++
++use super::animations::restyle_animated;
++use crate::scrolling::ScrollTarget;
++use crate::{BaseDocument, Node};
++
++impl BaseDocument {
++    pub(crate) fn seek_scroll_timelines(&mut self) {
++        let mut moved = Vec::new();
++        let mut has_any = false;
++        let mut sets = self.animations.sets.write();
++        for (key, set) in sets.iter_mut() {
++            let node_id = self.nodes.id_from_opaque(key.node);
++            let Some(style) = self.nodes.get(node_id).and_then(|node| style_of(node, key)) else {
++                continue;
++            };
++            let ui = style.get_ui();
++            let mut has_moved = false;
++            for animation in &mut set.animations {
++                if !matches!(animation.state, AnimationState::Paused(_)) {
++                    continue;
++                }
++                let index = ui
++                    .animation_name_iter()
++                    .position(|name| name.as_atom() == Some(&animation.name));
++                let Some(index) = index else {
++                    continue;
++                };
++                let AnimationTimeline::Scroll(scroll) = ui.animation_timeline_mod(index) else {
++                    continue;
++                };
++                has_any = true;
++                let start = ui.animation_range_start_mod(index);
++                let end = ui.animation_range_end_mod(index);
++                let at = self.scroll_progress(node_id, key, &scroll, &start, &end);
++                has_moved |= seek(animation, at);
++            }
++            if has_moved {
++                moved.push((node_id, key.clone()));
++            }
++        }
++        drop(sets);
++        self.has_scroll_timelines = has_any;
++        for (node_id, key) in moved {
++            restyle_animated(&mut self.nodes, node_id, &key);
++        }
++    }
++
++    fn scroll_progress(
++        &self,
++        node_id: NodeId,
++        key: &AnimationSetKey,
++        scroll: &ScrollFunction,
++        start: &AnimationRangeStart,
++        end: &AnimationRangeEnd,
++    ) -> f64 {
++        let target = match scroll.scroller {
++            Scroller::Root => ScrollTarget::Viewport,
++            Scroller::SelfElement => ScrollTarget::Node(node_id),
++            // A pseudo-element's own element is its nearest ancestor.
++            Scroller::Nearest => self.nearest_scroller(node_id, key.pseudo_element.is_some()),
++        };
++        let scroller = match target {
++            ScrollTarget::Node(id) => self.nodes.get(id),
++            ScrollTarget::Viewport => self.try_root_element(),
++        };
++        let is_vertical = scroller
++            .and_then(|node| node.primary_styles())
++            .is_some_and(|style| style.writing_mode.is_vertical());
++        let along_y = match scroll.axis {
++            ScrollAxis::Y => true,
++            ScrollAxis::X => false,
++            ScrollAxis::Block => !is_vertical,
++            ScrollAxis::Inline => is_vertical,
++        };
++        let (current, min, max) = self.scroll_state(target, true);
++        let along = |point: crate::Point<f64>| if along_y { point.y } else { point.x };
++        let length = along(max) - along(min);
++        let offset = |lp: &LengthPercentage| lp.resolve(Length::new(length as f32)).px() as f64;
++        let (from, to) = (offset(&start.0.lp), offset(&end.0.lp));
++        (along(current) - along(min) - from) / (to - from).max(f64::EPSILON)
++    }
++
++    fn nearest_scroller(&self, node_id: NodeId, is_own: bool) -> ScrollTarget {
++        let mut at = if is_own {
++            Some(node_id)
++        } else {
++            self.nodes[node_id].parent
++        };
++        while let Some(id) = at {
++            let node = &self.nodes[id];
++            if node.is_scroll_container() {
++                return ScrollTarget::Node(id);
++            }
++            at = node.parent;
++        }
++        ScrollTarget::Viewport
++    }
++}
++
++fn style_of(node: &Node, key: &AnimationSetKey) -> Option<Arc<ComputedValues>> {
++    let data = node.try_stylo_element_data()?.get()?;
++    match &key.pseudo_element {
++        None => data.styles.get_primary().cloned(),
++        Some(pseudo) if pseudo.is_eager() => data.styles.pseudos.get(pseudo).cloned(),
++        Some(_) => None,
++    }
++}
++
++/// To `at`, a fraction of the way through all its iterations.
++fn seek(animation: &mut Animation, at: f64) -> bool {
++    let (current, count) = match animation.iteration_state {
++        KeyframesIterationState::Finite(current, count) => (current, count),
++        KeyframesIterationState::Infinite(current) => (current, 1.0),
++    };
++    let at = at * count;
++    let iteration = at.floor().clamp(0.0, (count.ceil() - 1.0).max(0.0));
++    let is_reversed = match animation.direction {
++        AnimationDirection::Normal => false,
++        AnimationDirection::Reverse => true,
++        AnimationDirection::Alternate => iteration % 2.0 == 1.0,
++        AnimationDirection::AlternateReverse => iteration % 2.0 == 0.0,
++    };
++    let direction = if is_reversed {
++        AnimationDirection::Reverse
++    } else {
++        AnimationDirection::Normal
++    };
++    let state = AnimationState::Paused(at - iteration);
++    let has_moved = animation.state != state
++        || current != iteration
++        || animation.current_direction != direction;
++    match &mut animation.iteration_state {
++        KeyframesIterationState::Finite(current, _)
++        | KeyframesIterationState::Infinite(current) => *current = iteration,
++    }
++    animation.state = state;
++    animation.current_direction = direction;
++    has_moved
++}
 diff --git a/packages/blitz-dom/src/stylo/traversal.rs b/packages/blitz-dom/src/stylo/traversal.rs
-index 25b00b9..b077874 100644
+index 25b00b9..60cbad9 100644
 --- a/packages/blitz-dom/src/stylo/traversal.rs
 +++ b/packages/blitz-dom/src/stylo/traversal.rs
 @@ -4,7 +4,9 @@ use blitz_traits::node_id::NodeId;
@@ -4338,15 +4520,17 @@ index 25b00b9..b077874 100644
  
  /// Serialises `Parallel` style traversals across documents. Stylo's per-worker
  /// caches (`StyleSharingCache`, `StyleBloom`) live in native thread-locals that
-@@ -38,6 +41,7 @@ impl crate::document::BaseDocument {
+@@ -37,7 +40,9 @@ static PARALLEL_TRAVERSAL_LOCK: Mutex<()> = Mutex::new(());
+ impl crate::document::BaseDocument {
      pub fn resolve_stylist(&mut self, now: f64) {
          style::thread_state::enter(ThreadState::LAYOUT);
++        self.seek_scroll_timelines();
  
 +        let changed_before_styled = std::mem::take(&mut self.changed_before_styled);
          let guard = &self.guard;
          let guards = StylesheetGuards {
              author: &guard.read(),
-@@ -49,6 +53,19 @@ impl crate::document::BaseDocument {
+@@ -49,6 +54,19 @@ impl crate::document::BaseDocument {
          self.stylist
              .flush(&guards)
              .process_style(root, Some(&self.snapshots));
@@ -4366,7 +4550,7 @@ index 25b00b9..b077874 100644
  
          let mut animation_driver = AnimationDriver::new(now, self.frame_time);
          animation_driver.advance(&self.animations, &mut self.nodes);
-@@ -90,6 +107,10 @@ impl crate::document::BaseDocument {
+@@ -90,6 +108,10 @@ impl crate::document::BaseDocument {
              // A subtree that becomes `display: none` skips the out-of-flow pass.
              // Clear its hoisted lists so rounding won't visit boxes from the
              // last visible layout that have lost their styles or been removed.
@@ -4377,7 +4561,7 @@ index 25b00b9..b077874 100644
              for node_id in traverser.newly_hidden_nodes.into_inner().unwrap() {
                  self.clear_subtree_hoisted_children(node_id);
              }
-@@ -97,8 +118,10 @@ impl crate::document::BaseDocument {
+@@ -97,8 +119,10 @@ impl crate::document::BaseDocument {
          self.pending_style_image_nodes
              .extend(nodes_needing_style_image_flush);
  
@@ -4389,7 +4573,7 @@ index 25b00b9..b077874 100644
              if let Some(node) = self.nodes.get_mut(id) {
                  node.set_has_snapshot(false);
              }
-@@ -194,6 +217,8 @@ pub struct RecalcStyle<'a> {
+@@ -194,6 +218,8 @@ pub struct RecalcStyle<'a> {
      /// because their style changed during this traversal.
      nodes_needing_style_image_flush: Mutex<Vec<NodeId>>,
      newly_hidden_nodes: Mutex<Vec<NodeId>>,
@@ -4398,7 +4582,7 @@ index 25b00b9..b077874 100644
  }
  
  impl<'a> RecalcStyle<'a> {
-@@ -202,6 +227,18 @@ impl<'a> RecalcStyle<'a> {
+@@ -202,6 +228,18 @@ impl<'a> RecalcStyle<'a> {
              context,
              nodes_needing_style_image_flush: Mutex::new(Vec::new()),
              newly_hidden_nodes: Mutex::new(Vec::new()),
@@ -4417,7 +4601,7 @@ index 25b00b9..b077874 100644
          }
      }
  }
-@@ -224,14 +261,9 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
+@@ -224,14 +262,9 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
              if was_displayed && data.styles.is_display_none() {
                  self.newly_hidden_nodes.lock().unwrap().push(el.id);
              }
@@ -4434,7 +4618,7 @@ index 25b00b9..b077874 100644
              }
  
              if !data.damage.is_empty() {
-@@ -300,8 +332,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
+@@ -300,8 +333,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
  fn sync_pseudo_element_styles(
      el: &Node,
      data: &style::data::ElementData,
@@ -4444,7 +4628,7 @@ index 25b00b9..b077874 100644
  ) {
      let before_node_id = el.before();
      let after_node_id = el.after();
-@@ -340,27 +371,26 @@ fn sync_pseudo_element_styles(
+@@ -340,27 +372,26 @@ fn sync_pseudo_element_styles(
          if !old_style.get_box().get_display().is_none()
              && pe_style.get_box().get_display().is_none()
          {
@@ -4479,7 +4663,7 @@ index 25b00b9..b077874 100644
  /// from the image data currently stored on the node.
  fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
      use crate::node::ImageResourceData;
-@@ -391,5 +421,6 @@ fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
+@@ -391,5 +422,6 @@ fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
              &style.get_background().background_image.0,
              &el.background_images,
          ) || out_of_sync(&style.get_svg().mask_image.0, &el.mask_images)
