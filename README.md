@@ -1,10 +1,11 @@
 # AIOStreams renderer
 
-Shows a web app without a browser. Its scripts run in V8, or the system's JavaScriptCore on iOS and tvOS, against a DOM written for this, its CSS and layout go through [Blitz](https://github.com/DioxusLabs/blitz), which is made of Servo's Stylo, Taffy and Parley, and OpenGL ES 2 or 3 draws the result.
+Shows a web app without a browser. Its scripts run in V8, or the system's JavaScriptCore on iOS and tvOS, against a DOM written for this, its CSS and layout go through [Blitz](https://github.com/DioxusLabs/blitz), which is made of Servo's Stylo, Taffy and Parley, and OpenGL ES 2 or 3 draws the result, through ANGLE on iOS and tvOS.
 
-It is made for the TV apps of [AIOStreams](https://github.com/Viren070/AIOStreams): on Android, where the system's WebView would otherwise show its web app, and on Samsung (Tizen) and LG (webOS) TVs. Cheap TVs have slow processors and little memory, and a browser engine spends much of both on things this one app never uses. It isn't a general browser: it runs one page, from files the app ships, and has the parts of the web platform that page needs.
+It is made for the apps of [AIOStreams](https://github.com/Viren070/AIOStreams): on Android, where the system's WebView would otherwise show its web app, on iPhone, iPad and Apple TV, and on Samsung (Tizen) and LG (webOS) TVs. Cheap TVs have slow processors and little memory, and a browser engine spends much of both on things this one app never uses. It isn't a general browser: it runs one page, from files the app ships, and has the parts of the web platform that page needs.
 
 - [In an Android app](#in-an-android-app)
+- [In an iOS or tvOS app](#in-an-ios-or-tvos-app)
 - [On Samsung and LG TVs](#on-samsung-and-lg-tvs)
 - [What a page can use](#what-a-page-can-use)
 - [How it works](#how-it-works)
@@ -30,6 +31,7 @@ view.start(
         override fun onMessage(message: String) = handle(message)
         override fun onLink(url: String) = open(url)
         override fun onFailed(reason: String) = showWebViewInstead()
+        override fun onPickFiles(multiple: Boolean) = pickFiles(multiple) // then view.picked(files)
     },
 )
 ```
@@ -39,6 +41,33 @@ The page and the app talk as they would through a WebView's message listener: th
 The page is drawn over the window, and whatever it leaves clear shows the window beneath, such as a video. `view.cut` leaves a hole in a page that isn't clear there.
 
 Keys from a remote or a keyboard go to the page, apart from Back, volume and the media keys, and touch, a mouse and its wheel go to it as pointer events. Text fields open the system's keyboard.
+
+## In an iOS or tvOS app
+
+`Renderer.xcframework` has a `RendererView` for iOS and tvOS 17.4 and later.
+
+```swift
+import Renderer
+
+let view = RendererView()
+view.listener = self // a RendererViewListener
+view.isSeeThrough = true
+view.startFolder(
+    web.path, // the folder with index.html and what it loads
+    address: "https://app.example/index.html",
+    port: "appPort",
+    startScript: "window.isTv = true")
+
+func rendererDidReceiveMessage(_ message: String) { handle(message) }
+func rendererDidOpenLink(_ link: String) { open(link) }
+func rendererDidFail(_ reason: String) { show(reason) }
+```
+
+Messages and `view.cut` work as on Android, and `isSeeThrough` shows what is beneath the view wherever the page leaves it clear. The view controller passes presses on with `view.take(press, isDown:)`, which answers whether the page takes them. On tvOS, swipes on the remote reach the page as arrow keys.
+
+An iPhone shows more than 60 frames a second only where the app's `Info.plist` sets `CADisableMinimumFrameDurationOnPhone`.
+
+`RendererView.log(toFolder:)` keeps a log there, and returns a report of the last run if it crashed. `isInspectable` lets Safari's Web Inspector reach the page's scripts.
 
 ## On Samsung and LG TVs
 
@@ -50,16 +79,16 @@ On LG TVs, `crates/webos` builds `renderer`, a program an app's `appinfo.json` n
 
 ## What a page can use
 
-Most of what a React app built for current browsers calls: the DOM with events, focus, selectors and mutation, pointer events, resize and intersection observers, `fetch`, WebSockets, `localStorage`, a simple IndexedDB, hash routing, timers, animations, `element.animate`, view transitions, pictures, inline SVG, and a 2D canvas for reading and writing pixels. CSS is as complete as Blitz has it, with `:has()`, `anchor()`, and container queries by size and style.
+Most of what a React app built for current browsers calls: the DOM with events, focus, selectors and mutation, pointer events, resize and intersection observers, `fetch`, WebSockets, `localStorage`, a simple IndexedDB, streams, hash routing, timers, animations, `element.animate`, view transitions, `FontFace`, pictures, inline SVG, a 2D canvas for reading and writing pixels, and file inputs on Android and iOS. CSS is as complete as Blitz has it, with `:has()`, `anchor()`, container queries by size and style, and animations on `scroll()` timelines.
 
-Where it is built with libass, which the TVs are, and Android with `--libass`, a canvas's `libass` context draws ASS subtitles over a video the app plays.
+Where it is built with libass, as it is for iOS, tvOS and the TVs, and for Android with `--libass`, a canvas's `libass` context draws ASS subtitles over a video the app plays.
 
 What it lacks:
 
 - Blend modes, conic gradients, and filters other than blurs, shadows and those that change how strong colours are
 - Opacity for a group as a whole: each thing in it is see-through by itself, so what lies under another shows through
 - Workers, modules, WebAssembly, frames, and audio or video elements
-- Shadow roots, file pickers, text selection and accessibility
+- Shadow roots, text selection outside fields, and accessibility
 
 `console` messages and errors go to the log.
 
@@ -67,13 +96,13 @@ What it lacks:
 
 One thread runs the page. It takes messages, runs due tasks for a few milliseconds at a time, and makes a frame when the page has asked for one or changed something: animation callbacks, then styles and layout, then a recording of what to draw. Every piece of the page's code runs in a call of its own, between which the engine runs its promises. Requests, sockets, saved data and picture decoding have threads of their own and post their answers to the page's.
 
-Another thread draws the last recording, and draws it again for every refresh of the screen while something in it moves. Where elements go and how they fade, by style sheets or `element.animate`, is worked out ahead and recorded with them, so a page that is busy doesn't hold them up. Whatever else is animated, such as a colour, has the page make every frame.
+Another thread draws the last recording, and draws it again for every refresh of the screen while something in it moves. Where elements go, how they turn and how they fade, by style sheets or `element.animate`, is worked out ahead and recorded with them, so a page that is busy doesn't hold them up. Whatever else is animated, such as a colour, has the page make every frame.
 
 The page's tree is kept twice. `dom/` has the nodes scripts see, and each node in the document has a copy, by number, that Blitz lays out. Changes go straight to the copy. Reading a size brings the layout up to date and answers through a shared array of numbers, as making an object for each answer would cost more than the answer.
 
 Pictures never enter JavaScript. The page has their names and sizes, and one is decoded when it is first drawn, at the size it is drawn at.
 
-Everything becomes quads in a few draw calls, with rounded corners, borders, shadows, clips and fading edges computed in the shader. What covers much of the screen gets a program with only what it needs. Slow TVs have the least bandwidth for offscreen buffers, so only two things use them: what shows through an element with a `backdrop-filter`, and masks that are more than a gradient. Both are drawn before the screen is, and kept for as long as nothing in them changes.
+Everything becomes quads in a few draw calls, with rounded corners, borders, shadows, clips and fading edges computed in the shader. What covers much of the screen gets a program with only what it needs. Slow TVs have the least bandwidth for offscreen buffers, so few things use them: what shows through an element with a `backdrop-filter`, masks that are more than a gradient, content that turns or fades as one, and a picture whose new blur is still being decoded. They are drawn before the screen is, and kept for as long as nothing in them changes.
 
 Subtitles are rendered by libass on a thread of their own, ahead of the video's clock, and drawn from an atlas of their glyphs' masks, or blended into a texture by the processor.
 
