@@ -382,9 +382,9 @@ impl Running {
                 log::info!("detached");
                 let _ = done.send(());
             }
-            Message::Shown(at) => {
+            Message::Shown(pace) => {
                 view.is_free = true;
-                if let Some(late) = with(|page| page.document.show(at)) {
+                if let Some(late) = with(|page| page.document.show(pace)) {
                     self.script.call(c"hostBeganLate", &[Arg::Number(late)]);
                 }
             }
@@ -545,6 +545,7 @@ impl Running {
     }
 
     fn frame(&self, view: &mut View) {
+        let clock = with(|page| page.document.clock());
         let now = with(|page| page.document.begin_frame());
         // A listener may ask for a callback in this frame.
         self.script.call(c"hostScrolled", &[]);
@@ -573,8 +574,8 @@ impl Running {
                 .call(c"hostResized", &[Arg::Number(r.node as f64), a, b, c, d]);
         }
         let next = if next.is_now { Some(now) } else { next.at };
-        self.script
-            .call(c"hostFrameEnd", &[Arg::Number(next.unwrap_or(-1.0))]);
+        let args = [next.unwrap_or(-1.0), clock].map(Arg::Number);
+        self.script.call(c"hostFrameEnd", &args);
         with(fields::tell);
     }
 

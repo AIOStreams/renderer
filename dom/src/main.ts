@@ -112,12 +112,12 @@ expose({
     element.dispatchEvent(new Kind(type, { bubbles: true, [isAnimation ? 'animationName' : 'propertyName']: name }));
   },
 
-  /** `next` is when styles need another frame, or less than nothing. */
-  hostFrameEnd(next: number) {
+  /** `next` is when styles need another frame, or less than nothing, and `clock` the time the frame was begun at. */
+  hostFrameEnd(next: number, clock: number) {
     checkFocus();
     checkViewTransition();
     tellObservers();
-    wakeAt(next < 0 ? nextFrame : Math.min(next, nextFrame));
+    wakeAt(next < 0 ? nextFrame : Math.min(next, nextFrame), clock);
   },
 
   hostRejected(promise: Promise<unknown>, reason: unknown) {

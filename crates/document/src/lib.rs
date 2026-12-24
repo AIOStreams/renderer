@@ -6,6 +6,7 @@ mod field;
 mod fonts;
 mod measure;
 mod motion;
+mod pace;
 mod pointer;
 mod resources;
 mod select;
@@ -18,6 +19,7 @@ pub use faces::{FontSource, is_font};
 pub use field::{Edit, FieldBoxes, FieldState, Pick, To};
 pub use measure::{Metrics, Resized};
 pub use motion::Span;
+pub use pace::Pace;
 pub use pointer::Phase;
 pub use resources::{Picture, Resources};
 pub use views::Shown;
@@ -150,6 +152,7 @@ pub struct Document {
     now: f64,
     /// How much further the screen is than the clock, as frames wait their turn to be shown.
     ahead: f64,
+    pace: Pace,
     /// Whether time may move on before the next read.
     is_late: bool,
     /// When it was last painted, and the last that anything it showed then began.
@@ -210,6 +213,7 @@ impl Document {
             began,
             now: 0.0,
             ahead: 0.0,
+            pace: Pace::default(),
             is_late: false,
             painted: 0.0,
             last_begun: 0.0,
@@ -453,11 +457,15 @@ impl Document {
     /// The time that everything is read at, in ms.
     pub fn time(&mut self) -> f64 {
         if std::mem::take(&mut self.is_late) {
-            let is_moving = !self.doc.motions().is_empty();
-            let ahead = if is_moving { self.ahead } else { 0.0 };
-            self.move_on(self.elapsed() + ahead);
+            self.move_on(self.clock());
         }
         self.now
+    }
+
+    /// The time by now, which is the screen's while something moves on it.
+    pub fn clock(&self) -> f64 {
+        let is_moving = !self.doc.motions().is_empty();
+        self.elapsed() + if is_moving { self.ahead } else { 0.0 }
     }
 
     fn move_on(&mut self, now: f64) {
@@ -489,7 +497,9 @@ impl Document {
 
     /// Says when what was last painted was first shown, which is when what began with it did. Answers with
     /// how much later that is, if a script has to know.
-    pub fn show(&mut self, at: f64) -> Option<f64> {
+    pub fn show(&mut self, pace: Pace) -> Option<f64> {
+        self.pace = pace;
+        let at = pace.last;
         let late = at - self.painted;
         self.ahead = at - self.elapsed();
         self.last_begun = at;
@@ -507,10 +517,14 @@ impl Document {
         }
         has_any.then_some(late)
     }
-    /// Moves time on for a frame, and stops it there until scripts are run for something else.
+
+    /// Moves time on to when a frame begun now is seen, and stops it there until scripts are run for something
+    /// else.
     pub fn begin_frame(&mut self) -> f64 {
-        self.is_late = true;
-        self.time()
+        self.is_late = false;
+        let seen = self.pace.next(self.elapsed());
+        self.move_on(seen.unwrap_or_else(|| self.clock()));
+        self.now
     }
 
     pub fn run_animations(&mut self) {

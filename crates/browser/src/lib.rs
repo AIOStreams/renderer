@@ -20,6 +20,7 @@ mod subtitles;
 mod threads;
 mod trace;
 
+use document::Pace;
 pub use document::{Phase, Pointer, Preferences, Shape};
 pub use fields::{Area, Edit, Field, Other};
 pub use folder::Folder;
@@ -194,8 +195,8 @@ enum Message {
     Attach(Window),
     /// Answered once the window is no longer drawn on.
     Detach(Sender<()>),
-    /// The display is ready for another recording, and first showed the last at this time of its clock.
-    Shown(f64),
+    /// The display is ready for another recording, with when it first showed the last.
+    Shown(Pace),
     Resize(Shape),
     KeyboardClosed,
     Key(Key),

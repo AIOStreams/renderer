@@ -6,6 +6,7 @@ use crate::subtitles::Layers;
 use crate::threads::{DISPLAY, set_priority};
 use crate::trace::section;
 use crate::{Handle, Message, Screen, Window};
+use document::Pace;
 use paint::{FrameStats, Painter, Recording};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -240,12 +241,11 @@ impl Shown {
                     (self.began, self.pace.last) = (began, 0.0);
                 }
                 if let Some(painter) = &mut self.painter {
-                    let elapsed = began.elapsed().as_secs_f64() * 1e3;
-                    let now = self.pace.next(elapsed, recording.time());
+                    let now = step(&mut self.pace, began, recording.time());
                     self.is_due = true;
                     self.now = Some(now);
                     painter.take(*recording, now);
-                    self.page.tell(Message::Shown(now));
+                    self.page.tell(Message::Shown(self.pace));
                 }
             }
             Order::SeeThrough(is_see_through) => {
@@ -307,9 +307,8 @@ impl Shown {
         if !self.is_due && !self.is_moving && !fetched.is_any_new {
             return;
         }
-        let elapsed = self.began.elapsed().as_secs_f64() * 1e3;
         let now = self.now.take();
-        let now = now.unwrap_or_else(|| self.pace.next(elapsed, 0.0));
+        let now = now.unwrap_or_else(|| step(&mut self.pace, self.began, 0.0));
         if let Some(stats) = section(c"draw", || painter.draw(now)) {
             (self.is_due, self.is_moving) = (false, stats.is_moving);
             #[cfg(feature = "inspect")]
@@ -339,26 +338,8 @@ impl Shown {
     }
 }
 
-/// Puts frames whole refreshes apart, as they are seen, however unevenly they are drawn, and never back in time.
-#[derive(Default)]
-struct Pace {
-    /// In ms.
-    last: f64,
-    refresh: f64,
-}
-
-impl Pace {
-    fn next(&mut self, now: f64, earliest: f64) -> f64 {
-        let refreshes = ((now - self.last) / self.refresh).round();
-        let next = if refreshes > 4.0 {
-            now
-        } else if refreshes < -4.0 {
-            // Frames come faster than the display shows them.
-            self.last
-        } else {
-            self.last + refreshes.max(1.0) * self.refresh
-        };
-        self.last = next.max(earliest);
-        self.last
-    }
+fn step(pace: &mut Pace, began: Instant, earliest: f64) -> f64 {
+    let elapsed = began.elapsed().as_secs_f64() * 1e3;
+    pace.last = pace.next(elapsed).unwrap_or(elapsed).max(earliest);
+    pace.last
 }

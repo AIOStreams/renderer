@@ -109,10 +109,10 @@ export const clearTimeout = (id: number) => void timers.delete(id);
 let alarm = 0;
 
 /** Has a frame made at a time, in place of the last one it was asked for. */
-export function wakeAt(time: number): void {
+export function wakeAt(time: number, clock: number): void {
   clearTimeout(alarm);
   if (time <= frameTime) wake();
-  else if (time < Infinity) alarm = setTimeout(wake, time - host.time());
+  else if (time < Infinity) alarm = setTimeout(wake, time - clock);
 }
 
 const IDLE_MS = 40;
