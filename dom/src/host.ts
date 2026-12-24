@@ -18,8 +18,8 @@ interface Host {
   remove(node: number): void;
   forget(node: number): void;
   setFocus(node: number): void;
-  /** Ends a press's `:active` and `:hover`. */
-  cancelPointer(): void;
+  pressAt(x: number, y: number): void;
+  unpress(): void;
 
   /** Left, top, width and height. */
   rect(node: number): void;

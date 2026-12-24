@@ -478,7 +478,10 @@ impl Running {
     fn pointer(&self, input: PointerInput) {
         let scale = self.scale.get();
         let (x, y) = (input.x / scale, input.y / scale);
-        let target = with(|page| page.document.point(input.phase, x, y));
+        let target = with(|page| match input.kind {
+            PointerKind::Touch => page.document.at_point(x, y),
+            _ => page.document.point(input.phase, x, y),
+        });
         let kind = match input.kind {
             PointerKind::Mouse => "mouse",
             PointerKind::Touch => "touch",

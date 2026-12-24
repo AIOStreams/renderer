@@ -11,6 +11,7 @@ import type { HTMLInputElement } from './elements';
 
 /** How far a finger moves before it scrolls, in CSS pixels. */
 const SLOP = 8;
+const SHOW_PRESS_MS = 100;
 const TO_TOP_MS = 300;
 /** How many of a finger's movements its speed is taken from at most. */
 const MOVES = 20;
@@ -41,6 +42,8 @@ interface Pointer {
   pans: Pans;
   moves: Move[];
   longPress: number;
+  showPress: number;
+  isPressShown: boolean;
   field: HTMLInputElement | null;
   wasFocused: boolean;
 }
@@ -176,6 +179,7 @@ function press(p: Pointer, target: Element) {
   if (isTouch(p)) {
     if (!fire(target, touchEvent('touchstart', p))) p.canClick = p.canScroll = false;
     p.longPress = setTimeout(() => longPress(p), LONG_PRESS_MS);
+    if (p.canClick && p.isPrimary) p.showPress = setTimeout(() => showPress(p), SHOW_PRESS_MS);
   } else if (p.hasMouseEvents && fire(target, mouseEvent('mousedown', p))) {
     noteTap();
     focusFor(target);
@@ -187,6 +191,18 @@ function longPress(p: Pointer) {
   if (!p.pressed || p.scroller || !p.canClick) return;
   p.canClick = false;
   if (fire(p.pressed, mouseEvent('contextmenu', p, { button: 0 })) && p.field) holdField(p.field, p.x, p.y);
+}
+
+/** What a finger rests on or taps, and not what it scrolls over, gets `:active` and `:hover`. */
+function showPress(p: Pointer) {
+  host.pressAt(p.x, p.y);
+  p.isPressShown = true;
+}
+
+function endPress(p: Pointer) {
+  clearTimeout(p.showPress);
+  if (p.isPressShown) host.unpress();
+  p.isPressShown = false;
 }
 
 function move(p: Pointer, target: Element) {
@@ -211,6 +227,7 @@ function move(p: Pointer, target: Element) {
     p.hasLeftSlop = true;
     p.canClick = false;
     clearTimeout(p.longPress);
+    endPress(p);
   }
   if (!p.hasLeftSlop && p.canScroll) return;
   if (!fire(pressed, touchEvent('touchmove', p))) p.canScroll = false;
@@ -227,7 +244,6 @@ function startScroll(p: Pointer, pressed: Element) {
   p.scroller = scroller;
   p.pans = [panX && movesAlong(scroller, 'x'), panY && movesAlong(scroller, 'y')];
   p.last = [p.x, p.y];
-  host.cancelPointer();
   fire(pressed, pointerEvent('pointercancel', p));
   moveOver(p, null, false);
 }
@@ -318,6 +334,8 @@ function lift(p: Pointer, target: Element) {
     const isTap = fire(pressed, touchEvent('touchend', p)) && p.canClick && p.isPrimary;
     moveOver(p, null, false);
     endCapture(p);
+    if (isTap) showPress(p);
+    endPress(p);
     if (!isTap) return;
     noteTap();
     if (tapped !== pressed) cross(p, tapped, pressed, false, true);
@@ -345,6 +363,7 @@ function lift(p: Pointer, target: Element) {
 
 function end(p: Pointer, isCancelled: boolean) {
   clearTimeout(p.longPress);
+  endPress(p);
   if (isCancelled && p.pressed) {
     fire(p.captured ?? p.pressed, pointerEvent('pointercancel', p));
     if (isTouch(p)) fire(p.pressed, touchEvent('touchcancel', p, false));
@@ -386,6 +405,8 @@ function pointerOf(pointerId: number, kind: string): Pointer {
     pans: [false, false],
     moves: [],
     longPress: 0,
+    showPress: 0,
+    isPressShown: false,
     field: null,
     wasFocused: false,
   };

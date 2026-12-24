@@ -12,7 +12,7 @@ index 219bf74..5efb57f 100644
  woff = ["dep:wuff"]
  accessibility = ["accesskit"]
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..f74a212 100644
+index 7cf4f49..c93e351 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
 @@ -1,6 +1,8 @@
@@ -499,7 +499,20 @@ index 7cf4f49..f74a212 100644
              // The point is within the viewport but over no box: the root element
              // (which covers the viewport in an HTML document) is the hit target
              return self.try_root_element().map(|root| root.id);
-@@ -2836,6 +3040,7 @@ impl BaseDocument {
+@@ -2506,6 +2710,12 @@ impl BaseDocument {
+         true
+     }
+ 
++    /// Keep the hovered node where layout or scrolling moves it, instead of re-resolving
++    /// hover against the last pointer position.
++    pub fn forget_pointer_position(&mut self) {
++        self.last_client_pointer_position = None;
++    }
++
+     /// Re-resolve hover state against the current layout using the last known
+     /// pointer position.
+     ///
+@@ -2836,6 +3046,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -507,7 +520,7 @@ index 7cf4f49..f74a212 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -2946,6 +3151,13 @@ impl BaseDocument {
+@@ -2946,6 +3157,13 @@ impl BaseDocument {
          }
      }
  
@@ -521,7 +534,7 @@ index 7cf4f49..f74a212 100644
      pub fn stylist_device(&mut self) -> &Device {
          self.flush_pending_device_changes();
          self.stylist.device()
-@@ -3228,6 +3440,31 @@ impl BaseDocument {
+@@ -3228,6 +3446,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -553,7 +566,7 @@ index 7cf4f49..f74a212 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3250,7 +3487,7 @@ impl BaseDocument {
+@@ -3250,7 +3493,7 @@ impl BaseDocument {
  
      /// Recompute the scroll offset of the text input at `node_id` (if any) so that its caret
      /// remains visible within the input's content box.
@@ -562,7 +575,7 @@ index 7cf4f49..f74a212 100644
          let Some(node) = self.nodes.get_mut(node_id) else {
              return;
          };
-@@ -3272,7 +3509,7 @@ impl BaseDocument {
+@@ -3272,7 +3515,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };

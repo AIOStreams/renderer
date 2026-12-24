@@ -7,7 +7,7 @@ use crate::pictures::Loaded;
 use crate::saved::Job;
 #[cfg(feature = "libass")]
 use document::FontSource;
-use document::{Phase, Shown, Span};
+use document::{Shown, Span};
 use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use script::{Arg, Call, RawCall};
 use std::ffi::c_int;
@@ -58,9 +58,10 @@ pub const ALL: &[(&str, Handler)] = &[
     ("remove", |p, c| p.document.remove(c.node(0))),
     ("forget", |p, c| p.document.forget(c.node(0))),
     ("setFocus", |p, c| p.document.set_focus(some(c.node(0)))),
-    ("cancelPointer", |p, _| {
-        p.document.point(Phase::Cancel, 0.0, 0.0);
+    ("pressAt", |p, c| {
+        p.document.press_at(c.number(0) as f32, c.number(1) as f32)
     }),
+    ("unpress", |p, _| p.document.unpress()),
     // What it looks like
     ("rect", rect),
     ("isDisplayed", |p, c| {
