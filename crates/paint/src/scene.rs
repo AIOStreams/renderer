@@ -123,7 +123,7 @@ fn line_of(gradient: &Gradient, transform: Affine) -> Option<(f64, f64, f64)> {
     let (from, to) = (transform * line.start, transform * line.end);
     let d = to - from;
     let l = d.hypot2();
-    (l > 0.0).then(|| (d.x / l, d.y / l, -(from.x * d.x + from.y * d.y) / l))
+    (l > 0.0).then_some((d.x / l, d.y / l, -(from.x * d.x + from.y * d.y) / l))
 }
 
 fn fade_of(gradient: &Gradient) -> Option<[f32; 2]> {
