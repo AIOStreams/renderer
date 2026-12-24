@@ -167,7 +167,7 @@ export class Boost {
   }
 
   /** The fling a finger leaves, if it was fast enough for one. */
-  start(velocity: Vector, now: number): Fling | null {
+  start(velocity: Vector, now: number, lag: number): Fling | null {
     const stopped = this.#stopped;
     this.#stopped = null;
     const speed = speedOf(velocity);
@@ -175,6 +175,6 @@ export class Boost {
     const limit = Math.min(1, FASTEST / speed);
     const [x, y] = [velocity[0] * limit, velocity[1] * limit];
     const isBoosted = stopped && now <= this.#until && Math.min(speed, stopped.speed) >= SLOWEST_BOOSTED && isSameWay(stopped.velocity, [x, y]);
-    return flingOf(isBoosted ? [x + stopped.velocity[0], y + stopped.velocity[1]] : [x, y], now);
+    return flingOf(isBoosted ? [x + stopped.velocity[0], y + stopped.velocity[1]] : [x, y], now + lag);
   }
 }

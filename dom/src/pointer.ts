@@ -41,6 +41,8 @@ interface Pointer {
   scroller: Element | null;
   pans: Pans;
   moves: Move[];
+  /** How many ms late frames show its moves. */
+  lag: number;
   longPress: number;
   showPress: number;
   isPressShown: boolean;
@@ -255,7 +257,10 @@ function scrollWith(p: Pointer) {
   if (dy) scroller.scrollTop += dy;
   boost.drag([dx, dy], time);
   p.last = [p.x, p.y];
+  requestAnimationFrame((now) => (p.lag = now - movedAt(p)));
 }
+
+const movedAt = (p: Pointer) => p.moves[p.moves.length - 1][0];
 
 function scrollerOf(from: Element, dx: number, dy: number): Element | null {
   // Only the way it mostly goes, or a row that scrolls across would take drags down the page.
@@ -299,7 +304,7 @@ function startFling(p: Pointer) {
   const { pans } = p;
   const scroller = p.scroller!;
   const [vx, vy] = velocityOf(p.moves, time);
-  const of = boost.start([pans[0] ? -vx : 0, pans[1] ? -vy : 0], p.moves[p.moves.length - 1][0]);
+  const of = boost.start([pans[0] ? -vx : 0, pans[1] ? -vy : 0], movedAt(p), p.lag);
   if (!of) return;
   const position = (): Vector => [scroller.scrollLeft, scroller.scrollTop];
   const start = position();
@@ -404,6 +409,7 @@ function pointerOf(pointerId: number, kind: string): Pointer {
     scroller: null,
     pans: [false, false],
     moves: [],
+    lag: 0,
     longPress: 0,
     showPress: 0,
     isPressShown: false,
