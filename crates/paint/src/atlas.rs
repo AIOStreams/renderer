@@ -130,7 +130,11 @@ impl Default for Atlas {
 
 /// Glyphs further apart than a quarter of a pixel look different.
 fn quarter(v: f64) -> u8 {
-    ((v - v.floor()) * 4.0) as u8 & 3
+    part(v, 4)
+}
+
+fn part(v: f64, parts: u8) -> u8 {
+    (((v - v.floor()) * parts as f64) as u8).min(parts - 1)
 }
 
 impl Atlas {
@@ -406,12 +410,9 @@ impl Atlas {
         tile: Option<(i32, i32)>,
     ) -> Option<Entry> {
         let [a, b, c, d, e, f] = transform.as_coeffs();
-        // A turned shape's offset changes with its angle, which CSS turns about the shape's centre: a quarter
-        // of a pixel moves that centre about as the angle changes, so a spinner wobbles. Turned shapes change
-        // with every angle anyway, so they keep their place to a 64th, which caching loses nothing to.
-        let steps = if b != 0.0 || c != 0.0 { 64.0 } else { 4.0 };
-        let part = |v: f64| ((v - v.floor()) * steps) as u16 % steps as u16;
-        let (qx, qy) = (part(e), part(f));
+        // Quarters show as a wobble while a shape turns, and much finer parts soon fill the atlas.
+        let parts = if b != 0.0 || c != 0.0 { 16 } else { 4 };
+        let [x, y] = [e, f].map(|v| part(v, parts));
         let mut hasher = DefaultHasher::new();
         for el in path.elements() {
             std::mem::discriminant(el).hash(&mut hasher);
@@ -423,12 +424,13 @@ impl Atlas {
         for v in [a, b, c, d] {
             ((v * 256.0) as i64).hash(&mut hasher);
         }
-        (qx, qy, steps as u8, rule == Fill::NonZero, tile).hash(&mut hasher);
+        (x, y, parts, rule == Fill::NonZero, tile).hash(&mut hasher);
         let key = hasher.finish();
         if let Some(entry) = self.paths.get(&key) {
             return *entry;
         }
-        let local = Affine::new([a, b, c, d, qx as f64 / steps, qy as f64 / steps]);
+        let [e, f] = [x, y].map(|v| v as f64 / parts as f64);
+        let local = Affine::new([a, b, c, d, e, f]);
         let at = |p: Point| {
             let p = local * p;
             Vector::new(p.x as f32, p.y as f32)
