@@ -1,5 +1,5 @@
 use crate::drawing::{PictureUse, Vertex};
-use crate::frame::{Batch, Clock, Frame, Pane};
+use crate::frame::{Batch, Clock, Frame, Pane, bounds};
 use crate::gl::{Texels, bytes_of, fill, is_es2, texture};
 use crate::offscreen::{Blurring, Offscreen, Part, View};
 #[cfg(feature = "subtitles")]
@@ -285,7 +285,7 @@ impl Painter {
                 self.clear_quad(screen(width, height), quad);
             }
         }
-        for i in 0..frame.flats.len() {
+        for i in 0..frame.flat_count {
             self.pictures.remove(&flat_id(i));
         }
         for id in stood_in {
@@ -589,15 +589,17 @@ impl Painter {
     /// Has a texture of each stand for one of the frame's pictures.
     unsafe fn draw_flats(&mut self, frame: &mut Frame) -> usize {
         let mut redrawn = 0;
-        for (i, flat) in frame.flats.iter().enumerate() {
-            let (part, inner) = (&flat.part, &flat.frame);
+        for flat in &mut frame.flats {
+            let redrawn_inside = unsafe { self.draw_flats(&mut flat.frame) };
+            redrawn += redrawn_inside;
+            let (i, part, inner) = (flat.index, &flat.part, &flat.frame);
             self.backdrop = inner.backdrop.unwrap_or_default().map(|v| v as f32 / 255.0);
             let [r, g, b, a] = self.backdrop;
             unsafe {
                 self.upload_quads(&inner.vertices);
                 redrawn += self.draw_cuts(inner) + self.draw_behind(inner);
                 let key = self.key_of(part, &inner.batches, &inner.vertices);
-                if self.flats.is_stale(i, key, self.frames)
+                if (self.flats.is_stale(i, key, self.frames) || redrawn_inside > 0)
                     && let Some(view) = self.flats.begin(&self.gl, i, part)
                 {
                     self.gl.clear_color(r, g, b, a);
@@ -715,8 +717,7 @@ impl Painter {
             let mut is_new = true;
             for quad in batch.first..batch.first + batch.count {
                 let corners = &vertices[quad as usize * 4..][..4];
-                let ([x0, y0], [x1, y1]) = (corners[0].pos, corners[3].pos);
-                if x1 <= edges[0] || y1 <= edges[1] || x0 >= edges[2] || y0 >= edges[3] {
+                if bounds(corners).intersect(area).is_zero_area() {
                     continue;
                 }
                 if std::mem::take(&mut is_new) {

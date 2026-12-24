@@ -2124,10 +2124,10 @@ index 8cd8376..b550856 100644
  #[inline]
 diff --git a/packages/blitz-dom/src/motion.rs b/packages/blitz-dom/src/motion.rs
 new file mode 100644
-index 0000000..72be452
+index 0000000..a199fca
 --- /dev/null
 +++ b/packages/blitz-dom/src/motion.rs
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,122 @@
 +//! Moves and fades that whatever shows the document makes by itself, once it has been painted.
 +
 +use crate::node::NodeFlags;
@@ -2161,14 +2161,22 @@ index 0000000..72be452
 +        (!self.repeats).then_some(self.start + steps * self.step)
 +    }
 +
-+    /// The transform to paint the element with: the last, or the largest if that leaves nothing of it.
++    /// The transform to paint the element with: the last, or the largest if that leaves nothing of it. If that
++    /// turns it, only as large, since text and boxes are best painted upright.
 +    pub fn rest(&self) -> Affine {
 +        let size = |t: &Affine| t.determinant().abs();
 +        let last = self.frames.last().map(|frame| frame.0);
 +        let largest = self.frames.iter().map(|frame| frame.0);
-+        last.filter(|t| size(t) > 0.01)
++        let rest = last
++            .filter(|t| size(t) > 0.01)
 +            .or_else(|| largest.max_by(|a, b| size(a).total_cmp(&size(b))))
-+            .unwrap_or_default()
++            .unwrap_or_default();
++        let [across, b, c, down, ..] = rest.as_coeffs();
++        if across > 0.0 && down > 0.0 && b.abs().max(c.abs()) < 1e-6 {
++            rest
++        } else {
++            Affine::scale(size(&rest).sqrt())
++        }
 +    }
 +}
 +
@@ -4973,7 +4981,7 @@ index 448797a..0532bc0 100644
  fn build_custom_widget_scenes(
      custom_widget_scenes: &mut CustomWidgetSceneMap,
 diff --git a/packages/blitz-paint/src/render.rs b/packages/blitz-paint/src/render.rs
-index fa8956d..6e717b4 100644
+index fa8956d..f6e5fa9 100644
 --- a/packages/blitz-paint/src/render.rs
 +++ b/packages/blitz-paint/src/render.rs
 @@ -20,12 +20,15 @@ use crate::layers::LayerManager;
@@ -5635,36 +5643,28 @@ index fa8956d..6e717b4 100644
              }
              NodeData::Text(TextNodeData { .. }) => {
                  // Text nodes should never be rendered directly
-@@ -847,6 +1150,69 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -847,6 +1150,61 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
      }
  }
  
-+/// What each frame of a motion does to a node that is painted at rest in `place`, if it only scales and moves.
++/// What each frame of a motion does to a node that is painted at rest in `place`, if anything is painted then.
 +fn stills(motion: &Motion, place: Affine) -> Option<Vec<Still>> {
 +    let rest = place * motion.rest();
 +    if rest.determinant().abs() < 1e-6 {
 +        return None;
 +    }
 +    let to_rest = rest.inverse();
-+    let still = |&(transform, alpha): &(Affine, f32)| {
-+        let [a, b, c, d, x, y] = (place * transform * to_rest).as_coeffs();
-+        let is_upright = b.abs() < 1e-4 && c.abs() < 1e-4;
-+        is_upright.then_some(Still {
-+            scale: Vec2::new(a, d),
-+            offset: Vec2::new(x, y),
-+            alpha,
-+        })
++    let still = |&(transform, alpha): &(Affine, f32)| Still {
++        transform: place * transform * to_rest,
++        alpha,
 +    };
-+    motion.frames.iter().map(still).collect()
++    Some(motion.frames.iter().map(still).collect())
 +}
 +
 +/// Where a motion takes what it shows in `clip_rect` from
 +fn reach(stills: &[Still], clip_rect: Rect) -> Rect {
-+    let seen = stills.iter().filter(|s| s.scale.x * s.scale.y != 0.0);
-+    let places = seen.map(|s| {
-+        let to_clip = Affine::translate(s.offset) * Affine::scale_non_uniform(s.scale.x, s.scale.y);
-+        to_clip.inverse().transform_rect_bbox(clip_rect)
-+    });
++    let seen = stills.iter().filter(|s| s.transform.determinant() != 0.0);
++    let places = seen.map(|s| s.transform.inverse().transform_rect_bbox(clip_rect));
 +    places.reduce(|a, b| a.union(b)).unwrap_or(clip_rect)
 +}
 +
@@ -5705,7 +5705,7 @@ index fa8956d..6e717b4 100644
  fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
      match image_rendering {
          ImageRendering::Auto => peniko::ImageQuality::Medium,
-@@ -863,7 +1229,10 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height:
+@@ -863,7 +1221,10 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height:
  }
  
  /// Ensure that the `resized_image` field has a correctly sized image
@@ -5717,7 +5717,7 @@ index fa8956d..6e717b4 100644
      peniko::ImageBrush {
          image: ImageData {
              data: image.data.clone(),
-@@ -904,7 +1273,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
+@@ -904,7 +1265,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
      peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
  }
  
@@ -5726,7 +5726,7 @@ index fa8956d..6e717b4 100644
      /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
      /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
      /// which scroll only programmatically). Thumbs appear on scroll and fade
-@@ -1051,15 +1420,18 @@ impl ElementCx<'_, '_> {
+@@ -1051,15 +1412,18 @@ impl ElementCx<'_, '_> {
              let transform =
                  self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
  
@@ -5754,7 +5754,7 @@ index fa8956d..6e717b4 100644
  
              // Render text selection highlight (if any) using cached selection ranges
              if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
-@@ -1072,24 +1444,180 @@ impl ElementCx<'_, '_> {
+@@ -1072,22 +1436,178 @@ impl ElementCx<'_, '_> {
                  );
              }
  
@@ -5787,9 +5787,9 @@ index fa8956d..6e717b4 100644
 +            for (node, layout) in &boxes {
 +                self.inline_cx(node, layout, transform).draw_outline(scene);
 +            }
-         }
-     }
- 
++        }
++    }
++
 +    /// What paints an inline element's box on one line.
 +    fn inline_cx(
 +        &self,
@@ -5929,14 +5929,12 @@ index fa8956d..6e717b4 100644
 +                (layout.padding, layout.border) = (padding, border);
 +                out.push((node, layout));
 +            }
-+        }
+         }
 +        out
-+    }
-+
+     }
+ 
      fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
-         // Render the text in text inputs
-         if let Some(input_data) = self.text_input {
-@@ -1148,16 +1676,25 @@ impl ElementCx<'_, '_> {
+@@ -1148,16 +1668,25 @@ impl ElementCx<'_, '_> {
              }
  
              // Render text
@@ -5964,7 +5962,7 @@ index fa8956d..6e717b4 100644
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1218,6 +1755,7 @@ impl ElementCx<'_, '_> {
+@@ -1218,6 +1747,7 @@ impl ElementCx<'_, '_> {
                      scale: self.scale,
                      brush_override: None,
                      hint: self.visual_zoom == 1.0,
@@ -5972,7 +5970,7 @@ index fa8956d..6e717b4 100644
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1225,6 +1763,56 @@ impl ElementCx<'_, '_> {
+@@ -1225,6 +1755,56 @@ impl ElementCx<'_, '_> {
          }
      }
  
@@ -6029,7 +6027,7 @@ index fa8956d..6e717b4 100644
      fn draw_children(
          &self,
          scene: &mut impl PaintScene,
-@@ -1234,29 +1822,29 @@ impl ElementCx<'_, '_> {
+@@ -1234,29 +1814,29 @@ impl ElementCx<'_, '_> {
          // Negative z_index hoisted nodes
  
          if let Some(hoisted) = &self.node.stacking_context {
@@ -6074,7 +6072,7 @@ index fa8956d..6e717b4 100644
                  let child_transform = if child.position() == Position::Fixed
                      && Some(self.node.id) == self.context.root_element_id
                  {
-@@ -1279,18 +1867,8 @@ impl ElementCx<'_, '_> {
+@@ -1279,18 +1859,8 @@ impl ElementCx<'_, '_> {
  
          // Positive z_index hoisted nodes
          if let Some(hoisted) = &self.node.stacking_context {
@@ -6095,7 +6093,7 @@ index fa8956d..6e717b4 100644
              }
          }
      }
-@@ -1349,6 +1927,7 @@ impl ElementCx<'_, '_> {
+@@ -1349,6 +1919,7 @@ impl ElementCx<'_, '_> {
          // An inline `<svg>`'s `transform` attribute is applied inside the tree, so its
          // viewport clip is left to `overflow`.
          if self.node.data.is_element_with_tag_name(&local_name!("svg")) {
@@ -6103,7 +6101,7 @@ index fa8956d..6e717b4 100644
              self.with_replaced_content_clip(
                  scene,
                  container_size,
-@@ -1359,6 +1938,7 @@ impl ElementCx<'_, '_> {
+@@ -1359,6 +1930,7 @@ impl ElementCx<'_, '_> {
                      self.draw_svg_image(scene, &svg.tree, transform);
                  },
              );

@@ -9,11 +9,11 @@ use crate::offscreen::Part;
 use crate::painter::Hole;
 use crate::pictures::flat_id;
 use crate::programs::Sort;
-use crate::shapes::Rounded;
+use crate::shapes::{Rounded, is_upright};
 use crate::tint::Tint;
 
 use anyrender::{Motion, Still};
-use kurbo::{Affine, Rect, Vec2};
+use kurbo::{Affine, Point, Rect, Vec2};
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -47,6 +47,8 @@ pub struct Pane {
 pub struct Flat {
     pub part: Part,
     pub frame: Frame,
+    /// Among all flats, those in others too.
+    pub index: usize,
     /// The quad that shows it.
     pub quad: usize,
 }
@@ -60,6 +62,7 @@ pub struct Frame {
     pub batches: Vec<Batch>,
     pub panes: Vec<Pane>,
     pub flats: Vec<Flat>,
+    pub flat_count: usize,
     pub cuts: Vec<(Part, Vec<Batch>)>,
     cut_out: Vec<(Part, Vec<Quad>, Vec<Vertex>)>,
     /// What all of it lies on, where that is a single colour.
@@ -92,7 +95,7 @@ impl Clock {
 /// What a drawing is in: where it goes, and how it is cut and masked there.
 #[derive(Clone, Copy)]
 struct Around {
-    still: Still,
+    transform: Affine,
     clip: Clip,
     masks: Masks,
     cut: Option<u16>,
@@ -107,7 +110,7 @@ struct Places {
 impl Around {
     fn new(clip: Rect) -> Self {
         Self {
-            still: Still::AT_REST,
+            transform: Affine::IDENTITY,
             clip: Clip::new(clip),
             masks: Masks::default(),
             cut: None,
@@ -115,16 +118,11 @@ impl Around {
     }
 
     fn within(&self, inner: &Inner, still: Still, cut: Option<u16>) -> Self {
-        let Still { scale, offset, .. } = self.still;
         let own = inner.clip;
         let rect = self.rect(own.rect).intersect(self.clip.rect);
         let rounds = own.rounds.map(|round| round.map(|r| self.round(r)));
         Self {
-            still: Still {
-                scale: Vec2::new(scale.x * still.scale.x, scale.y * still.scale.y),
-                offset: Vec2::new(scale.x * still.offset.x, scale.y * still.offset.y) + offset,
-                alpha: 1.0,
-            },
+            transform: self.transform * still.transform,
             clip: Clip {
                 rect,
                 rounds: tightest(rect, rounds.into_iter().chain(self.clip.rounds)),
@@ -140,10 +138,20 @@ impl Around {
         self.clip.alpha <= 0.001 || self.clip.rect.is_zero_area()
     }
 
+    fn is_turned(&self) -> bool {
+        let scales = self.scales();
+        !is_upright(&self.transform) || scales.x < 0.0 || scales.y < 0.0
+    }
+
+    fn scales(&self) -> Vec2 {
+        let [across, _, _, down, ..] = self.transform.as_coeffs();
+        Vec2::new(across, down)
+    }
+
     /// Text is only sharp at whole pixels.
     fn shift(&self) -> Vec2 {
-        let Still { scale, offset, .. } = self.still;
-        if scale == Vec2::new(1.0, 1.0) {
+        let offset = self.transform.translation();
+        if self.scales() == Vec2::new(1.0, 1.0) {
             offset.round()
         } else {
             offset
@@ -151,11 +159,13 @@ impl Around {
     }
 
     fn scale(&self) -> f32 {
-        ((self.still.scale.x + self.still.scale.y) / 2.0) as f32
+        let scales = self.scales();
+        ((scales.x + scales.y) / 2.0) as f32
     }
 
     fn rect(&self, rect: Rect) -> Rect {
-        let scale = Affine::scale_non_uniform(self.still.scale.x, self.still.scale.y);
+        let scales = self.scales();
+        let scale = Affine::scale_non_uniform(scales.x, scales.y);
         (Affine::translate(self.shift()) * scale).transform_rect_bbox(rect)
     }
 
@@ -164,7 +174,7 @@ impl Around {
     }
 
     fn masks_over(&self, masks: &Masks) -> Masks {
-        let (scale, shift) = (self.still.scale, self.shift());
+        let (scale, shift) = (self.scales(), self.shift());
         let mut all = masks.map(|m| {
             let (a, b) = (m.a / scale.x as f32, m.b / scale.y as f32);
             MaskGradient {
@@ -193,7 +203,7 @@ impl Around {
     fn place(&self, corners: &[Vertex; 4]) -> Option<[Vertex; 4]> {
         let clip = &self.clip;
         let [a, b, c, d] = corners;
-        let (scale, shift) = (self.still.scale, self.shift());
+        let (scale, shift) = (self.scales(), self.shift());
         let moved = |[x, y]: [f32; 2]| {
             [
                 x * scale.x as f32 + shift.x as f32,
@@ -243,13 +253,7 @@ impl Around {
             if v.kind == SHADOW {
                 v.blur[0] *= self.scale();
             }
-            if clip.alpha < 0.999 {
-                v.color = v.color.map(|c| (c as f32 * clip.alpha + 0.5) as u8);
-            }
-            if clip.tint != Tint::NONE && !v.is_sampled() {
-                let color = clip.tint.apply(v.color.map(f32::from));
-                v.color = color.map(|c| (c + 0.5) as u8);
-            }
+            self.color(v);
         }
         if (cx0, cy0, cx1, cy1) != (x0, y0, x1, y1) {
             // Both coordinates can change along either side, as a slanted gradient's do.
@@ -262,6 +266,42 @@ impl Around {
             }
         }
         Some(out)
+    }
+
+    /// For a flat alone: the boxes that shape other quads have to be upright.
+    fn place_turned(&self, corners: &[Vertex; 4]) -> Option<[Vertex; 4]> {
+        let mut out = *corners;
+        for v in &mut out {
+            let at = self.transform * Point::new(v.pos[0] as f64, v.pos[1] as f64);
+            v.pos = [at.x as f32, at.y as f32];
+        }
+        let area = bounds(&out);
+        let seen = area.intersect(self.clip.rect);
+        if seen.is_zero_area() {
+            return None;
+        }
+        let round = match tightest(seen, self.clip.rounds)[0] {
+            Some((rect, radii)) => Some((rect.intersect(self.clip.rect), radii)),
+            None => (seen != area).then_some((self.clip.rect, [0.0; 4])),
+        };
+        let (clip, clip_radii) = placed(round);
+        for v in &mut out {
+            v.shape = centre(area);
+            (v.clip, v.clip_radii) = (clip, clip_radii);
+            self.color(v);
+        }
+        Some(out)
+    }
+
+    fn color(&self, v: &mut Vertex) {
+        let Clip { alpha, tint, .. } = self.clip;
+        if alpha < 0.999 {
+            v.color = v.color.map(|c| (c as f32 * alpha + 0.5) as u8);
+        }
+        if tint != Tint::NONE && !v.is_sampled() {
+            let color = tint.apply(v.color.map(f32::from));
+            v.color = color.map(|c| (c + 0.5) as u8);
+        }
     }
 }
 
@@ -280,11 +320,11 @@ impl Frame {
         self.vertices.clear();
         self.panes.clear();
         self.flats.clear();
+        self.flat_count = 0;
         self.cuts.clear();
         self.is_moving = false;
         let window = Rect::new(0.0, 0.0, width as f64, height as f64);
         self.add(drawing, &Around::new(window), clock);
-        // The painter draws no flat inside another.
         self.flatten_fades(&is_opaque);
         self.finish(&is_opaque, &mut has);
     }
@@ -313,7 +353,7 @@ impl Frame {
             next = inner.above;
             let still = match &inner.place {
                 Place::Moved(offset) => Still {
-                    offset: *offset,
+                    transform: Affine::translate(*offset),
                     ..Still::AT_REST
                 },
                 Place::Moving(motion) => {
@@ -327,7 +367,7 @@ impl Frame {
             if around.hides_all() {
                 continue;
             }
-            if inner.is_flat && around.clip.alpha < 0.999 {
+            if around.is_turned() || inner.is_flat && around.clip.alpha < 0.999 {
                 self.add_flat(&inner.drawing, &around, clock);
             } else {
                 self.add(&inner.drawing, &around, clock);
@@ -339,29 +379,49 @@ impl Frame {
     fn add_flat(&mut self, drawing: &Drawing, around: &Around, clock: Clock) {
         let mut frame = Frame {
             size: self.size,
+            flat_count: self.flat_count,
             ..Default::default()
         };
-        let window = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+        let is_turned = around.is_turned();
+        let mut window = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+        if is_turned {
+            window = around.transform.inverse().transform_rect_bbox(window);
+        }
         frame.add(drawing, &Around::new(window), clock);
         self.is_moving |= frame.is_moving;
         let boxes = (0..frame.quads.len()).map(|quad| box_of_quad(&frame.vertices, quad));
-        let Some(area) = boxes.reduce(|a, b| a.union(b)).map(|area| area.expand()) else {
+        let Some(mut area) = boxes.reduce(|a, b| a.union(b)).map(|area| area.expand()) else {
             return;
         };
-        let Some(corners) = around.place(&flat_corners(area)) else {
+        if is_turned {
+            // Its sides are only smooth next to clear pixels.
+            area = area.inflate(1.0, 1.0);
+        }
+        let corners = flat_corners(area);
+        let placed = if is_turned {
+            around.place_turned(&corners)
+        } else {
+            around.place(&corners)
+        };
+        let Some(corners) = placed else {
             return;
         };
-        let quad = self.quads.len();
+        let (index, quad) = (frame.flat_count, self.quads.len());
+        self.flat_count = index + 1;
         self.vertices.extend(corners);
         self.quads.push(Quad {
-            picture: Some(flat_id(self.flats.len())),
+            picture: Some(flat_id(index)),
             masks: around.masks_over(&Masks::default()),
             cut: around.cut,
             tint: Some(around.clip.tint),
             ..Default::default()
         });
-        let part = Part::whole(area);
-        self.flats.push(Flat { part, frame, quad });
+        self.flats.push(Flat {
+            part: Part::whole(area),
+            frame,
+            index,
+            quad,
+        });
     }
 
     /// A mask fades each quad by itself, so where quads overlap in a gradient's fade, those beneath show through.
@@ -477,12 +537,13 @@ impl Frame {
     }
 
     fn insert_flat(&mut self, at: usize, frame: Frame, area: Rect, masks: Masks) {
-        let picture = Some(flat_id(self.flats.len()));
+        let index = self.flat_count;
+        self.flat_count += 1;
         self.vertices.splice(at * 4..at * 4, flat_corners(area));
         self.quads.insert(
             at,
             Quad {
-                picture,
+                picture: Some(flat_id(index)),
                 masks,
                 ..Default::default()
             },
@@ -497,6 +558,7 @@ impl Frame {
         self.flats.push(Flat {
             part,
             frame,
+            index,
             quad: at,
         });
     }
@@ -548,7 +610,7 @@ impl Frame {
         let at = places.cuts[index].get_or_insert_with(|| {
             let cut = &drawing.cuts[index];
             let open = Around {
-                still: around.still,
+                transform: around.transform,
                 ..Around::new(Rect::new(-1e7, -1e7, 1e7, 1e7))
             };
             let (mut quads, mut vertices) = (Vec::new(), Vec::new());
@@ -755,13 +817,13 @@ fn flat_corners(area: Rect) -> [Vertex; 4] {
 }
 
 fn box_of_quad(vertices: &[Vertex], quad: usize) -> Rect {
-    let (a, d) = (&vertices[quad * 4], &vertices[quad * 4 + 3]);
-    Rect::new(
-        a.pos[0] as f64,
-        a.pos[1] as f64,
-        d.pos[0] as f64,
-        d.pos[1] as f64,
-    )
+    bounds(&vertices[quad * 4..][..4])
+}
+
+pub fn bounds(corners: &[Vertex]) -> Rect {
+    let at = |v: &Vertex| Point::new(v.pos[0] as f64, v.pos[1] as f64);
+    let across = Rect::from_points(at(&corners[0]), at(&corners[3]));
+    across.union_pt(at(&corners[1])).union_pt(at(&corners[2]))
 }
 
 fn overlap(a: Rect, b: Rect) -> bool {
@@ -771,8 +833,8 @@ fn overlap(a: Rect, b: Rect) -> bool {
 const MOST_COMPARED: usize = 16;
 
 fn area_of(vertices: &[Vertex], quad: usize) -> f64 {
-    let (a, d) = (&vertices[quad * 4], &vertices[quad * 4 + 3]);
-    ((d.pos[0] - a.pos[0]) * (d.pos[1] - a.pos[1])) as f64
+    let [[x, y], b, c] = [0, 1, 2].map(|i| vertices[quad * 4 + i].pos);
+    ((b[0] - x) * (c[1] - y) - (b[1] - y) * (c[0] - x)).abs() as f64
 }
 
 /// The box that rounds a quad: its own, or else its clip. Without either, as much of it as is drawn.

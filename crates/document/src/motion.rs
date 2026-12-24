@@ -1,7 +1,7 @@
 //! Where elements move and fade to, worked out ahead so that the page needn't be painted for every step.
 use blitz_dom::{BaseDocument, Motion, Node};
 use blitz_traits::node_id::NodeId;
-use kurbo::Affine;
+use kurbo::{Affine, Vec2};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use style::animation::{Animation, AnimationState, ElementAnimationSet, KeyframesIterationState};
@@ -14,6 +14,8 @@ use style::values::specified::box_::{DisplayInside, DisplayOutside};
 const STEP: f64 = 1000.0 / 60.0;
 /// Longer ones get longer steps.
 const MOST_STEPS: f64 = 120.0;
+/// As a cosine. What lies between two steps is drawn smaller the more they turn.
+const FARTHEST_TURN: f64 = 0.96;
 
 /// The values an animation of a script's gives one property, at even steps of time.
 pub struct Track {
@@ -34,7 +36,7 @@ pub struct Span {
 }
 
 impl Track {
-    /// Nothing unless all it does is move, scale or fade. `values` has each on a line.
+    /// Nothing unless all it does is move, turn, scale or fade. `values` has each on a line.
     pub fn new(
         doc: &BaseDocument,
         id: u32,
@@ -187,20 +189,36 @@ impl Mover<'_> {
             frames: frames.collect(),
             repeats: all.repeats,
         };
-        only_scales(&motion).then_some(motion)
+        let is_turned = !motion.frames.iter().all(|(t, _)| is_upright(t));
+        (turns_slowly(&motion) && !(is_turned && has_glass(self.node))).then_some(motion)
     }
 }
 
-fn only_scales(motion: &Motion) -> bool {
-    let rest = motion.rest();
-    let to_rest = if rest.determinant() == 0.0 {
-        Affine::IDENTITY
-    } else {
-        rest.inverse()
+fn is_upright(transform: &Affine) -> bool {
+    let [across, b, c, down, ..] = transform.as_coeffs();
+    across >= 0.0 && down >= 0.0 && b.abs().max(c.abs()) < 1e-4
+}
+
+/// What turns is drawn by itself, where its glass would have nothing behind it.
+fn has_glass(node: &Node) -> bool {
+    let styles = node.primary_styles();
+    let parts = [node.before(), node.after()].into_iter().flatten();
+    let mut inside = node.children.iter().copied().chain(parts);
+    styles.is_some_and(|s| !s.get_effects().backdrop_filter.0.is_empty())
+        || inside.any(|id| has_glass(node.with(id)))
+}
+
+fn turns_slowly(motion: &Motion) -> bool {
+    let sides = |(transform, _): &(Affine, f32)| {
+        let [a, b, c, d, ..] = transform.as_coeffs();
+        [Vec2::new(a, b), Vec2::new(c, d)]
     };
-    motion.frames.iter().all(|(transform, _)| {
-        let [_, b, c, ..] = (*transform * to_rest).as_coeffs();
-        b.abs() < 1e-4 && c.abs() < 1e-4
+    motion.frames.array_windows().all(|[one, next]| {
+        // Flipping and skewing change one side alone.
+        sides(one)
+            .into_iter()
+            .zip(sides(next))
+            .any(|(a, b)| a.dot(b) >= FARTHEST_TURN * a.hypot() * b.hypot())
     })
 }
 

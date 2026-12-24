@@ -408,10 +408,15 @@ impl Atlas {
         rule: Fill,
         transform: Affine,
         tile: Option<(i32, i32)>,
+        is_turning: bool,
     ) -> Option<Entry> {
         let [a, b, c, d, e, f] = transform.as_coeffs();
         // Quarters show as a wobble while a shape turns, and much finer parts soon fill the atlas.
-        let parts = if b != 0.0 || c != 0.0 { 16 } else { 4 };
+        let parts = if is_turning || b != 0.0 || c != 0.0 {
+            16
+        } else {
+            4
+        };
         let [x, y] = [e, f].map(|v| part(v, parts));
         let mut hasher = DefaultHasher::new();
         for el in path.elements() {

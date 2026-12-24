@@ -65,33 +65,31 @@ index 0f2b5c5..460cdd5 100644
          scene.replay(self, scene_transform);
 diff --git a/crates/anyrender/src/motion.rs b/crates/anyrender/src/motion.rs
 new file mode 100644
-index 0000000..ee76c61
+index 0000000..d57f145
 --- /dev/null
 +++ b/crates/anyrender/src/motion.rs
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,58 @@
 +//! Content that a scene moves and fades without being drawn again.
 +
-+use kurbo::Vec2;
++use kurbo::Affine;
 +
-+/// Scales content about the scene's origin, then moves it, and dims it.
++/// Transforms content about the scene's origin, and dims it.
 +#[derive(Clone, Copy, PartialEq, Debug)]
 +pub struct Still {
-+    pub scale: Vec2,
-+    pub offset: Vec2,
++    pub transform: Affine,
 +    pub alpha: f32,
 +}
 +
 +impl Still {
 +    pub const AT_REST: Self = Self {
-+        scale: Vec2::new(1.0, 1.0),
-+        offset: Vec2::ZERO,
++        transform: Affine::IDENTITY,
 +        alpha: 1.0,
 +    };
 +
 +    fn toward(&self, next: &Self, t: f64) -> Self {
++        let (from, to) = (self.transform.as_coeffs(), next.transform.as_coeffs());
 +        Self {
-+            scale: self.scale.lerp(next.scale, t),
-+            offset: self.offset.lerp(next.offset, t),
++            transform: Affine::new(std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t)),
 +            alpha: self.alpha + (next.alpha - self.alpha) * t as f32,
 +        }
 +    }
@@ -129,4 +127,3 @@ index 0000000..ee76c61
 +        }
 +    }
 +}
-\ No newline at end of file

@@ -82,6 +82,7 @@ struct Outer {
     drawing: Drawing,
     layers: Vec<Layer>,
     begun: Begun,
+    is_turning: bool,
 }
 
 /// Paints to a [`Drawing`], in device pixels.
@@ -91,6 +92,7 @@ pub struct Scene<'a> {
     layers: Vec<Layer>,
     /// Nothing for content that asked for a drawing of its own and is painted to the one it is in.
     outer: Vec<Option<Outer>>,
+    is_turning: bool,
     /// Layers whose filters or blending were left out.
     skipped_layers: u32,
     path_clips: Vec<(BezPath, Affine, Fill)>,
@@ -237,6 +239,7 @@ impl<'a> Scene<'a> {
             drawing: Drawing::default(),
             layers: vec![Layer::open(window)],
             outer: Vec::new(),
+            is_turning: false,
             skipped_layers: 0,
             path_clips: Vec::new(),
             current_color: None,
@@ -270,6 +273,7 @@ impl<'a> Scene<'a> {
             drawing: std::mem::take(&mut self.drawing),
             layers: std::mem::replace(&mut self.layers, vec![layer]),
             begun,
+            is_turning: self.is_turning,
         }));
     }
 
@@ -278,6 +282,7 @@ impl<'a> Scene<'a> {
             return;
         };
         self.layers = outer.layers;
+        self.is_turning = outer.is_turning;
         let drawing = Arc::new(std::mem::replace(&mut self.drawing, outer.drawing));
         let is_flat = matches!(outer.begun, Begun::Flat);
         let place = match outer.begun {
@@ -618,7 +623,11 @@ impl<'a> Scene<'a> {
         let at = transform.translation().floor();
         let bounds = transform.transform_rect_bbox(path.bounding_box()) - at;
         if bounds.width().max(bounds.height()) <= atlas::LARGEST {
-            if let Some(mask) = self.memory.atlas.path(path, rule, transform, None) {
+            if let Some(mask) = self
+                .memory
+                .atlas
+                .path(path, rule, transform, None, self.is_turning)
+            {
                 let corner = at + Vec2::new(mask.left as f64, mask.top as f64);
                 self.mask_quad(mask, corner.to_point(), color);
             }
@@ -630,7 +639,11 @@ impl<'a> Scene<'a> {
         for row in first(shown.y0)..=first(shown.y1) {
             for column in first(shown.x0)..=first(shown.x1) {
                 let start = (column * tile, row * tile);
-                if let Some(mask) = self.memory.atlas.path(path, rule, transform, Some(start)) {
+                if let Some(mask) =
+                    self.memory
+                        .atlas
+                        .path(path, rule, transform, Some(start), self.is_turning)
+                {
                     let corner = at + Vec2::new(start.0 as f64, start.1 as f64);
                     self.mask_quad(mask, corner.to_point(), color);
                 }
@@ -895,7 +908,9 @@ impl PaintScene for Scene<'_> {
             blur,
             ..Layer::open(EVERYWHERE)
         };
+        let turns = motion.stills.iter().any(|s| !is_upright(&s.transform));
         self.begin(Begun::Moving(motion), layer);
+        self.is_turning |= turns;
         true
     }
 
@@ -907,10 +922,8 @@ impl PaintScene for Scene<'_> {
         let Some(drawing) = self.memory.views.get(&view).cloned() else {
             return;
         };
-        let [across, _, _, down, x, y] = transform.as_coeffs();
         let still = Still {
-            scale: Vec2::new(across, down),
-            offset: Vec2::new(x, y),
+            transform,
             alpha: 1.0,
         };
         let motion = Motion {
