@@ -204,6 +204,7 @@ enum Message {
     Post(String),
     Cut(Option<Hole>),
     SeeThrough(bool),
+    RefreshRate(f32),
     Prefer(Preferences),
     Hidden(bool),
     ScrollToTop,
@@ -280,6 +281,11 @@ impl Handle {
     /// Whether what the page leaves unpainted shows what is beneath.
     pub fn see_through(&self, is_see_through: bool) {
         self.tell(Message::SeeThrough(is_see_through));
+    }
+
+    /// In Hz.
+    pub fn set_refresh_rate(&self, refresh_rate: f32) {
+        self.tell(Message::RefreshRate(refresh_rate));
     }
 
     pub fn prefer(&self, preferences: Preferences) {

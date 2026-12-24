@@ -7,22 +7,26 @@ static const int kIdleTurns = 60;
 
 @implementation DisplayTurns {
   CADisplayLink *_link;
+  void (^_onChange)(float refreshRate);
   dispatch_semaphore_t _turn;
   atomic_bool _isTurn, _isPaused;
   int _unused;
 }
 
-- (instancetype)init {
+- (instancetype)initWithChange:(void (^)(float refreshRate))onChange {
   self = [super init];
+  _onChange = onChange;
   _turn = dispatch_semaphore_create(0);
   _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
-  float most = UIScreen.mainScreen.maximumFramesPerSecond;
-  _link.preferredFrameRateRange = CAFrameRateRangeMake(60, most, most);
+  _refreshRate = UIScreen.mainScreen.maximumFramesPerSecond;
+  _link.preferredFrameRateRange = CAFrameRateRangeMake(60, _refreshRate, _refreshRate);
   [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
   return self;
 }
 
 - (void)tick {
+  float refreshRate = 1 / (_link.targetTimestamp - _link.timestamp);
+  if (fabsf(refreshRate - _refreshRate) > 1) _onChange(_refreshRate = refreshRate);
   if (!atomic_exchange(&_isTurn, true)) {
     _unused = 0;
     dispatch_semaphore_signal(_turn);

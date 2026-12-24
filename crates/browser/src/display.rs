@@ -23,6 +23,7 @@ enum Order {
     /// With when the clock of its motions began.
     Show(Box<Recording>, Instant),
     SeeThrough(bool),
+    RefreshRate(f32),
     Trim,
     /// A picture is ready that it may be waiting for.
     #[cfg(feature = "libass")]
@@ -124,6 +125,10 @@ impl Display {
 
     pub fn see_through(&self, is_see_through: bool) {
         self.order(Order::SeeThrough(is_see_through));
+    }
+
+    pub fn set_refresh_rate(&self, refresh_rate: f32) {
+        self.order(Order::RefreshRate(refresh_rate));
     }
 
     pub fn trim(&self) {
@@ -250,6 +255,7 @@ impl Shown {
                 }
                 self.is_due = true;
             }
+            Order::RefreshRate(refresh_rate) => self.set_refresh_rate(refresh_rate),
             Order::Trim => {
                 if let Some(painter) = &mut self.painter {
                     painter.trim();
@@ -265,8 +271,12 @@ impl Shown {
         }
     }
 
+    fn set_refresh_rate(&mut self, refresh_rate: f32) {
+        self.pace.refresh = 1000.0 / refresh_rate as f64;
+    }
+
     fn attach(&mut self, window: Window) -> Result<(), String> {
-        self.pace.refresh = 1000.0 / window.refresh_rate as f64;
+        self.set_refresh_rate(window.refresh_rate);
         self.screen.attach(window)?;
         if self.painter.is_none() {
             let programs = Some(self.programs.clone());

@@ -50,6 +50,7 @@ internal abstract class Renderer {
     ): Long
 
     external fun attach(handle: Long, surface: Surface, refreshRate: Float)
+    external fun setRefreshRate(handle: Long, refreshRate: Float)
     external fun detach(handle: Long)
 
     /**

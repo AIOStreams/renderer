@@ -11,6 +11,7 @@ import android.graphics.Matrix
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.SystemClock
 import android.text.InputType
@@ -137,6 +138,17 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         override fun onLowMemory() = ifOpen(renderer::trimMemory)
     }
 
+    private val displays = context.getSystemService(DisplayManager::class.java)
+    private val displayChanges = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) = Unit
+
+        override fun onDisplayRemoved(id: Int) = Unit
+
+        override fun onDisplayChanged(id: Int) {
+            if (id == display?.displayId) ifOpen { renderer.setRefreshRate(it, refreshRate()) }
+        }
+    }
+
     init {
         holder.setFormat(PixelFormat.TRANSLUCENT)
         if (onTv) holder.setFixedSize(TV_WIDTH, TV_HEIGHT)
@@ -193,7 +205,9 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
         return super.onApplyWindowInsets(insets)
     }
 
-    private fun attach() = ifOpen { renderer.attach(it, holder.surface, display?.refreshRate ?: DEFAULT_REFRESH_RATE) }
+    private fun attach() = ifOpen { renderer.attach(it, holder.surface, refreshRate()) }
+
+    private fun refreshRate() = display?.refreshRate ?: DEFAULT_REFRESH_RATE
 
     /** Sends a message to the page's port. */
     fun send(message: String) = ifOpen { renderer.post(it, message) }
@@ -409,6 +423,7 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         context.applicationContext.registerComponentCallbacks(memory)
+        displays.registerDisplayListener(displayChanges, null)
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
@@ -418,6 +433,7 @@ class RendererView(context: Context) : SurfaceView(context), SurfaceHolder.Callb
 
     override fun onDetachedFromWindow() {
         context.applicationContext.unregisterComponentCallbacks(memory)
+        displays.unregisterDisplayListener(displayChanges)
         super.onDetachedFromWindow()
     }
 

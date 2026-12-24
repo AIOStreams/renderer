@@ -155,6 +155,16 @@ unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_attach(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_setRefreshRate(
+    _: *mut JNIEnv,
+    _: jobject,
+    handle: jlong,
+    refresh_rate: jfloat,
+) {
+    unsafe { page(handle).set_refresh_rate(refresh_rate) };
+}
+
+#[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 unsafe extern "system" fn Java_io_github_aiostreams_renderer_Renderer_resize(
     _: *mut JNIEnv,

@@ -138,14 +138,17 @@ static void logLine(int level, const char *line) {
   self.layer.contentsScale = screen.nativeScale;
   self.layer.opaque = !_seeThrough;
   _surface = [[AngleSurface alloc] initWithLayer:(CAMetalLayer *)self.layer];
-  _turns = [DisplayTurns new];
+  __weak RendererView *weakSelf = self;
+  _turns = [[DisplayTurns alloc] initWithChange:^(float refreshRate) {
+    RendererView *view = weakSelf;
+    if (view && view->_renderer) renderer_refresh_rate(view->_renderer, refreshRate);
+  }];
   _held = [NSMutableDictionary dictionary];
   _ids = [NSMapTable strongToStrongObjectsMapTable];
 #if !TARGET_OS_TV
   self.multipleTouchEnabled = YES;
 #endif
   _shape = [self shape];
-  __weak RendererView *weakSelf = self;
 #if TARGET_OS_TV
   _grid = [[FocusGrid alloc] initWithFrame:self.bounds];
   _grid.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -203,7 +206,6 @@ static void logLine(int level, const char *line) {
       .data = data.fileSystemRepresentation,
       .kept_storage = keptStorage.UTF8String,
       .shape = _shape,
-      .refresh_rate = (float)screen.maximumFramesPerSecond,
       .pointer = TARGET_OS_TV ? 0 : 1,
       .is_inspectable = _inspectable,
       .is_see_through = _seeThrough,
@@ -336,7 +338,7 @@ static int kindOf(UITouch *touch) {
   _isAttached = YES;
   // The layer has to be on the screen before another thread asks it for storage.
   [CATransaction flush];
-  renderer_attach(_renderer);
+  renderer_attach(_renderer, _turns.refreshRate);
 }
 
 - (void)detach {

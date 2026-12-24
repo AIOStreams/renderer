@@ -177,7 +177,6 @@ pub struct Start {
     data: *const c_char,
     kept_storage: *const c_char,
     shape: PageShape,
-    refresh_rate: f32,
     pointer: c_int,
     is_inspectable: bool,
     is_see_through: bool,
@@ -188,7 +187,6 @@ pub struct Start {
 
 pub struct Running {
     page: Handle,
-    refresh_rate: f32,
 }
 
 fn text(from: *const c_char) -> String {
@@ -264,18 +262,20 @@ pub unsafe extern "C" fn renderer_start(
         }
         .into(),
     });
-    Box::into_raw(Box::new(Running {
-        page,
-        refresh_rate: start.refresh_rate,
-    }))
+    Box::into_raw(Box::new(Running { page }))
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn renderer_attach(running: &Running) {
+pub unsafe extern "C" fn renderer_attach(running: &Running, refresh_rate: f32) {
     running.page.attach(Window {
         native: null_mut(),
-        refresh_rate: running.refresh_rate,
+        refresh_rate,
     });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_refresh_rate(running: &Running, refresh_rate: f32) {
+    running.page.set_refresh_rate(refresh_rate);
 }
 
 #[unsafe(no_mangle)]

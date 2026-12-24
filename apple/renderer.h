@@ -74,7 +74,6 @@ typedef struct {
   // A copy of localStorage the app kept, put back where the page has none in its data folder. Null for none.
   const char *kept_storage;
   RendererShape shape;
-  float refresh_rate;
   // 0 for none, as with a TV's remote, 1 for a finger and 2 for a mouse.
   int pointer;
   // Lets Safari's Web Inspector reach the page's scripts.
@@ -97,8 +96,9 @@ Renderer *renderer_start(const RendererStart *start, RendererTell tell, void *da
 void renderer_stop(Renderer *);
 
 // The app can draw until `renderer_detach` returns. The system ends apps that draw in the background.
-void renderer_attach(const Renderer *);
+void renderer_attach(const Renderer *, float refresh_rate);
 void renderer_detach(const Renderer *);
+void renderer_refresh_rate(const Renderer *, float refresh_rate);
 
 void renderer_resize(const Renderer *, RendererShape);
 
