@@ -12,7 +12,7 @@ index 219bf74..5efb57f 100644
  woff = ["dep:wuff"]
  accessibility = ["accesskit"]
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
-index 7cf4f49..256f56f 100644
+index 7cf4f49..f74a212 100644
 --- a/packages/blitz-dom/src/document.rs
 +++ b/packages/blitz-dom/src/document.rs
 @@ -1,6 +1,8 @@
@@ -24,6 +24,15 @@ index 7cf4f49..256f56f 100644
  use crate::layout::damage::ALL_DAMAGE;
  use crate::mutator::ViewportMut;
  use crate::net::{
+@@ -30,7 +32,7 @@ use blitz_traits::events::{
+     UiEvent,
+ };
+ use blitz_traits::navigation::{DummyNavigationProvider, NavigationProvider};
+-use blitz_traits::net::{AbortSignal, DummyNetProvider, NetProvider, Request, http};
++use blitz_traits::net::{AbortSignal, DummyNetProvider, NetProvider, Request};
+ use blitz_traits::node_id::NodeId;
+ use blitz_traits::shell::{DummyShellProvider, ShellProvider, Viewport};
+ use blitz_traits::time::Timestamp;
 @@ -57,6 +59,7 @@ use style::animation::{AnimationSetKey, DocumentAnimationSet};
  use style::attr::{AttrIdentifier, AttrValue};
  use style::computed_value_flags::ComputedValueFlags;
@@ -135,7 +144,7 @@ index 7cf4f49..256f56f 100644
              pending_critical_resources: HashSet::new(),
              controls_to_form: HashMap::new(),
              net_provider,
-@@ -761,36 +795,74 @@ impl BaseDocument {
+@@ -761,36 +795,109 @@ impl BaseDocument {
      /// in which case `node_id` is queued for it. Callers check `image_cache` first.
      pub(crate) fn fetch_image(&mut self, url: url::Url, node_id: NodeId, image_type: ImageType) {
          let waiting = (node_id, image_type);
@@ -155,12 +164,13 @@ index 7cf4f49..256f56f 100644
          tracing::info!("Fetching image {url}");
 -        self.pending_images
 -            .insert(url.as_str().to_string(), vec![waiting]);
-         let mut request = self.build_request(url.clone());
-         request.headers.insert(
-             http::header::ACCEPT,
-             http::HeaderValue::from_static("image/*, */*;q=0.8"),
-         );
+-        let mut request = self.build_request(url.clone());
+-        request.headers.insert(
+-            http::header::ACCEPT,
+-            http::HeaderValue::from_static("image/*, */*;q=0.8"),
+-        );
 -        self.net_provider.fetch(
++        let request = crate::net::image_request(self.build_request(url.clone()));
 +        let handler = ResourceHandler::new(
 +            self.tx.clone(),
              self.id(),
@@ -212,20 +222,59 @@ index 7cf4f49..256f56f 100644
 +        }
 +    }
 +
++    fn image_url(&self, element: &ElementData) -> Option<url::Url> {
++        if let Some(url) = &element.content_image {
++            return Some((**url).clone());
++        }
++        element
++            .image_source_attr()
++            .filter(|src| !src.is_empty())
++            .and_then(|src| self.resolve_url(src))
++    }
++
++    /// Load the image of an `<img>`, or the href of an SVG `<image>` or `<feImage>`,
++    /// which usvg reads from the image cache when parsing the `<svg>`.
++    pub(crate) fn load_image(&mut self, node_id: NodeId) {
++        self.remove_pending_image_waiter(node_id);
++
++        let Some(element) = self.nodes[node_id].element_data() else {
++            return;
++        };
++        let is_html_img = element.is_html_img();
++        let Some(url) = self.image_url(element) else {
++            if is_html_img {
++                self.nodes[node_id].clear_image_data();
++            }
++            return;
++        };
++
++        // Check cache first
++        if let Some(cached_image) = self.image_cache.get(url.as_str()) {
++            #[cfg(feature = "tracing")]
++            tracing::info!("Loading image {url} from cache");
++            let node = &mut self.nodes[node_id];
++            node.element_data_mut().unwrap().special_data =
++                SpecialElementData::Image(Box::new(cached_image.clone()));
++            node.clear_layout_cache();
++            node.insert_damage(ALL_DAMAGE);
++            return;
++        }
++
++        self.fetch_image(url, node_id, ImageType::Image);
++    }
++
 +    /// Whether `node_id` is an in-document element whose current image source
 +    /// resolves to `request_url`.
 +    fn node_matches_image_url(&self, node_id: NodeId, request_url: &str) -> bool {
 +        self.get_node(node_id)
 +            .filter(|node| node.flags.is_in_document())
 +            .and_then(|node| node.element_data())
-+            .and_then(|el| el.image_source_attr())
-+            .filter(|src| !src.is_empty())
-+            .and_then(|src| self.resolve_url(src))
++            .and_then(|el| self.image_url(el))
 +            .is_some_and(|resolved| resolved.as_str() == request_url)
      }
  
      pub fn favicon_url(&self) -> Option<String> {
-@@ -1210,9 +1282,17 @@ impl BaseDocument {
+@@ -1210,9 +1317,17 @@ impl BaseDocument {
      /// it so that stale NodeIds are never dereferenced after the slot is freed.
      pub(crate) fn remove_node_from_tree(&mut self, node_id: NodeId) -> Option<Node> {
          self.clear_interaction_state_for_removed_node(node_id);
@@ -243,7 +292,7 @@ index 7cf4f49..256f56f 100644
      /// The nearest element ancestor of `node_id` that is still in the
      /// document. Used to retarget hover/active state when the node they
      /// reference is removed. Tolerates already-removed ancestors (subtree
-@@ -1492,8 +1572,51 @@ impl BaseDocument {
+@@ -1492,8 +1607,51 @@ impl BaseDocument {
          // The document parser already supplies the style element's text.
          // HTML raw text and XML CDATA must retain literal entity spellings.
          let css = self.nodes[target_id].text_content();
@@ -297,7 +346,7 @@ index 7cf4f49..256f56f 100644
      }
  
      pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-@@ -1673,10 +1796,7 @@ impl BaseDocument {
+@@ -1673,10 +1831,7 @@ impl BaseDocument {
          let resource = match res.result {
              Ok(resource) => resource,
              Err(err) => {
@@ -309,7 +358,7 @@ index 7cf4f49..256f56f 100644
                  #[cfg(feature = "tracing")]
                  tracing::warn!(
                      url = res.request_url.as_str(),
-@@ -1685,7 +1805,8 @@ impl BaseDocument {
+@@ -1685,7 +1840,8 @@ impl BaseDocument {
                      "Resource load failed"
                  );
                  #[cfg(not(feature = "tracing"))]
@@ -319,7 +368,7 @@ index 7cf4f49..256f56f 100644
                  return;
              }
          };
-@@ -1706,13 +1827,13 @@ impl BaseDocument {
+@@ -1706,13 +1862,13 @@ impl BaseDocument {
              Resource::Image(_kind, width, height, image_data) => {
                  // Create the ImageData and cache it
                  let image = ImageData::Raster(RasterImageData::new(width, height, image_data));
@@ -335,7 +384,7 @@ index 7cf4f49..256f56f 100644
              }
              Resource::DocumentSrc(html) => {
                  let Some(node_id) = res.node_id else {
-@@ -1769,11 +1890,45 @@ impl BaseDocument {
+@@ -1769,11 +1925,45 @@ impl BaseDocument {
          }
      }
  
@@ -384,7 +433,7 @@ index 7cf4f49..256f56f 100644
  
          #[cfg(feature = "tracing")]
          tracing::info!(
-@@ -1787,12 +1942,12 @@ impl BaseDocument {
+@@ -1787,12 +1977,12 @@ impl BaseDocument {
  
          // Apply to all waiting nodes
          for (node_id, image_type) in waiting_nodes {
@@ -401,7 +450,7 @@ index 7cf4f49..256f56f 100644
                      let element = node.element_data_mut().unwrap();
                      #[cfg(feature = "custom-widget")]
                      if element.custom_widget_data().is_some() {
-@@ -1805,6 +1960,9 @@ impl BaseDocument {
+@@ -1805,6 +1995,9 @@ impl BaseDocument {
                      node.insert_damage(ALL_DAMAGE);
                  }
                  ImageType::Background(idx) | ImageType::Mask(idx) => {
@@ -411,7 +460,7 @@ index 7cf4f49..256f56f 100644
                      let layer_image = node.element_data_mut().and_then(|el| {
                          let images = match image_type {
                              ImageType::Background(_) => &mut el.background_images,
-@@ -1825,6 +1983,15 @@ impl BaseDocument {
+@@ -1825,6 +2018,15 @@ impl BaseDocument {
          }
      }
  
@@ -427,7 +476,7 @@ index 7cf4f49..256f56f 100644
      /// Snapshot the node's pre-mutation state (element state and attributes) ahead of
      /// an attribute mutation, so that the next style traversal can diff selector matches
      /// then-vs-now and invalidate the affected elements. `attr` is the attribute about to
-@@ -1849,6 +2016,7 @@ impl BaseDocument {
+@@ -1849,6 +2051,7 @@ impl BaseDocument {
          // makes Stylo's invalidation unwrap its (absent) primary style and panic.
          let has_been_styled = node.primary_styles().is_some();
          if !has_been_styled {
@@ -435,7 +484,7 @@ index 7cf4f49..256f56f 100644
              return;
          }
  
-@@ -1991,11 +2159,12 @@ impl BaseDocument {
+@@ -1991,11 +2194,12 @@ impl BaseDocument {
              viewport.window_size.0 as f32 / scale,
              viewport.window_size.1 as f32 / scale,
          );
@@ -450,7 +499,7 @@ index 7cf4f49..256f56f 100644
              // The point is within the viewport but over no box: the root element
              // (which covers the viewport in an HTML document) is the hit target
              return self.try_root_element().map(|root| root.id);
-@@ -2836,6 +3005,7 @@ impl BaseDocument {
+@@ -2836,6 +3040,7 @@ impl BaseDocument {
          if changes.is_empty() {
              return;
          }
@@ -458,7 +507,7 @@ index 7cf4f49..256f56f 100644
  
          let media_data = make_media_data(&self.viewport, self.media_type.clone());
          let device = self.stylist.device_mut();
-@@ -2946,6 +3116,13 @@ impl BaseDocument {
+@@ -2946,6 +3151,13 @@ impl BaseDocument {
          }
      }
  
@@ -472,7 +521,7 @@ index 7cf4f49..256f56f 100644
      pub fn stylist_device(&mut self) -> &Device {
          self.flush_pending_device_changes();
          self.stylist.device()
-@@ -3228,6 +3405,31 @@ impl BaseDocument {
+@@ -3228,6 +3440,31 @@ impl BaseDocument {
          self.find_element_by_tag_name(&local_name!("title"))
      }
  
@@ -504,7 +553,7 @@ index 7cf4f49..256f56f 100644
      pub fn with_text_input(
          &mut self,
          node_id: NodeId,
-@@ -3250,7 +3452,7 @@ impl BaseDocument {
+@@ -3250,7 +3487,7 @@ impl BaseDocument {
  
      /// Recompute the scroll offset of the text input at `node_id` (if any) so that its caret
      /// remains visible within the input's content box.
@@ -513,7 +562,7 @@ index 7cf4f49..256f56f 100644
          let Some(node) = self.nodes.get_mut(node_id) else {
              return;
          };
-@@ -3272,7 +3474,7 @@ impl BaseDocument {
+@@ -3272,7 +3509,7 @@ impl BaseDocument {
              let Some(element) = node.element_data() else {
                  return false;
              };
@@ -1189,17 +1238,20 @@ index 0000000..4c98967
 +    }
 +}
 diff --git a/packages/blitz-dom/src/layout/damage.rs b/packages/blitz-dom/src/layout/damage.rs
-index 65d8386..6994297 100644
+index 65d8386..4a61ebd 100644
 --- a/packages/blitz-dom/src/layout/damage.rs
 +++ b/packages/blitz-dom/src/layout/damage.rs
-@@ -3,6 +3,7 @@ use blitz_traits::node_id::NodeId;
+@@ -3,8 +3,9 @@ use blitz_traits::node_id::NodeId;
  use markup5ever::local_name;
  use stylo_taffy::CopyStyleGetters;
  
 +use crate::document::PendingImage;
  use crate::net::ResourceHandler;
- use crate::node::NodeFlags;
+-use crate::node::NodeFlags;
++use crate::node::{NodeFlags, content_image_of};
  use crate::stylo::BlitzNode;
+ use crate::tree::NodeTree;
+ use crate::{
 @@ -118,9 +119,9 @@ impl BaseDocument {
              damage_for_parent.insert(CONSTRUCT_DESCENDENT);
          }
@@ -1230,7 +1282,29 @@ index 65d8386..6994297 100644
                  }
                  node.insert_damage(ONLY_RELAYOUT);
              }
-@@ -603,18 +605,34 @@ impl BaseDocument {
+@@ -547,6 +549,21 @@ impl BaseDocument {
+             }
+             self.flush_image_layers_from_style(node_id, ImageLayerKind::Background);
+             self.flush_image_layers_from_style(node_id, ImageLayerKind::Mask);
++            self.flush_content_image(node_id);
++        }
++    }
++
++    fn flush_content_image(&mut self, node_id: NodeId) {
++        let node = &mut self.nodes[node_id];
++        let content = node
++            .primary_styles()
++            .and_then(|style| content_image_of(&style));
++        let Some(el) = node.element_data_mut().filter(|el| el.is_html_img()) else {
++            return;
++        };
++        if el.content_image != content {
++            el.content_image = content;
++            self.load_image(node_id);
+         }
+     }
+ 
+@@ -603,33 +620,42 @@ impl BaseDocument {
                              status: Status::Ok,
                              image: cached_image.clone(),
                          })
@@ -1269,10 +1343,11 @@ index 65d8386..6994297 100644
  
                          self.net_provider.fetch(
                              doc_id,
-@@ -622,14 +640,7 @@ impl BaseDocument {
+-                            crate::net::stamped_request(
++                            crate::net::image_request(crate::net::stamped_request(
                                  (**new_url).clone(),
                                  self.abort_signal.as_ref(),
-                             ),
+-                            ),
 -                            ResourceHandler::boxed(
 -                                self.tx.clone(),
 -                                doc_id,
@@ -1281,6 +1356,7 @@ index 65d8386..6994297 100644
 -                                self.shell_provider.clone(),
 -                                ImageHandler::new(kind.image_type(idx), self.font_ctx.clone()),
 -                            ),
++                            )),
 +                            Box::new(handler),
                          );
  
@@ -2154,10 +2230,18 @@ index 0000000..72be452
 +    }
 +}
 diff --git a/packages/blitz-dom/src/mutator.rs b/packages/blitz-dom/src/mutator.rs
-index d43f905..4181ffa 100644
+index d43f905..2cddaa9 100644
 --- a/packages/blitz-dom/src/mutator.rs
 +++ b/packages/blitz-dom/src/mutator.rs
-@@ -419,6 +419,17 @@ impl DocumentMutator<'_> {
+@@ -13,7 +13,6 @@ use crate::layout::damage::ALL_DAMAGE;
+ use crate::net::{ResourceHandler, StylesheetHandler};
+ use crate::node::{CanvasData, NodeFlags, SpecialElementData};
+ use crate::stylo::DeviceChanges;
+-use crate::util::ImageType;
+ use crate::{
+     Attribute, BaseDocument, Document, ElementData, Node, NodeData, QualName, local_name, nsname,
+     qual_name,
+@@ -419,6 +418,17 @@ impl DocumentMutator<'_> {
              return;
          }
  
@@ -2175,7 +2259,16 @@ index d43f905..4181ffa 100644
          if name.expanded() == nsname!("style") {
              element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
              node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
-@@ -496,8 +507,9 @@ impl DocumentMutator<'_> {
+@@ -458,7 +468,7 @@ impl DocumentMutator<'_> {
+                 )
+                 && *attr == local_name!("href"))
+         {
+-            self.load_image(node_id);
++            self.doc.load_image(node_id);
+         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
+             self.load_custom_paint_src(node_id);
+         } else if (tag, attr) == tag_and_attr!("link", "href")
+@@ -496,8 +506,9 @@ impl DocumentMutator<'_> {
          };
  
          let removed_attr = element.attrs.remove(&name);
@@ -2187,7 +2280,7 @@ index d43f905..4181ffa 100644
              return;
          }
          if matches!(name.expanded(), nsname!("required") | nsname!("type")) {
-@@ -550,6 +562,16 @@ impl DocumentMutator<'_> {
+@@ -550,6 +561,16 @@ impl DocumentMutator<'_> {
          }
  
          // Update text input value
@@ -2204,7 +2297,7 @@ index d43f905..4181ffa 100644
          if name.local == local_name!("value") {
              if let Some(input_data) = element.text_input_data_mut() {
                  if input_data.editor.raw_text() != "" {
-@@ -591,6 +613,9 @@ impl DocumentMutator<'_> {
+@@ -591,6 +612,9 @@ impl DocumentMutator<'_> {
          } else if (tag, attr) == tag_and_attr!("iframe", "srcdoc") && node_is_in_document {
              // Fall back to loading from the `src` attribute (if any)
              self.load_iframe(node_id);
@@ -2214,7 +2307,7 @@ index d43f905..4181ffa 100644
          }
      }
  
-@@ -635,6 +660,9 @@ impl DocumentMutator<'_> {
+@@ -635,6 +659,9 @@ impl DocumentMutator<'_> {
      /// Remove the node from it's parent but don't drop it
      pub fn remove_node(&mut self, node_id: NodeId) {
          let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
@@ -2224,7 +2317,7 @@ index d43f905..4181ffa 100644
          // Process the subtree *before* severing the parent link so that
          // interaction state referencing removed nodes can retarget to the
          // nearest surviving ancestor.
-@@ -672,6 +700,9 @@ impl DocumentMutator<'_> {
+@@ -672,6 +699,9 @@ impl DocumentMutator<'_> {
          on_drop: &mut dyn FnMut(NodeId),
      ) -> Option<Node> {
          let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
@@ -2234,7 +2327,7 @@ index d43f905..4181ffa 100644
          self.process_removed_subtree(node_id);
  
          let node = self.doc.drop_node_ignoring_parent_with(node_id, on_drop);
-@@ -700,8 +731,14 @@ impl DocumentMutator<'_> {
+@@ -700,8 +730,14 @@ impl DocumentMutator<'_> {
      }
  
      pub fn remove_and_drop_all_children(&mut self, node_id: NodeId) {
@@ -2250,7 +2343,7 @@ index d43f905..4181ffa 100644
          let children = mem::take(&mut parent.children);
          self.mutations_occurred |= parent_is_in_doc && !children.is_empty();
  
-@@ -916,8 +953,11 @@ impl DocumentMutator<'_> {
+@@ -916,8 +952,11 @@ impl DocumentMutator<'_> {
                  focus_within_old_chain = Some(self.doc.maybe_node_element_ancestors(child.parent));
              }
  
@@ -2263,7 +2356,7 @@ index d43f905..4181ffa 100644
              self.mutations_occurred |= child_was_in_doc;
              let Some(old_parent_id) = child.parent.take() else {
                  continue;
-@@ -980,6 +1020,13 @@ impl DocumentMutator<'_> {
+@@ -980,6 +1019,13 @@ impl DocumentMutator<'_> {
              }
          }
  
@@ -2277,7 +2370,16 @@ index d43f905..4181ffa 100644
          // Transfer :focus-within from the old ancestor chain to the new one (the
          // shared prefix stays). If the subtree left the document, the focus was
          // cleared with it and only the old chain needs the state removed.
-@@ -1321,6 +1368,16 @@ impl<'doc> DocumentMutator<'doc> {
+@@ -1210,7 +1256,7 @@ impl<'doc> DocumentMutator<'doc> {
+         let mut ops = mem::take(&mut self.eager_op_queue);
+         for op in ops.drain(0..) {
+             match op {
+-                SpecialOp::LoadImage(node_id) => self.load_image(node_id),
++                SpecialOp::LoadImage(node_id) => self.doc.load_image(node_id),
+                 SpecialOp::LoadIframe(node_id) => self.load_iframe(node_id),
+                 SpecialOp::LoadStylesheet(node_id) => self.load_linked_stylesheet(node_id),
+                 SpecialOp::UnloadStylesheet(node_id) => self.unload_stylesheet(node_id),
+@@ -1321,6 +1367,16 @@ impl<'doc> DocumentMutator<'doc> {
                  node.set_has_snapshot(false);
              }
  
@@ -2294,15 +2396,16 @@ index d43f905..4181ffa 100644
              // If the node has an "id" attribute remove it from the ID map.
              if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
                  doc.remove_from_id_map(&id_attr, node_id);
-@@ -1473,21 +1530,20 @@ impl<'doc> DocumentMutator<'doc> {
-     /// Load the image of an `<img>`, or the href of an SVG `<image>` or `<feImage>`,
-     /// which usvg reads from the image cache when parsing the `<svg>`.
-     fn load_image(&mut self, target_id: NodeId) {
-+        self.doc.remove_pending_image_waiter(target_id);
-+
-         let Some(element) = self.doc.nodes[target_id].element_data() else {
-             return;
-         };
+@@ -1470,42 +1526,6 @@ impl<'doc> DocumentMutator<'doc> {
+         self.doc.stylesheet_generation += 1;
+     }
+ 
+-    /// Load the image of an `<img>`, or the href of an SVG `<image>` or `<feImage>`,
+-    /// which usvg reads from the image cache when parsing the `<svg>`.
+-    fn load_image(&mut self, target_id: NodeId) {
+-        let Some(element) = self.doc.nodes[target_id].element_data() else {
+-            return;
+-        };
 -        let raw_src = if element.name.ns == ns!(svg) {
 -            // usvg resolves `data:` URLs and `#fragment` references itself
 -            element
@@ -2315,29 +2418,38 @@ index d43f905..4181ffa 100644
 -            return;
 -        };
 -        let Some(src) = self.doc.resolve_url(raw_src) else {
-+        let is_html_img = element.is_html_img();
-+        let Some(src) = element
-+            .image_source_attr()
-+            .filter(|src| !src.is_empty())
-+            .and_then(|src| self.doc.resolve_url(src))
-+        else {
-+            if is_html_img {
-+                self.doc.nodes[target_id].clear_image_data();
-+            }
-             return;
-         };
- 
-@@ -1551,6 +1607,9 @@ impl<'doc> DocumentMutator<'doc> {
+-            return;
+-        };
+-
+-        // Check cache first
+-        if let Some(cached_image) = self.doc.image_cache.get(src.as_str()) {
+-            #[cfg(feature = "tracing")]
+-            tracing::info!("Loading image {src} from cache");
+-            let node = &mut self.doc.nodes[target_id];
+-            node.element_data_mut().unwrap().special_data =
+-                SpecialElementData::Image(Box::new(cached_image.clone()));
+-            node.clear_layout_cache();
+-            node.insert_damage(ALL_DAMAGE);
+-            return;
+-        }
+-
+-        self.doc.fetch_image(src, target_id, ImageType::Image);
+-    }
+-
+     fn load_iframe(&mut self, target_id: NodeId) {
+         if self.doc.subdocument_depth >= crate::iframe::MAX_SUBDOCUMENT_DEPTH {
+             #[cfg(feature = "tracing")]
+@@ -1551,6 +1571,9 @@ impl<'doc> DocumentMutator<'doc> {
                      custom_paint_source_id,
                  });
                  node.element_data_mut().unwrap().special_data = canvas_data;
 +            } else {
 +                // Any other source is a picture of what has been drawn on it.
-+                self.load_image(target_id);
++                self.doc.load_image(target_id);
              }
          }
      }
-@@ -1609,7 +1668,7 @@ impl<'doc> DocumentMutator<'doc> {
+@@ -1609,7 +1632,7 @@ impl<'doc> DocumentMutator<'doc> {
  }
  
  /// Set 'checked' state on an input based on given attributevalue
@@ -2347,10 +2459,24 @@ index d43f905..4181ffa 100644
          .get(..5)
          .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 diff --git a/packages/blitz-dom/src/net.rs b/packages/blitz-dom/src/net.rs
-index 2c36681..582d4c8 100644
+index 2c36681..dc5d8d2 100644
 --- a/packages/blitz-dom/src/net.rs
 +++ b/packages/blitz-dom/src/net.rs
-@@ -591,6 +591,16 @@ impl NetHandler for ResourceHandler<ImageHandler> {
+@@ -45,6 +45,13 @@ pub(crate) fn stylesheet_request(mut request: Request) -> Request {
+     request
+ }
+ 
++pub(crate) fn image_request(mut request: Request) -> Request {
++    request
++        .headers
++        .insert("accept", "image/*, */*;q=0.8".parse().unwrap());
++    request
++}
++
+ #[derive(Clone, Debug)]
+ pub enum Resource {
+     Image(ImageType, u32, u32, Arc<Vec<u8>>),
+@@ -591,6 +598,16 @@ impl NetHandler for ResourceHandler<ImageHandler> {
  
  impl ImageHandler {
      fn parse(&self, bytes: Bytes) -> Result<Resource, String> {
@@ -2368,10 +2494,10 @@ index 2c36681..582d4c8 100644
              .with_guessed_format()
              .expect("IO errors impossible with Cursor")
 diff --git a/packages/blitz-dom/src/node/element.rs b/packages/blitz-dom/src/node/element.rs
-index 8ca9339..aa87f93 100644
+index 8ca9339..5d72af0 100644
 --- a/packages/blitz-dom/src/node/element.rs
 +++ b/packages/blitz-dom/src/node/element.rs
-@@ -2,16 +2,18 @@ use blitz_traits::node_id::NodeId;
+@@ -2,18 +2,22 @@ use blitz_traits::node_id::NodeId;
  use cssparser::Parser;
  use kurbo::{Affine, Rect as KurboRect};
  use linebender_resource_handle::Blob;
@@ -2391,9 +2517,13 @@ index 8ca9339..aa87f93 100644
 +    ComputedValues, Importance, PropertyDeclaration, PropertyId, SourcePropertyDeclaration,
 +};
  use style::stylesheets::{DocumentStyleSheet, UrlExtraData};
++use style::url::ComputedUrl;
  use style::values::computed::Display as StyloDisplay;
++use style::values::computed::{Content, ContentItem, Image};
  use style::{
-@@ -30,7 +32,9 @@ use super::stylo_data::StyloData;
+     properties::{PropertyDeclarationBlock, parse_style_attribute},
+     servo_arc::Arc as ServoArc,
+@@ -30,7 +34,9 @@ use super::stylo_data::StyloData;
  #[cfg(feature = "svg")]
  use super::svg::SvgImageData;
  use super::{Attribute, Attributes};
@@ -2403,7 +2533,33 @@ index 8ca9339..aa87f93 100644
  use crate::node::{TextBrush, TextInputData, TextLayout};
  use crate::{Document, ExpandedName, nsname};
  
-@@ -133,6 +137,10 @@ pub struct ElementData {
+@@ -47,6 +53,16 @@ pub(crate) fn parse_classes(value: &str) -> ThinVec<Atom> {
+     value.split_ascii_whitespace().map(Atom::from).collect()
+ }
+ 
++pub(crate) fn content_image_of(style: &ComputedValues) -> Option<ServoArc<Url>> {
++    let Content::Items(items) = &style.get_counters().content else {
++        return None;
++    };
++    match &items.items[..items.alt_start] {
++        [ContentItem::Image(Image::Url(ComputedUrl::Valid(url)))] => Some(url.clone()),
++        _ => None,
++    }
++}
++
+ pub struct ElementData {
+     /// The elements tag name, namespace and prefix
+     pub name: QualName,
+@@ -84,6 +100,8 @@ pub struct ElementData {
+ 
+     pub mask_images: ThinVec<Option<ImageResourceData>>,
+ 
++    pub(crate) content_image: Option<ServoArc<Url>>,
++
+     /// Parley text layout (elements with inline inner display mode only)
+     pub inline_layout_data: Option<Box<TextLayout>>,
+ 
+@@ -133,6 +151,10 @@ pub struct ElementData {
      pub display_constructed_as: StyloDisplay,
      /// Layout output state (`None` until layout first writes to this node).
      pub layout_data: Option<Box<LayoutData>>,
@@ -2414,7 +2570,7 @@ index 8ca9339..aa87f93 100644
      pub transform: Option<Box<Affine>>,
  }
  
-@@ -145,6 +153,8 @@ pub struct ElementData {
+@@ -145,6 +167,8 @@ pub struct ElementData {
  pub struct LayoutData {
      pub cache: Cache,
      pub unrounded_layout: Layout,
@@ -2423,7 +2579,7 @@ index 8ca9339..aa87f93 100644
      pub final_layout: Layout,
      pub scroll_offset: crate::Point<f64>,
      pub scrollable_overflow: KurboRect,
-@@ -159,6 +169,7 @@ impl LayoutData {
+@@ -159,6 +183,7 @@ impl LayoutData {
          Self {
              cache: Cache::new(),
              unrounded_layout: Layout::new(),
@@ -2431,7 +2587,15 @@ index 8ca9339..aa87f93 100644
              final_layout: Layout::new(),
              scroll_offset: crate::Point::ZERO,
              scrollable_overflow: KurboRect::ZERO,
-@@ -346,6 +357,8 @@ impl Clone for ElementData {
+@@ -326,6 +351,7 @@ impl Clone for ElementData {
+             special_data: self.special_data.clone(),
+             background_images: self.background_images.clone(),
+             mask_images: self.mask_images.clone(),
++            content_image: self.content_image.clone(),
+             inline_layout_data: self.inline_layout_data.clone(),
+             list_item_data: self.list_item_data.clone(),
+             template_contents: self.template_contents,
+@@ -346,6 +372,8 @@ impl Clone for ElementData {
              detailed_layout_info: taffy::DetailedLayoutInfo::None,
              display_constructed_as: StyloDisplay::Block,
              layout_data: None,
@@ -2440,7 +2604,15 @@ index 8ca9339..aa87f93 100644
              transform: None,
          }
      }
-@@ -461,6 +474,8 @@ impl ElementData {
+@@ -446,6 +474,7 @@ impl ElementData {
+             template_contents: None,
+             background_images: ThinVec::new(),
+             mask_images: ThinVec::new(),
++            content_image: None,
+ 
+             stylo_element_data: Default::default(),
+             selector_flags: AtomicSelectorFlags::default(),
+@@ -461,6 +490,8 @@ impl ElementData {
              detailed_layout_info: taffy::DetailedLayoutInfo::None,
              display_constructed_as: StyloDisplay::Block,
              layout_data: None,
@@ -2449,7 +2621,7 @@ index 8ca9339..aa87f93 100644
              transform: None,
          };
          data.flush_is_focussable();
-@@ -581,6 +596,20 @@ impl ElementData {
+@@ -581,6 +612,20 @@ impl ElementData {
          self.element_state.set(ElementState::OPEN, is_open);
      }
  
@@ -2471,10 +2643,10 @@ index 8ca9339..aa87f93 100644
          match &self.special_data {
              SpecialElementData::Image(data) => Some(&**data),
 diff --git a/packages/blitz-dom/src/node/mod.rs b/packages/blitz-dom/src/node/mod.rs
-index e97afd6..c02e756 100644
+index e97afd6..9095f36 100644
 --- a/packages/blitz-dom/src/node/mod.rs
 +++ b/packages/blitz-dom/src/node/mod.rs
-@@ -12,7 +12,7 @@ mod stylo_data;
+@@ -12,14 +12,14 @@ mod stylo_data;
  mod svg;
  mod text;
  
@@ -2483,6 +2655,14 @@ index e97afd6..c02e756 100644
  pub(crate) use crate::text::parley::{InlineLayoutBox, InlineLayoutBoxKind};
  pub use attributes::{Attribute, Attributes};
  #[cfg(feature = "custom-widget")]
+ pub use custom_widget::{
+     ComputedStyles, CustomWidgetData, CustomWidgetStatus, ProxyRenderContext, Widget,
+ };
+-pub(crate) use element::parse_classes;
++pub(crate) use element::{content_image_of, parse_classes};
+ pub use element::{
+     CanvasData, DocumentData, ElementData, ImageData, ImageResourceData, LayoutData,
+     ListItemLayout, ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData,
 @@ -31,4 +31,4 @@ pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
  pub use stylo_data::ComputedStyleRef;
  #[cfg(feature = "svg")]
@@ -4115,18 +4295,20 @@ index 0000000..06aeb4c
 +    element.mark_ancestors_dirty();
 +}
 diff --git a/packages/blitz-dom/src/stylo/traversal.rs b/packages/blitz-dom/src/stylo/traversal.rs
-index 25b00b9..4399431 100644
+index 25b00b9..b077874 100644
 --- a/packages/blitz-dom/src/stylo/traversal.rs
 +++ b/packages/blitz-dom/src/stylo/traversal.rs
-@@ -4,6 +4,8 @@ use blitz_traits::node_id::NodeId;
+@@ -4,7 +4,9 @@ use blitz_traits::node_id::NodeId;
  use std::sync::Mutex;
  
  use crate::StyleThreading;
+-use crate::node::Node;
 +use crate::layout::anchors::Anchors;
 +use crate::layout::containers::Containers;
- use crate::node::Node;
++use crate::node::{Node, content_image_of};
  use style::global_style_data::STYLE_THREAD_POOL;
  use style::properties::ComputedValues;
+ use style::selector_parser::RestyleDamage;
 @@ -26,6 +28,7 @@ use style::{
  
  use super::animations::AnimationDriver;
@@ -4241,7 +4423,7 @@ index 25b00b9..4399431 100644
  ) {
      let before_node_id = el.before();
      let after_node_id = el.after();
-@@ -340,20 +371,19 @@ fn sync_pseudo_element_styles(
+@@ -340,27 +371,26 @@ fn sync_pseudo_element_styles(
          if !old_style.get_box().get_display().is_none()
              && pe_style.get_box().get_display().is_none()
          {
@@ -4267,6 +4449,22 @@ index 25b00b9..4399431 100644
          pe_data.styles.primary = Some(pe_style);
          pe_data.set_restyled();
      }
+ }
+ 
+-/// Whether a node's `background-image`/`mask-image` layers need flushing to
+-/// dedicated storage on the node: the URLs referenced by the new style differ
++/// Whether a node's `background-image`/`mask-image` layers or `<img>` `content` need
++/// flushing to dedicated storage on the node: the URLs referenced by the new style differ
+ /// from the image data currently stored on the node.
+ fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
+     use crate::node::ImageResourceData;
+@@ -391,5 +421,6 @@ fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
+             &style.get_background().background_image.0,
+             &el.background_images,
+         ) || out_of_sync(&style.get_svg().mask_image.0, &el.mask_images)
++            || (el.is_html_img() && content_image_of(style) != el.content_image)
+     })
+ }
 diff --git a/packages/blitz-dom/src/text/parley/inline.rs b/packages/blitz-dom/src/text/parley/inline.rs
 index 8ad5d42..9066cc6 100644
 --- a/packages/blitz-dom/src/text/parley/inline.rs

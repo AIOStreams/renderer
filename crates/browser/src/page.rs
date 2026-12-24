@@ -96,6 +96,7 @@ pub fn with<T>(f: impl FnOnce(&mut Page) -> T) -> T {
 struct PageResources {
     files: Arc<dyn Files>,
     pictures: Pictures,
+    handle: Handle,
 }
 
 impl Resources for PageResources {
@@ -105,6 +106,17 @@ impl Resources for PageResources {
 
     fn read(&self, name: &str) -> Option<Vec<u8>> {
         self.pictures.read(name).or_else(|| self.files.read(name))
+    }
+
+    fn download(&self, url: String, done: Box<dyn FnOnce(Option<Picture>) + Send>) {
+        let (pictures, handle) = (self.pictures.clone(), self.handle.clone());
+        self.pictures.fetch(url, move |loaded| {
+            let picture = loaded.and_then(|loaded| pictures.picture(&loaded.name));
+            handle.answer(move |script| {
+                done(picture);
+                script.call(c"hostWake", &[]);
+            });
+        });
     }
 }
 
@@ -160,10 +172,6 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         setup.shape.size,
         client.clone(),
     );
-    let resources = Arc::new(PageResources {
-        files: setup.files.clone(),
-        pictures: pictures.clone(),
-    });
     #[cfg(feature = "libass")]
     let subtitles = crate::subtitles::Layers::new(setup.subtitle_cache_mb);
     let mut view = View {
@@ -195,13 +203,18 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
         };
         let news = handle.clone();
         let began = Instant::now();
+        let resources = Arc::new(PageResources {
+            files: setup.files.clone(),
+            pictures: pictures.clone(),
+            handle: handle.clone(),
+        });
         PAGE.set(Some(Page {
             script,
             document: Document::new(
                 view.shape,
                 setup.pointer,
                 view.preferences,
-                resources.clone(),
+                resources,
                 began,
             ),
             recorder,

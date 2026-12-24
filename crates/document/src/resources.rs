@@ -1,4 +1,4 @@
-use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
+use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request, http::header::ACCEPT};
 use std::sync::Arc;
 
 /// A picture the host decodes when it is drawn, so the document only knows its size.
@@ -24,6 +24,7 @@ impl Picture {
 pub trait Resources: Send + Sync {
     fn picture(&self, name: &str) -> Option<Picture>;
     fn read(&self, name: &str) -> Option<Vec<u8>>;
+    fn download(&self, url: String, done: Box<dyn FnOnce(Option<Picture>) + Send>);
 }
 
 pub(crate) struct Provider(pub Arc<dyn Resources>);
@@ -31,6 +32,17 @@ pub(crate) struct Provider(pub Arc<dyn Resources>);
 impl NetProvider for Provider {
     fn fetch(&self, _document: usize, request: Request, handler: Box<dyn NetHandler>) {
         let url = request.url.to_string();
+        let is_image = request
+            .headers
+            .get(ACCEPT)
+            .is_some_and(|accept| accept.as_bytes().starts_with(b"image/"));
+        if is_image && matches!(request.url.scheme(), "http" | "https") {
+            let done = move |picture: Option<Picture>| match picture {
+                Some(p) => handler.bytes(url, Bytes::from(p.stand_in())),
+                None => handler.error(url, "no picture".into()),
+            };
+            return self.0.download(request.url.into(), Box::new(done));
+        }
         let name = request.url.path().trim_start_matches('/');
         let file = if request.url.scheme() == "data" {
             contents(&url)
