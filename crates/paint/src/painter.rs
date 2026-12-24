@@ -4,9 +4,10 @@ use crate::gl::{Texels, bytes_of, fill, is_es2, texture};
 use crate::offscreen::{Blurring, Offscreen, Part, View};
 #[cfg(feature = "subtitles")]
 use crate::pictures::hosted_id;
-use crate::pictures::{Blur, Pictures, flat_id, key_of, premultiplied};
+use crate::pictures::{Blur, Pictures, flat_id, id_of, key_of, premultiplied};
 use crate::programs::Programs;
 use crate::recorder::{Patch, Recording};
+use crate::stand_ins::{StandIn, StandIns};
 use crate::tint::Tint;
 use crate::{atlas, ramps};
 use glow::HasContext;
@@ -49,6 +50,7 @@ struct Held {
     used: u64,
     /// Drawn here, as subtitles are: never decoded again or let go of.
     is_surface: bool,
+    copy_of: u64,
 }
 
 #[derive(Default)]
@@ -118,6 +120,7 @@ pub struct Painter {
     /// Drawn in place of a picture that isn't there yet.
     blank: glow::Texture,
     pictures: HashMap<u64, Held>,
+    stand_ins: StandIns,
     blurring: Blurring,
     behind: Offscreen,
     cuts: Offscreen,
@@ -184,6 +187,7 @@ impl Painter {
                 ramps,
                 blank,
                 pictures: HashMap::new(),
+                stand_ins: StandIns::default(),
                 blurring: Blurring::new(&gl, folder.as_deref())?,
                 behind: Offscreen::default(),
                 cuts: Offscreen::default(),
@@ -246,6 +250,7 @@ impl Painter {
             ..Default::default()
         };
 
+        let stood_in = unsafe { self.draw_stand_ins(&recording.pictures) };
         let started = Instant::now();
         let clock = Clock {
             now,
@@ -283,6 +288,10 @@ impl Painter {
         for i in 0..frame.flats.len() {
             self.pictures.remove(&flat_id(i));
         }
+        for id in stood_in {
+            self.pictures.remove(&id);
+        }
+        self.stand_ins.let_go(&self.gl, self.frames);
         self.behind.let_go(&self.gl, self.frames);
         self.cuts.let_go(&self.gl, self.frames);
         self.flats.let_go(&self.gl, self.frames);
@@ -353,68 +362,165 @@ impl Painter {
         let mut uploaded = 0;
         let mut is_waiting = false;
         for (&id, picture) in wanted {
-            // One drawn a good deal larger than it was decoded for is decoded again.
-            let needed = picture.drawn.0.min(picture.width);
-            if let Some(held) = self.pictures.get_mut(&id) {
-                held.used = self.frames;
-                if held.is_surface {
-                    continue;
-                }
-                let is_large_enough = held.blur.is_blurred() || held.width * 5 / 4 >= needed;
-                if held.blur == picture.blur && is_large_enough {
-                    continue;
-                }
-            }
-            let pixels = needed as usize * picture.drawn.1.min(picture.height) as usize;
-            if uploaded > 0 && uploaded + pixels * 4 > UPLOAD_BUDGET {
-                is_waiting = true;
+            if self.is_ready(id, picture) {
                 continue;
             }
-            let decoded;
-            let own;
-            let (width, height, rgba, is_opaque) = match key_of(picture.data.data()) {
-                Some(key) => {
-                    let Some(pixels) = pictures.take(key, picture.drawn, picture.blur) else {
-                        is_waiting = true;
-                        continue;
-                    };
-                    decoded = pixels;
-                    (
-                        decoded.width,
-                        decoded.height,
-                        &decoded.rgba[..],
-                        decoded.opaque,
-                    )
+            if picture.blur.is_blurred()
+                && let Some(copied) = self.copy_for(picture).map(|(_, copy)| copy.blur.sigma)
+            {
+                let of = id_of(&picture.data);
+                let sharp = PictureUse {
+                    blur: Blur::NONE,
+                    ..picture.clone()
+                };
+                if copied > picture.blur.sigma && !self.is_ready(of, &sharp) {
+                    is_waiting |= unsafe { self.upload(of, &sharp, pictures, &mut uploaded) };
                 }
-                None => {
-                    own = premultiplied(picture.data.data());
-                    (picture.width, picture.height, &own[..], false)
-                }
-            };
-            unsafe {
-                let Ok(texture) = texture(&self.gl, Texels::Rgba, width, height) else {
+                // A blur first seen now may be one of many on the way to another.
+                if self.stand_ins.last_for(of) != Some(id) {
+                    is_waiting = true;
                     continue;
-                };
-                fill(&self.gl, 0, width, height, Texels::Rgba, rgba);
-                uploaded += rgba.len();
-                let held = Held {
-                    texture,
-                    width,
-                    blur: picture.blur,
-                    is_opaque,
-                    bytes: rgba.len(),
-                    used: self.frames,
-                    is_surface: false,
-                };
-                if let Some(old) = self.pictures.insert(id, held) {
-                    self.gl.delete_texture(old.texture);
                 }
             }
+            is_waiting |= unsafe { self.upload(id, picture, pictures, &mut uploaded) };
         }
         Fetched {
             is_any_new: uploaded > 0,
             is_waiting,
         }
+    }
+
+    fn is_ready(&mut self, id: u64, picture: &PictureUse) -> bool {
+        let Some(held) = self.pictures.get_mut(&id) else {
+            return false;
+        };
+        held.used = self.frames;
+        // One drawn a good deal larger than it was decoded for is decoded again.
+        let needed = picture.drawn.0.min(picture.width);
+        let is_large_enough = held.blur.is_blurred() || held.width * 5 / 4 >= needed;
+        held.is_surface || held.blur == picture.blur && is_large_enough
+    }
+
+    unsafe fn upload(
+        &mut self,
+        id: u64,
+        picture: &PictureUse,
+        pictures: &dyn Pictures,
+        uploaded: &mut usize,
+    ) -> bool {
+        let needed = picture.drawn.0.min(picture.width);
+        let pixels = needed as usize * picture.drawn.1.min(picture.height) as usize;
+        if *uploaded > 0 && *uploaded + pixels * 4 > UPLOAD_BUDGET {
+            return true;
+        }
+        let decoded;
+        let own;
+        let (width, height, rgba, is_opaque) = match key_of(picture.data.data()) {
+            Some(key) => {
+                let Some(pixels) = pictures.take(key, picture.drawn, picture.blur) else {
+                    return true;
+                };
+                decoded = pixels;
+                (
+                    decoded.width,
+                    decoded.height,
+                    &decoded.rgba[..],
+                    decoded.opaque,
+                )
+            }
+            None => {
+                own = premultiplied(picture.data.data());
+                (picture.width, picture.height, &own[..], false)
+            }
+        };
+        unsafe {
+            let Ok(texture) = texture(&self.gl, Texels::Rgba, width, height) else {
+                return false;
+            };
+            fill(&self.gl, 0, width, height, Texels::Rgba, rgba);
+            *uploaded += rgba.len();
+            let held = Held {
+                texture,
+                width,
+                blur: picture.blur,
+                is_opaque,
+                bytes: rgba.len(),
+                used: self.frames,
+                is_surface: false,
+                copy_of: id_of(&picture.data),
+            };
+            if let Some(old) = self.pictures.insert(id, held) {
+                self.gl.delete_texture(old.texture);
+            }
+        }
+        false
+    }
+
+    /// Blur can be added and not taken away, so the copy nearest below its blur, else the least blurred.
+    fn copy_for(&self, picture: &PictureUse) -> Option<(u64, &Held)> {
+        if picture.blur.room != [0.0; 2] {
+            return None;
+        }
+        let (of, sigma) = (id_of(&picture.data), picture.blur.sigma);
+        let rank = |held: &Held| (held.blur.sigma > sigma, (sigma - held.blur.sigma).abs());
+        let copies = self.pictures.iter().filter(|(_, held)| {
+            held.copy_of == of && !held.is_surface && held.blur.room == [0.0; 2]
+        });
+        copies
+            .min_by(|(_, a), (_, b)| {
+                let (a, b) = (rank(a), rank(b));
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            })
+            .map(|(&id, held)| (id, held))
+    }
+
+    unsafe fn draw_stand_ins(&mut self, wanted: &HashMap<u64, PictureUse>) -> Vec<u64> {
+        let mut drawn = Vec::new();
+        for (&id, picture) in wanted {
+            if self.pictures.contains_key(&id) {
+                continue;
+            }
+            let Some((from, copy)) = self.copy_for(picture) else {
+                continue;
+            };
+            let (texture, is_opaque) = (copy.texture, copy.is_opaque);
+            let (sigma, copied) = (picture.blur.sigma, copy.blur.sigma);
+            // In powers of two, so its size changes only now and then as its blur does.
+            let less = (sigma.max(copied) / 2.0).max(1.0).log2().floor().exp2();
+            let size =
+                [picture.drawn.0, picture.drawn.1].map(|v| ((v as f32 / less) as u32).max(1));
+            let stand_in = StandIn {
+                id,
+                from,
+                sigma: (sigma * sigma - copied * copied).max(0.0).sqrt() / less,
+                size,
+            };
+            let of = id_of(&picture.data);
+            let (gl, blurring, frames) = (&self.gl, &self.blurring, self.frames);
+            let made = unsafe {
+                self.stand_ins
+                    .draw(gl, blurring, of, stand_in, texture, frames)
+            };
+            let Some(made) = made else {
+                continue;
+            };
+            if let Some(copy) = self.pictures.get_mut(&from) {
+                copy.used = frames;
+            }
+            let held = Held {
+                texture: made,
+                width: size[0],
+                blur: picture.blur,
+                is_opaque,
+                bytes: 0,
+                used: frames,
+                is_surface: true,
+                copy_of: of,
+            };
+            self.pictures.insert(id, held);
+            drawn.push(id);
+        }
+        drawn
     }
 
     /// Lets go of every picture the last frames didn't draw.
@@ -510,6 +616,7 @@ impl Painter {
                 bytes: 0,
                 used: self.frames,
                 is_surface: true,
+                copy_of: flat_id(i),
             };
             self.pictures.insert(flat_id(i), held);
             // The texture can be larger.
@@ -613,6 +720,8 @@ impl Painter {
                     continue;
                 }
                 if std::mem::take(&mut is_new) {
+                    // A stand-in keeps its texture as what it stands in for changes.
+                    key.add(&batch.picture.unwrap_or(0).to_le_bytes());
                     key.add(&texture.unwrap_or(0).to_le_bytes());
                     key.add(&behind.unwrap_or(0).to_le_bytes());
                     key.add(&cut.unwrap_or(0).to_le_bytes());
@@ -743,6 +852,7 @@ impl Painter {
             bytes: size.0 as usize * size.1 as usize * 4,
             used: self.frames,
             is_surface: true,
+            copy_of: id,
         };
         self.pictures.insert(id, held);
         self.surfaces.insert(id, surface);

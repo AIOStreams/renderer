@@ -22,6 +22,7 @@ mod ramps;
 mod recorder;
 mod scene;
 mod shapes;
+mod stand_ins;
 #[cfg(feature = "subtitles")]
 mod subtitles;
 mod tint;

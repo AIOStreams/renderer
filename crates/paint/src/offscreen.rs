@@ -50,7 +50,7 @@ impl Part {
     }
 }
 
-struct Target {
+pub struct Target {
     textures: Vec<(glow::Texture, glow::Framebuffer)>,
     width: u32,
     height: u32,
@@ -111,6 +111,78 @@ impl Blurring {
             })
         }
     }
+
+    pub unsafe fn copy(&self, gl: &glow::Context, from: glow::Texture, to: &Target) {
+        unsafe {
+            unbind_samplers(gl);
+            self.begin(gl, to, [to.width, to.height], &[[0.0, 1.0]]);
+            self.pass(gl, from, to.textures[0].1, [0.0, 0.0]);
+            gl.enable(glow::BLEND);
+        }
+    }
+
+    /// By `sigma` texels, leaving its own vertex array bound.
+    pub unsafe fn blur(&self, gl: &glow::Context, target: &Target, drawn: [u32; 2], sigma: f32) {
+        if sigma < 0.3 || target.textures.len() < 2 {
+            return;
+        }
+        unsafe {
+            self.begin(gl, target, drawn, &taps(sigma));
+            for (from, to, along) in [(0, 1, [1.0, 0.0]), (1, 0, [0.0, 1.0])] {
+                self.pass(gl, target.textures[from].0, target.textures[to].1, along);
+            }
+            gl.enable(glow::BLEND);
+        }
+    }
+
+    unsafe fn begin(
+        &self,
+        gl: &glow::Context,
+        target: &Target,
+        [width, height]: [u32; 2],
+        taps: &[[f32; 2]],
+    ) {
+        unsafe {
+            gl.use_program(Some(self.program));
+            gl.bind_vertex_array(Some(self.corners));
+            gl.disable(glow::BLEND);
+            gl.viewport(0, 0, width as i32, height as i32);
+            gl.uniform_2_f32(self.drawn.as_ref(), width as f32, height as f32);
+            gl.uniform_2_f32(
+                self.texel.as_ref(),
+                1.0 / target.width as f32,
+                1.0 / target.height as f32,
+            );
+            gl.uniform_2_f32_slice(self.taps.as_ref(), taps.as_flattened());
+            gl.uniform_1_i32(self.count.as_ref(), taps.len() as i32);
+        }
+    }
+
+    unsafe fn pass(
+        &self,
+        gl: &glow::Context,
+        from: glow::Texture,
+        to: glow::Framebuffer,
+        [x, y]: [f32; 2],
+    ) {
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(to));
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.bind_texture(glow::TEXTURE_2D, Some(from));
+            gl.uniform_2_f32(self.along.as_ref(), x, y);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        }
+    }
+}
+
+/// Some drivers draw nothing while a sampler is on the texture that is drawn to, read or not.
+unsafe fn unbind_samplers(gl: &glow::Context) {
+    for unit in [glow::TEXTURE3, glow::TEXTURE4, glow::TEXTURE0] {
+        unsafe {
+            gl.active_texture(unit);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -162,14 +234,11 @@ impl Offscreen {
                 if let Some(old) = old {
                     old.delete(gl);
                 }
-                slot.target = Target::new(gl, width.max(w), height.max(h), count).ok();
+                let [w, h] = [width.max(w), height.max(h)].map(|v| v.next_multiple_of(STEP));
+                slot.target = Target::new(gl, w, h, count).ok();
             }
             let target = slot.target.as_ref()?;
-            // Some drivers draw nothing while a sampler is on the texture that is drawn to, read or not.
-            for unit in [glow::TEXTURE3, glow::TEXTURE4, glow::TEXTURE0] {
-                gl.active_texture(unit);
-                gl.bind_texture(glow::TEXTURE_2D, None);
-            }
+            unbind_samplers(gl);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.textures[0].1));
         }
         let shrink = part.shrink as f32;
@@ -185,38 +254,11 @@ impl Offscreen {
         })
     }
 
-    /// Blurs what has been drawn since `begin`, with its own vertex array bound.
+    /// Blurs what has been drawn since `begin`.
     pub unsafe fn blur(&self, gl: &glow::Context, blurring: &Blurring, index: usize, part: &Part) {
-        let Some(target) = &self.slots[index].target else {
-            return;
-        };
-        let sigma = part.blur / part.shrink as f32;
-        if sigma < 0.3 || target.textures.len() < 2 {
-            return;
-        }
-        let [width, height] = part.size();
-        let taps = taps(sigma);
-        unsafe {
-            gl.use_program(Some(blurring.program));
-            gl.bind_vertex_array(Some(blurring.corners));
-            gl.disable(glow::BLEND);
-            gl.viewport(0, 0, width as i32, height as i32);
-            gl.uniform_2_f32(blurring.drawn.as_ref(), width as f32, height as f32);
-            gl.uniform_2_f32(
-                blurring.texel.as_ref(),
-                1.0 / target.width as f32,
-                1.0 / target.height as f32,
-            );
-            gl.uniform_2_f32_slice(blurring.taps.as_ref(), taps.as_flattened());
-            gl.uniform_1_i32(blurring.count.as_ref(), taps.len() as i32);
-            for (from, to, x, y) in [(0, 1, 1.0, 0.0), (1, 0, 0.0, 1.0)] {
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.textures[to].1));
-                gl.clear(glow::COLOR_BUFFER_BIT);
-                gl.bind_texture(glow::TEXTURE_2D, Some(target.textures[from].0));
-                gl.uniform_2_f32(blurring.along.as_ref(), x, y);
-                gl.draw_arrays(glow::TRIANGLES, 0, 3);
-            }
-            gl.enable(glow::BLEND);
+        if let Some(target) = &self.slots[index].target {
+            let sigma = part.blur / part.shrink as f32;
+            unsafe { blurring.blur(gl, target, part.size(), sigma) };
         }
     }
 
@@ -249,13 +291,12 @@ fn taps(sigma: f32) -> Vec<[f32; 2]> {
 }
 
 impl Target {
-    unsafe fn new(
+    pub unsafe fn new(
         gl: &glow::Context,
         width: u32,
         height: u32,
         count: usize,
     ) -> Result<Self, String> {
-        let (width, height) = (width.next_multiple_of(STEP), height.next_multiple_of(STEP));
         let make = |_| unsafe {
             let texture = texture(gl, Texels::Rgba, width, height)?;
             let buffer = gl.create_framebuffer()?;
@@ -276,7 +317,15 @@ impl Target {
         })
     }
 
-    unsafe fn delete(self, gl: &glow::Context) {
+    pub fn size(&self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+
+    pub fn texture(&self) -> glow::Texture {
+        self.textures[0].0
+    }
+
+    pub unsafe fn delete(self, gl: &glow::Context) {
         for (texture, buffer) in self.textures {
             unsafe {
                 gl.delete_framebuffer(buffer);
