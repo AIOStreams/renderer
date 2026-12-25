@@ -1722,7 +1722,7 @@ index e083856..133a293 100644
  
                          // Re-measure the box to get its border-box size (this hits the layout
 diff --git a/packages/blitz-dom/src/layout/mod.rs b/packages/blitz-dom/src/layout/mod.rs
-index 6259a73..0b03a1c 100644
+index 6259a73..2eab415 100644
 --- a/packages/blitz-dom/src/layout/mod.rs
 +++ b/packages/blitz-dom/src/layout/mod.rs
 @@ -28,7 +28,9 @@ use taffy::{
@@ -1756,6 +1756,32 @@ index 6259a73..0b03a1c 100644
                                  &mut doc.font_ctx.lock().unwrap(),
                                  &mut doc.layout_ctx,
                              );
+@@ -974,7 +981,24 @@ impl RoundTree for LayoutPassState<'_> {
+     }
+ 
+     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
+-        *self.node_from_id_mut(node_id).final_layout_mut() = *layout;
++        let was = std::mem::replace(self.node_from_id_mut(node_id).final_layout_mut(), *layout);
++        // Overflow is only recomputed where there is damage, and a box resized or moved by its
++        // container's layout alone has none.
++        if (was.size, was.location) != (layout.size, layout.location) {
++            let overflow = style::selector_parser::RestyleDamage::RECALCULATE_OVERFLOW;
++            let mut current = Some(dom_node_id(node_id));
++            while let Some(node) = current.and_then(|id| self.nodes.get_mut(id)) {
++                // The boxes around one that has it have it too.
++                if node
++                    .damage()
++                    .is_some_and(|damage| damage.contains(overflow))
++                {
++                    break;
++                }
++                node.insert_damage(overflow);
++                current = node.layout_parent.get();
++            }
++        }
+         self.clamp_node_scroll_offset(dom_node_id(node_id));
+     }
+ 
 diff --git a/packages/blitz-dom/src/layout/paint_tree.rs b/packages/blitz-dom/src/layout/paint_tree.rs
 index c12f561..d7a6f9b 100644
 --- a/packages/blitz-dom/src/layout/paint_tree.rs
