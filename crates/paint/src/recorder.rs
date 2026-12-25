@@ -105,11 +105,17 @@ pub struct Recording {
     pub(crate) pictures: HashMap<u64, PictureUse>,
     pub(crate) skipped_layers: u32,
     pub(crate) paint_ms: f64,
+    scrolled: HashMap<u64, Vec2>,
 }
 
 impl Recording {
     pub fn time(&self) -> f64 {
         self.time
+    }
+
+    /// Where what the display scrolls by itself was painted, in device pixels, by scroller.
+    pub fn scrolled(&self) -> &HashMap<u64, Vec2> {
+        &self.scrolled
     }
 }
 
@@ -134,7 +140,7 @@ impl Recorder {
     ) -> bool {
         let mut scene = Scene::new(&mut self.memory, size);
         paint(&mut scene);
-        let (drawing, _) = scene.finish();
+        let (drawing, ..) = scene.finish();
         let has_room = !self.memory.is_full();
         if has_room {
             self.memory.views.insert(view, Arc::new(drawing));
@@ -173,7 +179,7 @@ impl Recorder {
             self.memory.forget();
             drawn = draw(&mut self.memory);
         }
-        let (drawing, skipped_layers) = drawn;
+        let (drawing, skipped_layers, scrolled) = drawn;
         let mut pictures: HashMap<u64, PictureUse> = HashMap::new();
         drawing.each_picture(&mut |id, picture| {
             let known = pictures.entry(id).or_insert_with(|| picture.clone());
@@ -194,6 +200,7 @@ impl Recorder {
             pictures,
             skipped_layers,
             paint_ms: started.elapsed().as_secs_f64() * 1e3,
+            scrolled,
         }
     }
 }

@@ -11,6 +11,7 @@ use crate::stand_ins::{StandIn, StandIns};
 use crate::tint::Tint;
 use crate::{atlas, ramps};
 use glow::HasContext;
+use kurbo::Vec2;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -239,8 +240,9 @@ impl Painter {
         unsafe { self.programs.make_wanted(&self.gl) }
     }
 
-    /// Draws the recording as it looks at `now`, on the clock of its motions. Nothing without one.
-    pub fn draw(&mut self, now: f64) -> Option<FrameStats> {
+    /// Draws the recording as it looks at `now`, on the clock of its motions, with what it scrolls by itself
+    /// where `scrolled` has it. Nothing without one.
+    pub fn draw(&mut self, now: f64, scrolled: &HashMap<u64, Vec2>) -> Option<FrameStats> {
         let recording = self.recording.take()?;
         let (width, height) = recording.size;
         let mut frame = std::mem::take(&mut self.frame);
@@ -252,10 +254,13 @@ impl Painter {
 
         let stood_in = unsafe { self.draw_stand_ins(&recording.pictures) };
         let started = Instant::now();
+        let mut offsets = recording.scrolled().clone();
+        offsets.extend(scrolled);
         let clock = Clock {
             now,
             painted: recording.time,
             late: self.late,
+            scrolled: &offsets,
         };
         let (pictures, programs) = (&self.pictures, &mut self.programs);
         let is_opaque = |id| pictures.get(&id).is_some_and(|p| p.is_opaque);

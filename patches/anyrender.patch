@@ -1,5 +1,5 @@
 diff --git a/crates/anyrender/src/lib.rs b/crates/anyrender/src/lib.rs
-index 0f2b5c5..460cdd5 100644
+index 0f2b5c5..80f5a55 100644
 --- a/crates/anyrender/src/lib.rs
 +++ b/crates/anyrender/src/lib.rs
 @@ -55,6 +55,8 @@ mod shapes;
@@ -7,7 +7,7 @@ index 0f2b5c5..460cdd5 100644
  mod box_shadow;
  pub use box_shadow::*;
 +mod motion;
-+pub use motion::{Motion, Still};
++pub use motion::{Motion, Still, Timeline};
  mod null_backend;
  pub use null_backend::*;
  pub mod recording;
@@ -21,7 +21,7 @@ index 0f2b5c5..460cdd5 100644
  /// Abstraction for drawing a 2D scene
  pub trait PaintScene: RenderContext {
      /// Removes all content from the scene
-@@ -302,6 +307,41 @@ pub trait PaintScene: RenderContext {
+@@ -302,6 +307,51 @@ pub trait PaintScene: RenderContext {
  
      // --- Provided methods
  
@@ -44,6 +44,16 @@ index 0f2b5c5..460cdd5 100644
 +
 +    fn end_moving(&mut self) {}
 +
++    /// Starts content that the scene moves by itself as `scroller` scrolls from `at`, the other way where it
++    /// is pinned to where it shows, closed with [`end_scrolled`](Self::end_scrolled). Returns false if it has
++    /// to be drawn as it is now.
++    fn begin_scrolled(&mut self, scroller: u64, at: Vec2, is_pinned: bool) -> bool {
++        let _ = (scroller, at, is_pinned);
++        false
++    }
++
++    fn end_scrolled(&mut self) {}
++
 +    /// Starts content that fades as one picture, closed with [`end_flat`](Self::end_flat).
 +    fn begin_flat(&mut self) {}
 +
@@ -65,10 +75,10 @@ index 0f2b5c5..460cdd5 100644
          scene.replay(self, scene_transform);
 diff --git a/crates/anyrender/src/motion.rs b/crates/anyrender/src/motion.rs
 new file mode 100644
-index 0000000..d57f145
+index 0000000..ca2fa7b
 --- /dev/null
 +++ b/crates/anyrender/src/motion.rs
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,67 @@
 +//! Content that a scene moves and fades without being drawn again.
 +
 +use kurbo::Affine;
@@ -95,14 +105,23 @@ index 0000000..d57f145
 +    }
 +}
 +
-+/// Stills at even steps of time, the last of which stays unless it `repeats`.
++/// Stills at even steps along its timeline, the last of which stays unless it `repeats`.
 +#[derive(Clone, PartialEq, Debug)]
 +pub struct Motion {
-+    /// Both in milliseconds, on a clock that the scene is told of.
 +    pub start: f64,
 +    pub step: f64,
 +    pub stills: Vec<Still>,
 +    pub repeats: bool,
++    pub timeline: Timeline,
++}
++
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub enum Timeline {
++    /// Milliseconds, on a clock that the scene is told of.
++    Time,
++    /// Device pixels of a scroller's offset, by the scroller's id in
++    /// [`PaintScene::begin_scrolled`](crate::PaintScene::begin_scrolled).
++    Scroll { scroller: u64, is_vertical: bool },
 +}
 +
 +impl Motion {

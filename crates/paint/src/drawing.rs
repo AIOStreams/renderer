@@ -217,6 +217,12 @@ pub enum Place {
     /// How far from where it was drawn, in whole pixels so that its text stays as sharp.
     Moved(Vec2),
     Moving(Motion),
+    /// Moved as far as the scroller is scrolled from `at`, the other way if it is pinned to where it shows.
+    Scrolled {
+        scroller: u64,
+        at: Vec2,
+        is_pinned: bool,
+    },
 }
 
 impl Drawing {

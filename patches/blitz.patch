@@ -1757,69 +1757,36 @@ index 6259a73..0b03a1c 100644
                                  &mut doc.layout_ctx,
                              );
 diff --git a/packages/blitz-dom/src/layout/paint_tree.rs b/packages/blitz-dom/src/layout/paint_tree.rs
-index c12f561..5ce2e3e 100644
+index c12f561..d7a6f9b 100644
 --- a/packages/blitz-dom/src/layout/paint_tree.rs
 +++ b/packages/blitz-dom/src/layout/paint_tree.rs
-@@ -32,36 +32,53 @@ use taffy::{Point, Rect};
+@@ -32,38 +32,63 @@ use taffy::{Point, Rect};
  /// hoisted by Taffy, otherwise `layout_parent`, which is set for every layout
  /// child by `resolve_layout_children`, anonymous blocks included).
  pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: NodeId) -> Point<f32> {
 -    let child = &tree[child_id];
 -    let mut position = Point::ZERO;
 -    let mut current = child.containing_block();
-+    /// Adds up the boxes from `from` outwards, stopping at `until`, and says whether it was met.
-+    fn walk(tree: &NodeTree, from: Option<NodeId>, until: Option<NodeId>) -> (Point<f32>, bool) {
-+        let mut position = Point::ZERO;
-+        let mut current = from;
-+        while let Some(id) = current {
-+            if Some(id) == until {
-+                return (position, true);
-+            }
-+            let Some(node) = tree.get(id) else { break };
-+            let location = node.placement();
-+            let scroll_offset = *node.scroll_offset();
-+            position.x += location.x - scroll_offset.x as f32;
-+            position.y += location.y - scroll_offset.y as f32;
-+            current = node.containing_block();
-+        }
-+        (position, false)
-+    }
+-
+-    // A fixed-position box whose containing block is the root element is
+-    // positioned against the viewport and does not scroll with it: cancel the
+-    // scroll the walk below (or the stacking-context root itself) applies.
+-    // A fixed box contained by a transformed ancestor scrolls with it.
+-    if child.position() == Position::Fixed
+-        && let Some(cb) = current.and_then(|id| tree.get(id))
+-        && cb.is_root_element()
+-    {
 +    let Some(child) = tree.get(child_id) else {
 +        return Point::ZERO;
 +    };
 +    let (mut position, met) = walk(tree, child.containing_block(), Some(sc_root_id));
- 
-     // A fixed-position box whose containing block is the root element is
-     // positioned against the viewport and does not scroll with it: cancel the
--    // scroll the walk below (or the stacking-context root itself) applies.
-+    // scroll the walk above (or the stacking-context root itself) applies.
-     // A fixed box contained by a transformed ancestor scrolls with it.
-+    // There is nothing to cancel where the stacking-context root stays in the viewport too.
 +    let root = tree.get(sc_root_id);
-     if child.position() == Position::Fixed
--        && let Some(cb) = current.and_then(|id| tree.get(id))
-+        && let Some(cb) = child.containing_block().and_then(|id| tree.get(id))
-         && cb.is_root_element()
-+        && (met || !root.is_some_and(|root| root.is_viewport_anchored()))
-     {
++    if let Some(cb) = pinned_by(tree, child, sc_root_id, met) {
          let scroll_offset = *cb.scroll_offset();
          let viewport_scroll = tree.viewport_scroll();
          position.x += scroll_offset.x as f32 + viewport_scroll.x as f32;
          position.y += scroll_offset.y as f32 + viewport_scroll.y as f32;
      }
--
--    while let Some(id) = current {
--        if id == sc_root_id {
--            break;
--        }
--        let Some(node) = tree.get(id) else {
--            break;
--        };
--        let location = node.final_layout().location;
--        let scroll_offset = *node.scroll_offset();
--        position.x += location.x - scroll_offset.x as f32;
--        position.y += location.y - scroll_offset.y as f32;
--        current = node.containing_block();
 +    let shift = child.sticky_shift();
 +    position.x += shift.x;
 +    position.y += shift.y;
@@ -1829,10 +1796,54 @@ index c12f561..5ce2e3e 100644
 +        let own = root.placement();
 +        position.x -= around.x + own.x;
 +        position.y -= around.y + own.y;
++    }
++    position
++}
+ 
++/// Adds up the boxes from `from` outwards, stopping at `until`, and says whether it was met.
++fn walk(tree: &NodeTree, from: Option<NodeId>, until: Option<NodeId>) -> (Point<f32>, bool) {
++    let mut position = Point::ZERO;
++    let mut current = from;
+     while let Some(id) = current {
+-        if id == sc_root_id {
+-            break;
++        if Some(id) == until {
++            return (position, true);
+         }
+-        let Some(node) = tree.get(id) else {
+-            break;
+-        };
+-        let location = node.final_layout().location;
++        let Some(node) = tree.get(id) else { break };
++        let location = node.placement();
+         let scroll_offset = *node.scroll_offset();
+         position.x += location.x - scroll_offset.x as f32;
+         position.y += location.y - scroll_offset.y as f32;
+         current = node.containing_block();
      }
-     position
+-    position
++    (position, false)
++}
++
++/// The root element, where it holds a fixed-position child against the viewport and the child doesn't scroll
++/// with what paints it, whose scroll its position cancels. A fixed box contained by a transformed ancestor
++/// scrolls with it, and there is nothing to cancel where the stacking-context root stays in the viewport too.
++fn pinned_by<'a>(
++    tree: &'a NodeTree,
++    child: &Node,
++    sc_root_id: NodeId,
++    met: bool,
++) -> Option<&'a Node> {
++    let cb = child.containing_block().and_then(|id| tree.get(id))?;
++    let root = tree.get(sc_root_id);
++    let is_pinned = child.position() == Position::Fixed
++        && cb.is_root_element()
++        && (met || !root.is_some_and(|root| root.is_viewport_anchored()));
++    is_pinned.then_some(cb)
  }
-@@ -71,9 +88,11 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
+ 
+ /// A child with a z_index that is hoisted up to it's containing Stacking Context for paint purposes
+@@ -71,9 +96,11 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
  pub struct HoistedPaintChild {
      pub node_id: NodeId,
      pub z_index: i32,
@@ -1847,7 +1858,7 @@ index c12f561..5ce2e3e 100644
  }
  
  impl HoistedPaintChild {
-@@ -81,7 +100,8 @@ impl HoistedPaintChild {
+@@ -81,7 +108,8 @@ impl HoistedPaintChild {
          Self {
              node_id,
              z_index,
@@ -1857,7 +1868,7 @@ index c12f561..5ce2e3e 100644
          }
      }
  
-@@ -90,18 +110,20 @@ impl HoistedPaintChild {
+@@ -90,18 +118,29 @@ impl HoistedPaintChild {
      /// Computed at most once per geometry generation.
      pub fn position(&self, tree: &NodeTree, sc_root_id: NodeId) -> Point<f32> {
          let generation = tree.geometry_generation();
@@ -1874,6 +1885,15 @@ index c12f561..5ce2e3e 100644
          position
      }
  
++    /// Whether it stays put in the viewport as the page scrolls.
++    pub fn is_pinned(&self, tree: &NodeTree, sc_root_id: NodeId) -> bool {
++        let Some(child) = tree.get(self.node_id) else {
++            return false;
++        };
++        let (_, met) = walk(tree, child.containing_block(), Some(sc_root_id));
++        pinned_by(tree, child, sc_root_id, met).is_some()
++    }
++
      /// Whether [`Self::position`] is memoised for the current geometry generation.
      pub fn position_is_cached(&self, tree: &NodeTree) -> bool {
 -        self.position.get().0 == tree.geometry_generation()
@@ -1882,7 +1902,7 @@ index c12f561..5ce2e3e 100644
      }
  }
  
-@@ -110,7 +132,8 @@ pub struct StackingContext {
+@@ -110,7 +149,8 @@ pub struct StackingContext {
      pub children: ThinVec<HoistedPaintChild>,
      /// The number of hoisted point children with negative z_index
      pub negative_z_count: u32,
@@ -1892,7 +1912,7 @@ index c12f561..5ce2e3e 100644
      /// [`Self::hoisted_content_bbox`].
      hoisted_content_bbox: Cell<(u64, Rect<f32>)>,
  }
-@@ -121,6 +144,7 @@ impl StackingContext {
+@@ -121,6 +161,7 @@ impl StackingContext {
          let mut sc = Self {
              children,
              negative_z_count: 0,
@@ -1900,7 +1920,7 @@ index c12f561..5ce2e3e 100644
              hoisted_content_bbox: Cell::new((0, Rect::ZERO)),
          };
          sc.sort();
-@@ -131,14 +155,14 @@ impl StackingContext {
+@@ -131,14 +172,14 @@ impl StackingContext {
      /// `sc_root_id`, unscrolled) of the scrollable overflow of all hoisted
      /// children, including their transforms. `scale` is the device pixel
      /// ratio `scrollable_overflow` is stored in. Computed at most once per
@@ -1917,7 +1937,7 @@ index c12f561..5ce2e3e 100644
          let (stamp, cached) = self.hoisted_content_bbox.get();
          if stamp == generation {
              return cached;
-@@ -178,7 +202,9 @@ impl StackingContext {
+@@ -178,7 +219,9 @@ impl StackingContext {
  
      pub fn sort(&mut self) {
          self.children.sort_by_key(|c| c.z_index);
@@ -1928,7 +1948,7 @@ index c12f561..5ce2e3e 100644
      }
  
      pub fn neg_z_range(&self) -> Range<usize> {
-@@ -186,7 +212,17 @@ impl StackingContext {
+@@ -186,7 +229,17 @@ impl StackingContext {
      }
  
      pub fn pos_z_range(&self) -> Range<usize> {
@@ -1947,7 +1967,7 @@ index c12f561..5ce2e3e 100644
      }
  
      pub fn neg_z_hoisted_children(
-@@ -214,15 +250,17 @@ impl BaseDocument {
+@@ -214,15 +267,17 @@ impl BaseDocument {
      /// own lists are still valid and the entries they contributed to the
      /// enclosing stacking context are replayed from `Node::sc_contribution_cache`.
      pub(crate) fn build_paint_tree(&mut self, root_id: NodeId) {
@@ -1966,7 +1986,7 @@ index c12f561..5ce2e3e 100644
      ) {
          {
              let node = &self.nodes[node_id];
-@@ -238,7 +276,8 @@ impl BaseDocument {
+@@ -238,7 +293,8 @@ impl BaseDocument {
              // node itself, so the role the caller resolved must match the one
              // this node was last built with.
              let role_unchanged = node.stacking_context.is_some() == stacking_context.is_none();
@@ -1976,7 +1996,7 @@ index c12f561..5ce2e3e 100644
                  && !node
                      .damage()
                      .unwrap_or(ALL_DAMAGE)
-@@ -274,7 +313,17 @@ impl BaseDocument {
+@@ -274,7 +330,17 @@ impl BaseDocument {
              entries
          };
  
@@ -1995,7 +2015,7 @@ index c12f561..5ce2e3e 100644
          if let Some(children) = children {
              let is_flex_or_grid = matches!(
                  display.inside(),
-@@ -332,6 +381,7 @@ impl BaseDocument {
+@@ -332,6 +398,7 @@ impl BaseDocument {
                              true => None,
                              false => Some(&mut entries),
                          },
@@ -2003,7 +2023,7 @@ index c12f561..5ce2e3e 100644
                      );
  
                      // Only stacking contexts with a non-zero z-index are lifted
-@@ -339,13 +389,14 @@ impl BaseDocument {
+@@ -339,13 +406,14 @@ impl BaseDocument {
                      // z-sorted list (CSS 2.1 Appendix E).
                      let child = &self.nodes[child_id];
                      let z_index = child.z_index();
@@ -2023,7 +2043,7 @@ index c12f561..5ce2e3e 100644
                          entries.push(HoistedPaintChild::new(child_id, 0))
                      } else {
                          self.scratch.keyed_children.push((paint_order, child_id));
-@@ -371,12 +422,24 @@ impl BaseDocument {
+@@ -371,12 +439,24 @@ impl BaseDocument {
                  while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
                      && anchor == index
                  {
@@ -2050,7 +2070,7 @@ index c12f561..5ce2e3e 100644
              }
  
              self.scratch.keyed_children[keyed_base..].sort_by_key(|&(paint_order, _)| paint_order);
-@@ -423,6 +486,33 @@ impl BaseDocument {
+@@ -423,6 +503,33 @@ impl BaseDocument {
          }
      }
  
@@ -2084,7 +2104,7 @@ index c12f561..5ce2e3e 100644
      /// Visit an out-of-flow box hoisted to its containing block past its
      /// layout parent and place it in the paint lists: z-indexed boxes go to
      /// the enclosing stacking context like any other z-indexed positioned
-@@ -430,23 +520,40 @@ impl BaseDocument {
+@@ -430,23 +537,40 @@ impl BaseDocument {
      /// positioned boxes (the caller's stable sort keeps tree order).
      fn attach_hoisted_past_parent(
          &mut self,
@@ -2127,7 +2147,7 @@ index c12f561..5ce2e3e 100644
              self.scratch.keyed_children.push((paint_order, child_id));
          }
      }
-@@ -518,22 +625,24 @@ fn float_to_order(pos: Float) -> i32 {
+@@ -518,22 +642,24 @@ fn float_to_order(pos: Float) -> i32 {
  
  /// Paint sort key: (paint level, order-modified position). Positioned
  /// (z-index: auto) descendants paint above in-flow content (CSS 2.1
@@ -2179,7 +2199,7 @@ index 8dfe128..69f121c 100644
          for index in 0..self.child_count(node_id) {
              let child = self.get_child_id(node_id, index);
 diff --git a/packages/blitz-dom/src/lib.rs b/packages/blitz-dom/src/lib.rs
-index 8cd8376..b550856 100644
+index 8cd8376..a8d7ce1 100644
 --- a/packages/blitz-dom/src/lib.rs
 +++ b/packages/blitz-dom/src/lib.rs
 @@ -50,6 +50,7 @@ mod html;
@@ -2202,12 +2222,13 @@ index 8cd8376..b550856 100644
      ExpandedName, LocalName, Namespace, NamespaceStaticSet, Prefix, PrefixStaticSet, QualName,
      local_name, namespace_prefix, namespace_url, ns,
  };
-+pub use motion::Motion;
++pub use motion::{Motion, Timeline};
  pub use mutator::DocumentMutator;
  pub use node::{Attribute, DocumentData, ElementData, Node, NodeData, TextNodeData};
  pub use parley::FontContext;
  pub use scrolling::{ScrollBehavior, ScrollLogicalPosition};
- pub use stylo::UserAgentStylesheet;
+-pub use stylo::UserAgentStylesheet;
++pub use stylo::{ScrollRange, UserAgentStylesheet};
  pub use tree::NodeTree;
 +pub use view_transition::{View, ViewTransition};
  
@@ -2215,10 +2236,10 @@ index 8cd8376..b550856 100644
  #[inline]
 diff --git a/packages/blitz-dom/src/motion.rs b/packages/blitz-dom/src/motion.rs
 new file mode 100644
-index 0000000..a199fca
+index 0000000..0ed5d3e
 --- /dev/null
 +++ b/packages/blitz-dom/src/motion.rs
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,131 @@
 +//! Moves and fades that whatever shows the document makes by itself, once it has been painted.
 +
 +use crate::node::NodeFlags;
@@ -2236,20 +2257,29 @@ index 0000000..a199fca
 +use style::stylesheets::CssRuleType;
 +use style::values::computed::{Context, ToComputedValue};
 +
-+/// An element's transform, in device pixels, and its opacity, at even steps of time.
++/// An element's transform, in device pixels, and its opacity, at even steps along its timeline.
 +#[derive(Clone, PartialEq, Debug)]
 +pub struct Motion {
-+    /// In milliseconds of the document's clock
 +    pub start: f64,
 +    pub step: f64,
 +    pub frames: Vec<(Affine, f32)>,
 +    pub repeats: bool,
++    pub timeline: Timeline,
++}
++
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub enum Timeline {
++    /// Milliseconds of the document's clock.
++    Time,
++    /// Device pixels of a scroller's offset, the root element's for the viewport's.
++    Scroll { scroller: NodeId, is_vertical: bool },
 +}
 +
 +impl Motion {
 +    pub fn end(&self) -> Option<f64> {
 +        let steps = self.frames.len().saturating_sub(1) as f64;
-+        (!self.repeats).then_some(self.start + steps * self.step)
++        let ends = !self.repeats && self.timeline == Timeline::Time;
++        ends.then_some(self.start + steps * self.step)
 +    }
 +
 +    /// The transform to paint the element with: the last, or the largest if that leaves nothing of it. If that
@@ -4063,7 +4093,7 @@ index 80bc140..cb0ee0a 100644
  
      fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
 diff --git a/packages/blitz-dom/src/stylo/mod.rs b/packages/blitz-dom/src/stylo/mod.rs
-index 0557b59..ba10ef7 100644
+index 0557b59..b81263a 100644
 --- a/packages/blitz-dom/src/stylo/mod.rs
 +++ b/packages/blitz-dom/src/stylo/mod.rs
 @@ -4,8 +4,11 @@
@@ -4078,6 +4108,14 @@ index 0557b59..ba10ef7 100644
  #[cfg(feature = "svg")]
  mod svg_attrs;
  mod traversal;
+@@ -15,6 +18,7 @@ pub(crate) use device::{DeviceChanges, make_device, make_media_data};
+ pub(crate) use dom::BlitzNode;
+ pub(crate) use prefs::init_stylo_prefs;
+ pub(crate) use presentational_hints::PresentationalHints;
++pub use scroll_timelines::ScrollRange;
+ pub use user_agent::UserAgentStylesheet;
+ 
+ use crate::BaseDocument;
 diff --git a/packages/blitz-dom/src/stylo/nth_of.rs b/packages/blitz-dom/src/stylo/nth_of.rs
 new file mode 100644
 index 0000000..821d2f5
@@ -4418,10 +4456,10 @@ index 0000000..06aeb4c
 +}
 diff --git a/packages/blitz-dom/src/stylo/scroll_timelines.rs b/packages/blitz-dom/src/stylo/scroll_timelines.rs
 new file mode 100644
-index 0000000..78f90f9
+index 0000000..b4ab9ba
 --- /dev/null
 +++ b/packages/blitz-dom/src/stylo/scroll_timelines.rs
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,192 @@
 +//! Animations on scroll timelines, which Stylo leaves paused for the document to seek.
 +//!
 +//! <https://drafts.csswg.org/scroll-animations-1/#scroll-timelines>
@@ -4440,6 +4478,26 @@ index 0000000..78f90f9
 +use crate::scrolling::ScrollTarget;
 +use crate::{BaseDocument, Node};
 +
++/// Of a scroller's offset, in CSS pixels.
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub struct ScrollRange {
++    /// The root element for the viewport's.
++    pub scroller: NodeId,
++    pub is_vertical: bool,
++    pub from: f64,
++    pub to: f64,
++}
++
++impl ScrollRange {
++    /// Says whether it moved the animation.
++    pub fn seek(&self, animation: &mut Animation, offset: f64) -> bool {
++        seek(
++            animation,
++            (offset - self.from) / (self.to - self.from).max(f64::EPSILON),
++        )
++    }
++}
++
 +impl BaseDocument {
 +    pub(crate) fn seek_scroll_timelines(&mut self) {
 +        let mut moved = Vec::new();
@@ -4447,29 +4505,19 @@ index 0000000..78f90f9
 +        let mut sets = self.animations.sets.write();
 +        for (key, set) in sets.iter_mut() {
 +            let node_id = self.nodes.id_from_opaque(key.node);
-+            let Some(style) = self.nodes.get(node_id).and_then(|node| style_of(node, key)) else {
-+                continue;
-+            };
-+            let ui = style.get_ui();
 +            let mut has_moved = false;
 +            for animation in &mut set.animations {
-+                if !matches!(animation.state, AnimationState::Paused(_)) {
-+                    continue;
-+                }
-+                let index = ui
-+                    .animation_name_iter()
-+                    .position(|name| name.as_atom() == Some(&animation.name));
-+                let Some(index) = index else {
-+                    continue;
-+                };
-+                let AnimationTimeline::Scroll(scroll) = ui.animation_timeline_mod(index) else {
++                let Some(range) = self.scroll_range(node_id, key, animation) else {
 +                    continue;
 +                };
 +                has_any = true;
-+                let start = ui.animation_range_start_mod(index);
-+                let end = ui.animation_range_end_mod(index);
-+                let at = self.scroll_progress(node_id, key, &scroll, &start, &end);
-+                has_moved |= seek(animation, at);
++                let (current, ..) = self.scroll_state(ScrollTarget::Node(range.scroller), true);
++                let offset = if range.is_vertical {
++                    current.y
++                } else {
++                    current.x
++                };
++                has_moved |= range.seek(animation, offset);
 +            }
 +            if has_moved {
 +                moved.push((node_id, key.clone()));
@@ -4482,14 +4530,39 @@ index 0000000..78f90f9
 +        }
 +    }
 +
-+    fn scroll_progress(
++    pub fn scroll_range(
++        &self,
++        node_id: NodeId,
++        key: &AnimationSetKey,
++        animation: &Animation,
++    ) -> Option<ScrollRange> {
++        if !matches!(animation.state, AnimationState::Paused(_)) {
++            return None;
++        }
++        let style = self
++            .nodes
++            .get(node_id)
++            .and_then(|node| style_of(node, key))?;
++        let ui = style.get_ui();
++        let index = ui
++            .animation_name_iter()
++            .position(|name| name.as_atom() == Some(&animation.name))?;
++        let AnimationTimeline::Scroll(scroll) = ui.animation_timeline_mod(index) else {
++            return None;
++        };
++        let start = ui.animation_range_start_mod(index);
++        let end = ui.animation_range_end_mod(index);
++        Some(self.scroll_range_of(node_id, key, &scroll, &start, &end))
++    }
++
++    fn scroll_range_of(
 +        &self,
 +        node_id: NodeId,
 +        key: &AnimationSetKey,
 +        scroll: &ScrollFunction,
 +        start: &AnimationRangeStart,
 +        end: &AnimationRangeEnd,
-+    ) -> f64 {
++    ) -> ScrollRange {
 +        let target = match scroll.scroller {
 +            Scroller::Root => ScrollTarget::Viewport,
 +            Scroller::SelfElement => ScrollTarget::Node(node_id),
@@ -4500,21 +4573,26 @@ index 0000000..78f90f9
 +            ScrollTarget::Node(id) => self.nodes.get(id),
 +            ScrollTarget::Viewport => self.try_root_element(),
 +        };
-+        let is_vertical = scroller
++        let is_vertical_writing = scroller
 +            .and_then(|node| node.primary_styles())
 +            .is_some_and(|style| style.writing_mode.is_vertical());
-+        let along_y = match scroll.axis {
++        let is_vertical = match scroll.axis {
 +            ScrollAxis::Y => true,
 +            ScrollAxis::X => false,
-+            ScrollAxis::Block => !is_vertical,
-+            ScrollAxis::Inline => is_vertical,
++            ScrollAxis::Block => !is_vertical_writing,
++            ScrollAxis::Inline => is_vertical_writing,
 +        };
-+        let (current, min, max) = self.scroll_state(target, true);
-+        let along = |point: crate::Point<f64>| if along_y { point.y } else { point.x };
++        let (_, min, max) = self.scroll_state(target, true);
++        let along = |point: crate::Point<f64>| if is_vertical { point.y } else { point.x };
 +        let length = along(max) - along(min);
 +        let offset = |lp: &LengthPercentage| lp.resolve(Length::new(length as f32)).px() as f64;
-+        let (from, to) = (offset(&start.0.lp), offset(&end.0.lp));
-+        (along(current) - along(min) - from) / (to - from).max(f64::EPSILON)
++        let origin = along(min);
++        ScrollRange {
++            scroller: scroller.map_or(node_id, |node| node.id),
++            is_vertical,
++            from: origin + offset(&start.0.lp),
++            to: origin + offset(&end.0.lp),
++        }
 +    }
 +
 +    fn nearest_scroller(&self, node_id: NodeId, is_own: bool) -> ScrollTarget {
@@ -5192,7 +5270,7 @@ index f1c0a90..4036272 100644
      };
  
 diff --git a/packages/blitz-paint/src/lib.rs b/packages/blitz-paint/src/lib.rs
-index 448797a..0532bc0 100644
+index 448797a..e7a8f22 100644
 --- a/packages/blitz-paint/src/lib.rs
 +++ b/packages/blitz-paint/src/lib.rs
 @@ -19,6 +19,7 @@ use std::collections::HashMap;
@@ -5212,7 +5290,7 @@ index 448797a..0532bc0 100644
  
  /// Pre-computed `Scene`s for each CustomWidget, keyed by `(document id, node id)`
  type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
-@@ -86,6 +87,28 @@ pub fn paint_scene(
+@@ -86,6 +87,29 @@ pub fn paint_scene(
      // );
  }
  
@@ -5230,7 +5308,8 @@ index 448797a..0532bc0 100644
 +    height: u32,
 +) -> Option<Point> {
 +    let widgets = HashMap::new();
-+    let painter = BlitzDomPainter::new(doc, 1.0, width, height, 0.0, 0.0, &widgets);
++    let mut painter = BlitzDomPainter::new(doc, 1.0, width, height, 0.0, 0.0, &widgets);
++    painter.is_snapshot = true;
 +    painter.places.replace(std::mem::take(places));
 +    let viewport = Rect::new(0.0, 0.0, width as f64, height as f64);
 +    let corner = painter.render_part(scene, node_id, None, viewport);
@@ -5242,10 +5321,10 @@ index 448797a..0532bc0 100644
  fn build_custom_widget_scenes(
      custom_widget_scenes: &mut CustomWidgetSceneMap,
 diff --git a/packages/blitz-paint/src/render.rs b/packages/blitz-paint/src/render.rs
-index fa8956d..f6e5fa9 100644
+index fa8956d..a9fcae8 100644
 --- a/packages/blitz-paint/src/render.rs
 +++ b/packages/blitz-paint/src/render.rs
-@@ -20,12 +20,15 @@ use crate::layers::LayerManager;
+@@ -20,14 +20,18 @@ use crate::layers::LayerManager;
  use crate::sizing::compute_object_fit;
  use crate::text::{DrawTextContext, TextPaintOptions};
  use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
@@ -5258,14 +5337,17 @@ index fa8956d..f6e5fa9 100644
 +    TextInputData, TextNodeData,
 +};
 +use blitz_dom::{
-+    BaseDocument, ElementData, HoistedPaintChild, Motion, Node, NodeId, View,
++    BaseDocument, ElementData, HoistedPaintChild, Motion, Node, NodeId, Timeline, View,
 +    hoisted_child_position, local_name,
  };
 -use blitz_dom::{BaseDocument, ElementData, Node, NodeId, local_name};
  use blitz_traits::devtools::DevtoolSettings;
  use blitz_traits::events::Point as BlitzPoint;
++use blitz_traits::shell::Pointer;
  
-@@ -48,8 +51,12 @@ use style::computed_values::direction::T as Direction;
+ use style::values::computed::{BorderCornerRadius, ColorOrAuto};
+ use style::{
+@@ -48,8 +52,12 @@ use style::computed_values::direction::T as Direction;
  use style::computed_values::isolation::T as Isolation;
  use style::computed_values::position::T as Position;
  use style::values::generics::color::GenericColor;
@@ -5278,7 +5360,7 @@ index fa8956d..f6e5fa9 100644
  /// An opacity just below 1.0, used to force the renderer to allocate an isolated
  /// buffer for mask and text-clip isolation layers. Renderers (e.g. vello_cpu) may optimize
  /// layers with `Mix::Normal`/`Compose::SrcOver` and an opacity of exactly 1.0 into
-@@ -134,6 +141,14 @@ pub struct BlitzDomPainter<'dom, 'a> {
+@@ -134,6 +142,15 @@ pub struct BlitzDomPainter<'dom, 'a> {
      #[cfg(feature = "scrollbars")]
      pub(crate) scrollbar_drag_target: Option<blitz_dom::node::ScrollbarRef>,
      pub(crate) layer_manager: LayerManager,
@@ -5288,23 +5370,25 @@ index fa8956d..f6e5fa9 100644
 +    moving: std::cell::Cell<Option<NodeId>>,
 +    /// The innermost node painted apart around what is painted.
 +    part: std::cell::Cell<Option<NodeId>>,
++    pub(crate) is_snapshot: bool,
 +    /// Where the page has the nodes it was painted without: their parents' transforms.
 +    pub(crate) places: RefCell<HashMap<NodeId, Affine>>,
      /// Reusable scratch allocations shared by all text layouts painted for this document.
      pub(crate) draw_text_context: RefCell<DrawTextContext>,
      /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
-@@ -196,6 +211,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -196,6 +213,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              #[cfg(feature = "scrollbars")]
              scrollbar_drag_target: dom.scrollbar_drag_target(),
              layer_manager,
 +            grouped: std::cell::Cell::new(false),
 +            moving: std::cell::Cell::new(None),
 +            part: std::cell::Cell::new(None),
++            is_snapshot: false,
 +            places: RefCell::default(),
              draw_text_context: RefCell::new(DrawTextContext::default()),
              selection_ranges,
              custom_widget_scenes,
-@@ -214,14 +233,69 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -214,14 +236,96 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
  
          // Simply render the document (the root element (note that this is not the same as the root node)))
          // scene.reset();
@@ -5313,7 +5397,7 @@ index fa8956d..f6e5fa9 100644
 +        // initial offset already subtracted). Elements outside of this are culled, and
 +        // scrollports narrow this rectangle further for their descendants.
 +        let viewport_clip_rect = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
-+
+ 
 +        if let Some(transition) = self.dom.view_transition() {
 +            self.paint_canvas(scene, Affine::IDENTITY);
 +            self.part.set(Some(transition.overlay));
@@ -5322,7 +5406,7 @@ index fa8956d..f6e5fa9 100644
 +        } else {
 +            self.render_page(scene, Affine::IDENTITY, viewport_clip_rect);
 +        }
- 
++
 +        // Render debug overlay
 +        if self.dom.devtools().highlight_hover {
 +            if let Some(node_id) = self.dom.as_ref().get_hover_node_id() {
@@ -5362,8 +5446,35 @@ index fa8956d..f6e5fa9 100644
 +        if let Some(root_id) = self.root_element_id {
 +            let scroll = self.dom.viewport_scroll();
 +            let transform = moved * self.viewport_transform(Vec2::new(scroll.x, scroll.y));
++            let is_scrolled = self.begin_page_scrolled(scene, false);
++            let clip_rect = if is_scrolled {
++                clip_rect.inflate(0.0, clip_rect.height())
++            } else {
++                clip_rect
++            };
 +            self.render_element(scene, root_id, transform, clip_rect);
++            if is_scrolled {
++                scene.end_scrolled();
++            }
 +        }
++    }
++
++    /// Whether the scene scrolls what a finger drags by itself.
++    fn is_scrolled_by_scene(&self) -> bool {
++        !self.is_snapshot && self.dom.viewport().pointer == Some(Pointer::Coarse)
++    }
++
++    /// In device pixels.
++    fn page_scroll(&self) -> Vec2 {
++        let scroll = self.dom.viewport_scroll();
++        Vec2::new(scroll.x, scroll.y) * self.scale
++    }
++
++    fn begin_page_scrolled(&self, scene: &mut impl PaintScene, is_pinned: bool) -> bool {
++        self.is_scrolled_by_scene()
++            && self.root_element_id.is_some_and(|root| {
++                scene.begin_scrolled(root.as_u64(), self.page_scroll(), is_pinned)
++            })
 +    }
 +
 +    fn paint_canvas(&self, scene: &mut impl PaintScene, transform: Affine) {
@@ -5376,7 +5487,7 @@ index fa8956d..f6e5fa9 100644
          let bg_width = (self.width as f32).max(root_element.final_layout().size.width);
          let bg_height = (self.height as f32).max(root_element.final_layout().size.height);
  
-@@ -244,20 +318,17 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -244,20 +348,17 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              );
              scene.fill(
                  Fill::NonZero,
@@ -5401,7 +5512,7 @@ index fa8956d..f6e5fa9 100644
              Affine::translate(Vec2 {
                  x: self.initial_x - (viewport_scroll.x * self.scale),
                  y: self.initial_y - (viewport_scroll.y * self.scale),
-@@ -269,48 +340,78 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -269,48 +370,88 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                      x: -(viewport_scroll.x * self.scale),
                      y: -(viewport_scroll.y * self.scale),
                  })
@@ -5482,9 +5593,19 @@ index fa8956d..f6e5fa9 100644
 -                    self.initial_y,
 -                );
 +            Some(View::Live(id)) => {
++                // Its box is where the page last had the element, before the scene's scroll.
++                let scrolls_with_page = self.root_element_id != Some(*id)
++                    && self
++                        .dom
++                        .get_node(*id)
++                        .is_some_and(|node| !node.is_viewport_anchored());
++                let is_scrolled = scrolls_with_page && self.begin_page_scrolled(scene, false);
 +                scene.begin_flat();
 +                self.render_part(scene, *id, Some(transform), clip_rect);
 +                scene.end_flat();
++                if is_scrolled {
++                    scene.end_scrolled();
++                }
              }
 +            None => {}
          }
@@ -5514,7 +5635,7 @@ index fa8956d..f6e5fa9 100644
      }
  
      fn scrolled_transform(&self, node: &Node, transform: Affine) -> Affine {
-@@ -336,12 +437,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -336,12 +477,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              BlendMode::default(),
              1.0 - f32::EPSILON,
              Affine::IDENTITY,
@@ -5528,7 +5649,7 @@ index fa8956d..f6e5fa9 100644
              None,
              None,
              |scene| anyrender_svg::render_svg_tree(scene, tree, transform),
-@@ -386,7 +482,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -386,7 +522,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
          transform: Affine,
          root: bool,
      ) {
@@ -5539,7 +5660,7 @@ index fa8956d..f6e5fa9 100644
          let Some(styles) = node.primary_styles() else {
              return;
          };
-@@ -434,6 +532,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -434,6 +572,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                          scale: self.scale,
                          brush_override: Some(Color::BLACK),
                          hint: self.visual_zoom == 1.0,
@@ -5547,7 +5668,7 @@ index fa8956d..f6e5fa9 100644
                      },
                      node.id,
                      &mut self.draw_text_context.borrow_mut(),
-@@ -442,7 +541,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -442,7 +581,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
          }
          if let Some(children) = &*node.layout_children.borrow() {
              for &child_id in children {
@@ -5558,7 +5679,7 @@ index fa8956d..f6e5fa9 100644
                  self.draw_text_mask(
                      scene,
                      child_id,
-@@ -470,7 +571,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -470,7 +611,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
          parent_style_transform: Affine,
          clip_rect: Rect,
      ) {
@@ -5569,7 +5690,7 @@ index fa8956d..f6e5fa9 100644
  
          // Only draw elements with a style
          let Some(styles) = node.primary_styles() else {
-@@ -496,7 +599,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -496,7 +639,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
          }
  
          let effects = styles.get_effects();
@@ -5582,7 +5703,35 @@ index fa8956d..f6e5fa9 100644
          if opacity == 0.0 {
              return;
          }
-@@ -624,8 +731,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -589,13 +736,26 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+         // rectangle passed to descendants to the visible (clipped) region so that content
+         // scrolled out of view is culled rather than drawn and clipped away. The box used
+         // here matches the clip applied to the content below.
++        let scrolls = |o: Overflow| matches!(o, Overflow::Scroll | Overflow::Auto);
++        let box_style = styles.get_box();
++        // The root's scroll is the page's, which `render_page` has the scene scroll.
++        let is_scrolled_by_scene = self.is_scrolled_by_scene()
++            && !is_text_input
++            && Some(node_id) != self.root_element_id
++            && (scrolls(box_style.overflow_x) || scrolls(box_style.overflow_y));
+         let child_clip_rect = if should_clip {
+             let clip_box = if is_text_input {
+                 cx.frame.text_input_clip_shape()
+             } else {
+                 overflow_clip_shape(&cx.frame, clipped_axes)
+             };
+-            clip_rect.intersect(screen_transform.transform_rect_bbox(clip_box.bounding_box()))
++            let port = screen_transform.transform_rect_bbox(clip_box.bounding_box());
++            let shown = clip_rect.intersect(port);
++            if is_scrolled_by_scene {
++                past_edges(shown, port, node.final_layout())
++            } else {
++                shown
++            }
+         } else {
+             clip_rect
+         };
+@@ -624,8 +784,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              None,
          );
  
@@ -5592,7 +5741,7 @@ index fa8956d..f6e5fa9 100644
          let blend = convert_blend_mode(effects.mix_blend_mode);
          let isolate = styles.get_box().isolation == Isolation::Isolate;
          let blend_layer_pushed = self.layer_manager.maybe_push_layer(
-@@ -634,23 +740,41 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -634,23 +793,41 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              blend,
              if isolate { 1.0 - f32::EPSILON } else { 1.0 },
              Affine::IDENTITY,
@@ -5645,7 +5794,7 @@ index fa8956d..f6e5fa9 100644
          // clip-path clip ayer
          self.layer_manager.maybe_with_layer(
              scene,
-@@ -670,10 +794,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -670,10 +847,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                  let unscrolled_transform = cx.transform;
  
                  let border_box = cx.frame.border_box_path().bounding_box();
@@ -5673,7 +5822,7 @@ index fa8956d..f6e5fa9 100644
                  // Adjust effect layer clip by filter expansion area
                  //
                  // Returns a rectangle centered at the origin representing how much the filter
-@@ -687,23 +825,27 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -687,23 +878,27 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                      .map(|f| f.expansion_rect())
                      .unwrap_or(Rect::ZERO);
  
@@ -5709,7 +5858,24 @@ index fa8956d..f6e5fa9 100644
                      |scene| {
                          if paints_own_box {
                              cx.draw_background(scene);
-@@ -746,6 +888,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -734,10 +929,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+                             None,
+                             None,
+                             |scene| {
++                                let offset = node.scroll_offset();
++                                let at = Vec2::new(offset.x, offset.y) * self.scale;
++                                let is_scrolled = is_scrolled_by_scene
++                                    && scene.begin_scrolled(node.id.as_u64(), at, false);
+                                 // Now that background has been drawn, offset pos and cx in order to draw our contents scrolled
+                                 let content_position = Point {
+-                                    x: content_position.x - node.scroll_offset().x,
+-                                    y: content_position.y - node.scroll_offset().y,
++                                    x: content_position.x - offset.x,
++                                    y: content_position.y - offset.y,
+                                 };
+ 
+                                 cx.transform = self.scrolled_transform(node, cx.transform);
+@@ -746,12 +945,16 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                  cx.draw_svg(scene);
                                  #[cfg(feature = "custom-widget")]
                                  cx.draw_custom_widget(scene);
@@ -5717,7 +5883,16 @@ index fa8956d..f6e5fa9 100644
                                  cx.draw_sub_document(scene);
                                  cx.draw_input(scene);
                                  cx.draw_text_input_text(scene, content_position);
-@@ -771,12 +914,159 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+                                 cx.draw_inline_layout(scene, content_position);
+                                 cx.draw_marker(scene, content_position);
+                                 cx.draw_children(scene, cx.transform, child_clip_rect);
++                                if is_scrolled {
++                                    scene.end_scrolled();
++                                }
+                             },
+                         );
+ 
+@@ -771,12 +974,175 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
              },
          );
  
@@ -5812,7 +5987,12 @@ index fa8956d..f6e5fa9 100644
 +        clip_rect: Rect,
 +    ) -> bool {
 +        let is_at_rest = self.moving.get() == Some(node.id);
-+        let Some(motion) = self.dom.motion(node.id).filter(|_| !is_at_rest) else {
++        let is_still = |motion: &Motion| self.is_snapshot && motion.timeline != Timeline::Time;
++        let Some(motion) = self
++            .dom
++            .motion(node.id)
++            .filter(|m| !is_at_rest && !is_still(m))
++        else {
 +            return false;
 +        };
 +        let place = self.node_place(node, parent_style_transform);
@@ -5820,11 +6000,22 @@ index fa8956d..f6e5fa9 100644
 +            return false;
 +        };
 +        let reach = reach(&stills, clip_rect);
++        let timeline = match motion.timeline {
++            Timeline::Time => anyrender::Timeline::Time,
++            Timeline::Scroll {
++                scroller,
++                is_vertical,
++            } => anyrender::Timeline::Scroll {
++                scroller: scroller.as_u64(),
++                is_vertical,
++            },
++        };
 +        if !scene.begin_moving(anyrender::Motion {
 +            start: motion.start,
 +            step: motion.step,
 +            stills,
 +            repeats: motion.repeats,
++            timeline,
 +        }) {
 +            return false;
 +        }
@@ -5877,7 +6068,7 @@ index fa8956d..f6e5fa9 100644
      fn render_node(
          &self,
          scene: &mut impl PaintScene,
-@@ -784,11 +1074,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -784,11 +1150,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
          parent_style_transform: Affine,
          clip_rect: Rect,
      ) {
@@ -5904,7 +6095,7 @@ index fa8956d..f6e5fa9 100644
              }
              NodeData::Text(TextNodeData { .. }) => {
                  // Text nodes should never be rendered directly
-@@ -847,6 +1150,61 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+@@ -847,6 +1226,61 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
      }
  }
  
@@ -5966,7 +6157,7 @@ index fa8956d..f6e5fa9 100644
  fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
      match image_rendering {
          ImageRendering::Auto => peniko::ImageQuality::Medium,
-@@ -863,7 +1221,10 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height:
+@@ -863,7 +1297,10 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height:
  }
  
  /// Ensure that the `resized_image` field has a correctly sized image
@@ -5978,7 +6169,7 @@ index fa8956d..f6e5fa9 100644
      peniko::ImageBrush {
          image: ImageData {
              data: image.data.clone(),
-@@ -904,7 +1265,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
+@@ -904,7 +1341,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
      peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
  }
  
@@ -5987,7 +6178,7 @@ index fa8956d..f6e5fa9 100644
      /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
      /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
      /// which scroll only programmatically). Thumbs appear on scroll and fade
-@@ -1051,15 +1412,18 @@ impl ElementCx<'_, '_> {
+@@ -1051,15 +1488,18 @@ impl ElementCx<'_, '_> {
              let transform =
                  self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
  
@@ -6015,7 +6206,7 @@ index fa8956d..f6e5fa9 100644
  
              // Render text selection highlight (if any) using cached selection ranges
              if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
-@@ -1072,22 +1436,178 @@ impl ElementCx<'_, '_> {
+@@ -1072,24 +1512,180 @@ impl ElementCx<'_, '_> {
                  );
              }
  
@@ -6048,9 +6239,9 @@ index fa8956d..f6e5fa9 100644
 +            for (node, layout) in &boxes {
 +                self.inline_cx(node, layout, transform).draw_outline(scene);
 +            }
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// What paints an inline element's box on one line.
 +    fn inline_cx(
 +        &self,
@@ -6190,12 +6381,14 @@ index fa8956d..f6e5fa9 100644
 +                (layout.padding, layout.border) = (padding, border);
 +                out.push((node, layout));
 +            }
-         }
++        }
 +        out
-     }
- 
++    }
++
      fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
-@@ -1148,16 +1668,25 @@ impl ElementCx<'_, '_> {
+         // Render the text in text inputs
+         if let Some(input_data) = self.text_input {
+@@ -1148,16 +1744,25 @@ impl ElementCx<'_, '_> {
              }
  
              // Render text
@@ -6223,7 +6416,7 @@ index fa8956d..f6e5fa9 100644
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1218,6 +1747,7 @@ impl ElementCx<'_, '_> {
+@@ -1218,6 +1823,7 @@ impl ElementCx<'_, '_> {
                      scale: self.scale,
                      brush_override: None,
                      hint: self.visual_zoom == 1.0,
@@ -6231,7 +6424,7 @@ index fa8956d..f6e5fa9 100644
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1225,6 +1755,56 @@ impl ElementCx<'_, '_> {
+@@ -1225,6 +1831,61 @@ impl ElementCx<'_, '_> {
          }
      }
  
@@ -6279,7 +6472,12 @@ index fa8956d..f6e5fa9 100644
 +            clips += 1;
 +        }
 +        let transform = move_by(child.position(tree, self.node.id));
++        let is_pinned =
++            child.is_pinned(tree, self.node.id) && self.context.begin_page_scrolled(scene, true);
 +        self.render_node(scene, child.node_id, transform, clip_rect);
++        if is_pinned {
++            scene.end_scrolled();
++        }
 +        for _ in 0..clips {
 +            scene.pop_layer();
 +        }
@@ -6288,7 +6486,7 @@ index fa8956d..f6e5fa9 100644
      fn draw_children(
          &self,
          scene: &mut impl PaintScene,
-@@ -1234,29 +1814,29 @@ impl ElementCx<'_, '_> {
+@@ -1234,37 +1895,33 @@ impl ElementCx<'_, '_> {
          // Negative z_index hoisted nodes
  
          if let Some(hoisted) = &self.node.stacking_context {
@@ -6326,14 +6524,36 @@ index fa8956d..f6e5fa9 100644
                  // scroll (applied in `paint_scene`). A fixed box contained by a
                  // transformed ancestor scrolls with it like any out-of-flow box.
 -                let child = &self.context.dom.as_ref().tree()[*child_id];
+-                let child_transform = if child.position() == Position::Fixed
+-                    && Some(self.node.id) == self.context.root_element_id
+-                {
+-                    let scroll = self.context.dom.as_ref().viewport_scroll();
+-                    parent_style_transform.pre_translate(kurbo::Vec2 {
+-                        x: scroll.x * self.scale,
+-                        y: scroll.y * self.scale,
+-                    })
 +                // A subtree whose layout was skipped can still list a child removed since.
 +                let Some(child) = self.context.dom.as_ref().tree().get(*child_id) else {
 +                    continue;
 +                };
-                 let child_transform = if child.position() == Position::Fixed
-                     && Some(self.node.id) == self.context.root_element_id
-                 {
-@@ -1279,18 +1859,8 @@ impl ElementCx<'_, '_> {
++                let is_fixed = child.position() == Position::Fixed
++                    && Some(self.node.id) == self.context.root_element_id;
++                let child_transform = if is_fixed {
++                    parent_style_transform.pre_translate(self.context.page_scroll())
+                 } else if let Some(offset) = child.lifted_paint_offset(self.node.id) {
+                     parent_style_transform.pre_translate(kurbo::Vec2 {
+                         x: offset.x as f64 * self.scale,
+@@ -1273,24 +1930,18 @@ impl ElementCx<'_, '_> {
+                 } else {
+                     parent_style_transform
+                 };
++                let is_pinned = is_fixed && self.context.begin_page_scrolled(scene, true);
+                 self.render_node(scene, *child_id, child_transform, clip_rect);
++                if is_pinned {
++                    scene.end_scrolled();
++                }
+             }
+         }
  
          // Positive z_index hoisted nodes
          if let Some(hoisted) = &self.node.stacking_context {
@@ -6354,7 +6574,7 @@ index fa8956d..f6e5fa9 100644
              }
          }
      }
-@@ -1349,6 +1919,7 @@ impl ElementCx<'_, '_> {
+@@ -1349,6 +2000,7 @@ impl ElementCx<'_, '_> {
          // An inline `<svg>`'s `transform` attribute is applied inside the tree, so its
          // viewport clip is left to `overflow`.
          if self.node.data.is_element_with_tag_name(&local_name!("svg")) {
@@ -6362,7 +6582,7 @@ index fa8956d..f6e5fa9 100644
              self.with_replaced_content_clip(
                  scene,
                  container_size,
-@@ -1359,6 +1930,7 @@ impl ElementCx<'_, '_> {
+@@ -1359,6 +2011,7 @@ impl ElementCx<'_, '_> {
                      self.draw_svg_image(scene, &svg.tree, transform);
                  },
              );
@@ -6370,6 +6590,24 @@ index fa8956d..f6e5fa9 100644
              return;
          }
  
+@@ -1588,6 +2241,17 @@ fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64) -> CssBo
+ /// that f32 path coordinates keep the clipped edges exact.
+ const UNCLIPPED_REACH: f64 = 1.0e6;
+ 
++fn past_edges(shown: Rect, port: Rect, layout: &taffy::Layout) -> Rect {
++    let mut reach = shown;
++    if layout.scroll_width() > 0.0 {
++        (reach.x0, reach.x1) = (port.x0 - port.width(), port.x1 + port.width());
++    }
++    if layout.scroll_height() > 0.0 {
++        (reach.y0, reach.y1) = (port.y0 - port.height(), port.y1 + port.height());
++    }
++    reach
++}
++
+ /// The overflow clip shape of a frame: its padding box, opened out along any axis
+ /// that does not clip.
+ fn overflow_clip_shape(
 diff --git a/packages/blitz-paint/src/render/border.rs b/packages/blitz-paint/src/render/border.rs
 index aa1597d..6c80aa0 100644
 --- a/packages/blitz-paint/src/render/border.rs

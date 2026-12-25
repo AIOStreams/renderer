@@ -5,6 +5,7 @@ mod calls;
 mod crashes;
 mod display;
 mod fields;
+mod fling;
 mod folder;
 #[cfg(feature = "inspect")]
 mod inspect;
@@ -14,6 +15,7 @@ mod page;
 mod pictures;
 mod repeats;
 mod saved;
+mod scrolls;
 mod sockets;
 #[cfg(feature = "libass")]
 mod subtitles;
@@ -26,6 +28,7 @@ pub use fields::{Area, Edit, Field, Other};
 pub use folder::Folder;
 pub use paint::Hole;
 use script::Script;
+use scrolls::Scrolls;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -200,8 +203,10 @@ enum Message {
     Resize(Shape),
     KeyboardClosed,
     Key(Key),
-    Pointer(PointerInput),
+    /// With whether it stopped a fling.
+    Pointer(PointerInput, bool),
     Wheel(Wheel),
+    Scrolled,
     Post(String),
     Cut(Option<Hole>),
     SeeThrough(bool),
@@ -226,6 +231,7 @@ pub struct Handle {
     /// The page's number, as one that was loaded before may still be sent answers.
     page: u32,
     ended: Arc<Mutex<Receiver<()>>>,
+    scrolls: Arc<Scrolls>,
 }
 
 impl Handle {
@@ -262,10 +268,12 @@ impl Handle {
     }
 
     pub fn pointer(&self, input: PointerInput) {
-        self.tell(Message::Pointer(input));
+        let stopped = self.scrolls.input(&input);
+        self.tell(Message::Pointer(input, stopped));
     }
 
     pub fn wheel(&self, wheel: Wheel) {
+        self.scrolls.stop();
         self.tell(Message::Wheel(wheel));
     }
 
@@ -351,6 +359,7 @@ pub fn start(setup: Setup) -> Handle {
         to,
         page: 0,
         ended: Arc::new(Mutex::new(ended)),
+        scrolls: Arc::new(Scrolls::new(setup.fling)),
     };
     let own = handle.clone();
     std::thread::Builder::new()

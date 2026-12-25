@@ -26,6 +26,7 @@ enum Order {
     SeeThrough(bool),
     RefreshRate(f32),
     Trim,
+    Scrolled,
     /// A picture is ready that it may be waiting for.
     #[cfg(feature = "libass")]
     Wake,
@@ -63,6 +64,9 @@ impl Display {
         #[cfg(feature = "libass")] subtitles: Layers,
     ) -> Self {
         let (to, from) = channel();
+        let scrolled = to.clone();
+        page.scrolls
+            .set_display(move || drop(scrolled.send(Order::Scrolled)));
         let stats: Arc<Mutex<FrameStats>> = Default::default();
         let shown = Shown {
             screen,
@@ -240,6 +244,7 @@ impl Shown {
                 if began != self.began {
                     (self.began, self.pace.last) = (began, 0.0);
                 }
+                self.page.scrolls.painted(recording.scrolled());
                 if let Some(painter) = &mut self.painter {
                     let now = step(&mut self.pace, began, recording.time());
                     self.is_due = true;
@@ -261,6 +266,7 @@ impl Shown {
                     painter.trim();
                 }
             }
+            Order::Scrolled => self.is_due = true,
             #[cfg(feature = "libass")]
             Order::Wake => {}
             #[cfg(feature = "inspect")]
@@ -309,8 +315,15 @@ impl Shown {
         }
         let now = self.now.take();
         let now = now.unwrap_or_else(|| step(&mut self.pace, self.began, 0.0));
-        if let Some(stats) = section(c"draw", || painter.draw(now)) {
-            (self.is_due, self.is_moving) = (false, stats.is_moving);
+        let scrolled = self
+            .page
+            .scrolls
+            .frame(self.began + Duration::from_secs_f64(now / 1e3));
+        if scrolled.tell_page {
+            self.page.tell(Message::Scrolled);
+        }
+        if let Some(stats) = section(c"draw", || painter.draw(now, &scrolled.offsets)) {
+            (self.is_due, self.is_moving) = (false, stats.is_moving || scrolled.is_moving);
             #[cfg(feature = "inspect")]
             if crate::trace::recording::is_on() {
                 crate::trace::recording::count(

@@ -14,6 +14,7 @@ use anyrender::filters::FilterEffect;
 use anyrender::{
     AntiAliasing, BoxShadowKind, CURRENT_COLOR, Filter, Glyph, GlyphPixelSnap, MaskMode, Motion,
     NonUniformRoundedRect, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext, Still,
+    Timeline,
 };
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, Vec2};
 use peniko::color::Srgb;
@@ -21,6 +22,7 @@ use peniko::{
     BlendMode, Color, ColorStop, Compose, Extend, Fill, FontData, Gradient, GradientKind,
     ImageBrushRef, StyleRef,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A smaller hole costs more as four quads around it than it saves.
@@ -74,6 +76,11 @@ enum Begun {
         transform: Affine,
     },
     Moving(Motion),
+    Scrolled {
+        scroller: u64,
+        at: Vec2,
+        is_pinned: bool,
+    },
     Flat,
 }
 
@@ -97,6 +104,7 @@ pub struct Scene<'a> {
     skipped_layers: u32,
     path_clips: Vec<(BezPath, Affine, Fill)>,
     current_color: Option<Color>,
+    scrolled: HashMap<u64, Vec2>,
 }
 
 fn is_current_color(color: Color) -> bool {
@@ -243,6 +251,7 @@ impl<'a> Scene<'a> {
             skipped_layers: 0,
             path_clips: Vec::new(),
             current_color: None,
+            scrolled: HashMap::new(),
         }
     }
 
@@ -255,9 +264,10 @@ impl<'a> Scene<'a> {
         }
     }
 
-    /// The drawing, and how many layers had filters or blending that were left out.
-    pub(crate) fn finish(self) -> (Drawing, u32) {
-        (self.drawing, self.skipped_layers)
+    /// The drawing, how many layers had filters or blending that were left out, and where what scrolls was
+    /// painted.
+    pub(crate) fn finish(self) -> (Drawing, u32, HashMap<u64, Vec2>) {
+        (self.drawing, self.skipped_layers, self.scrolled)
     }
 
     fn layer(&self) -> Layer {
@@ -288,6 +298,15 @@ impl<'a> Scene<'a> {
         let place = match outer.begun {
             Begun::Flat => Place::Moved(Vec2::ZERO),
             Begun::Moving(motion) => Place::Moving(motion),
+            Begun::Scrolled {
+                scroller,
+                at,
+                is_pinned,
+            } => Place::Scrolled {
+                scroller,
+                at,
+                is_pinned,
+            },
             Begun::Kept {
                 id,
                 version,
@@ -918,6 +937,30 @@ impl PaintScene for Scene<'_> {
         self.end();
     }
 
+    fn begin_scrolled(&mut self, scroller: u64, at: Vec2, is_pinned: bool) -> bool {
+        let is_filtered = self
+            .layers
+            .iter()
+            .any(|l| l.blur > 0.0 || l.shade.is_some());
+        if self.layer().kind == LayerKind::Mask || is_filtered {
+            return false;
+        }
+        if !is_pinned {
+            self.scrolled.insert(scroller, at);
+        }
+        let begun = Begun::Scrolled {
+            scroller,
+            at,
+            is_pinned,
+        };
+        self.begin(begun, Layer::open(EVERYWHERE));
+        true
+    }
+
+    fn end_scrolled(&mut self) {
+        self.end();
+    }
+
     fn draw_view(&mut self, view: u64, transform: Affine) {
         let Some(drawing) = self.memory.views.get(&view).cloned() else {
             return;
@@ -931,6 +974,7 @@ impl PaintScene for Scene<'_> {
             step: 1.0,
             stills: vec![still],
             repeats: false,
+            timeline: Timeline::Time,
         };
         self.put(drawing, Place::Moving(motion), true);
     }

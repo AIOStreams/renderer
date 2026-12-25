@@ -7,9 +7,9 @@ use crate::sockets::{News, Sockets};
 use crate::threads::NORMAL;
 use crate::trace::section;
 use crate::{
-    App, Files, Fling, Handle, Key, Message, PointerInput, PointerKind, Setup, Wheel, Window, calls,
+    App, Files, Handle, Key, Message, PointerInput, PointerKind, Setup, Wheel, Window, calls,
 };
-use document::{Document, Next, Phase, Picture, Pointer, Preferences, Resources, Shape};
+use document::{Document, Next, Phase, Picture, Pointer, Preferences, ROOT, Resources, Shape};
 use image::RgbaImage;
 use paint::{FrameStats, Hole, Recorder};
 use script::{Arg, Script};
@@ -256,12 +256,8 @@ pub fn run(setup: Setup, from: Receiver<Message>, handle: Handle) {
             Pointer::Coarse => 1.0,
             Pointer::Fine => 2.0,
         };
-        let fling = match setup.fling {
-            Fling::Chromium => 0.0,
-            Fling::UIKit => 1.0,
-        };
         let long_press = setup.long_press_ms as f64;
-        script.set_numbers(&[width, height, scale, pointer, fling, long_press]);
+        script.set_numbers(&[width, height, scale, pointer, long_press]);
         log::info!(
             "loading page {number}, {}, on {}",
             setup.address,
@@ -401,8 +397,11 @@ impl Running {
             }
             Message::KeyboardClosed => drop(self.script.call(c"hostKeyboardClosed", &[])),
             Message::Key(key) => section(c"key", || self.key(key)),
-            Message::Pointer(input) => section(c"pointer", || self.pointer(input)),
+            Message::Pointer(input, stopped) => {
+                section(c"pointer", || self.pointer(input, stopped))
+            }
             Message::Wheel(wheel) => section(c"pointer", || self.wheel(wheel)),
+            Message::Scrolled => self.take_scrolls(),
             Message::Post(text) => drop(self.script.call(c"hostMessage", &[Arg::Text(&text)])),
             Message::Cut(hole) => {
                 view.hole = hole;
@@ -414,7 +413,13 @@ impl Running {
                 let hidden = [Arg::Number(is_hidden as u8 as f64)];
                 self.script.call(c"hostVisibility", &hidden);
             }
-            Message::ScrollToTop => drop(self.script.call(c"hostScrollToTop", &[])),
+            Message::ScrollToTop => with(|page| {
+                let key = page.document.scroll_key(ROOT);
+                let reach = key.and_then(|key| page.document.reach(key));
+                if let (Some(key), Some(reach)) = (key, reach) {
+                    page.handle.scrolls.to_top(key, reach);
+                }
+            }),
             Message::Prefer(preferences) => {
                 view.preferences = preferences;
                 with(|page| page.document.prefer(preferences));
@@ -476,7 +481,8 @@ impl Running {
         }
     }
 
-    fn pointer(&self, input: PointerInput) {
+    fn pointer(&self, input: PointerInput, stopped_fling: bool) {
+        self.take_scrolls();
         let scale = self.scale.get();
         let (x, y) = (input.x / scale, input.y / scale);
         let target = with(|page| match input.kind {
@@ -503,7 +509,7 @@ impl Running {
             Arg::Number(y as f64),
             Arg::Number(input.buttons as f64),
             Arg::Number(target.unwrap_or(0) as f64),
-            Arg::Number(input.at.saturating_duration_since(self.began).as_secs_f64() * 1e3),
+            Arg::Number(stopped_fling as u8 as f64),
         ];
         self.script.call(c"hostPointer", &args);
     }
@@ -547,6 +553,7 @@ impl Running {
     fn frame(&self, view: &mut View) {
         let clock = with(|page| page.document.clock());
         let now = with(|page| page.document.begin_frame());
+        self.take_scrolls();
         // A listener may ask for a callback in this frame.
         self.script.call(c"hostScrolled", &[]);
         // Before painting, or an animation that has ended is shown at rest until its listeners remove it.
@@ -577,6 +584,12 @@ impl Running {
         let args = [next.unwrap_or(-1.0), clock].map(Arg::Number);
         self.script.call(c"hostFrameEnd", &args);
         with(fields::tell);
+    }
+
+    fn take_scrolls(&self) {
+        if with(|page| page.handle.scrolls.sync(&mut page.document)) {
+            self.tell_moved();
+        }
     }
 
     fn tell_moved(&self) {

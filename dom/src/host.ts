@@ -27,6 +27,8 @@ interface Host {
   /** Pairs: scroll position, scroll size, client size, offset and offset size. */
   metrics(node: number): void;
   scrollTo(node: number, x: number, y: number): void;
+  /** The finger's moves on from x, y scroll the box, as does its fling. */
+  scrollOnDisplay(node: number, pointer: number, panX: number, panY: number, x: number, y: number): void;
   computedStyle(node: number, property: string): string;
   /**
    * Plays values, one to a line, at even steps from `start` to `end` without the page. False for properties or
@@ -157,6 +159,4 @@ export function setShape(width: number, height: number, ratio: number): void {
 }
 /** 0 for no pointer, 1 for a finger, 2 for a mouse. */
 export const POINTER = host.numbers[3];
-/** 0 for Chromium's flings, 1 for UIKit's. */
-export const FLING = host.numbers[4];
-export const LONG_PRESS_MS = host.numbers[5];
+export const LONG_PRESS_MS = host.numbers[4];

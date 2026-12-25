@@ -1,17 +1,23 @@
 //! Where elements move and fade to, worked out ahead so that the page needn't be painted for every step.
-use blitz_dom::{BaseDocument, Motion, Node};
+use blitz_dom::{BaseDocument, Motion, Node, ScrollRange, Timeline};
 use blitz_traits::node_id::NodeId;
+use blitz_traits::shell::Pointer;
 use kurbo::{Affine, Vec2};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use style::animation::{Animation, AnimationState, ElementAnimationSet, KeyframesIterationState};
+use style::animation::{
+    Animation, AnimationSetKey, AnimationState, ElementAnimationSet, KeyframesIterationState,
+};
 use style::properties::animated_properties::AnimationValue;
 use style::properties::generated::longhands::animation_direction::single_value::computed_value::T as Direction;
+use style::properties::generated::style_structs::Box as BoxStyle;
 use style::properties::{LonghandId, PropertyDeclarationId};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 
 /// In milliseconds.
 const STEP: f64 = 1000.0 / 60.0;
+/// In device pixels of a scroll.
+const SCROLL_STEP: f64 = 8.0;
 /// Longer ones get longer steps.
 const MOST_STEPS: f64 = 120.0;
 /// As a cosine. What lies between two steps is drawn smaller the more they turn.
@@ -139,12 +145,7 @@ impl Mover<'_> {
     }
 
     fn motion(mut self, scale: f32) -> Option<Motion> {
-        let styles = self.node.primary_styles()?;
-        let display = styles.get_box().display;
-        // An inline box is painted with the text around it.
-        if display.outside() == DisplayOutside::Inline && display.inside() == DisplayInside::Flow {
-            return None;
-        }
+        let mut look = Look::of(self.node)?;
         let transitions = self.set.transitions.iter().map(|t| Span {
             start: (t.start_time - t.delay.max(0.0)) * 1e3,
             end: (t.start_time + t.property_animation.duration) * 1e3,
@@ -165,33 +166,127 @@ impl Mover<'_> {
             return None;
         }
         let steps = (length / STEP).ceil().min(MOST_STEPS);
-        let mut look = styles.get_box().clone();
-        let mut opacity = styles.get_effects().opacity;
         let frames = (0..=steps as usize).map(|i| {
             // What an animation ends with is gone once it has ended.
             let now = (all.start + i as f64 * length / steps).min(all.end - 0.01);
-            for value in self.values_at(now) {
-                match value {
-                    AnimationValue::Transform(v) => look.transform = v,
-                    AnimationValue::Translate(v) => look.translate = v,
-                    AnimationValue::Rotate(v) => look.rotate = v,
-                    AnimationValue::Scale(v) => look.scale = v,
-                    AnimationValue::Opacity(v) => opacity = v,
-                    _ => {}
-                }
-            }
-            let transform = self.node.transform_with(&look, scale);
-            (transform.unwrap_or_default(), opacity)
+            look.frame(self.values_at(now), self.node, scale)
         });
-        let motion = Motion {
-            start: all.start,
+        playable(
+            Motion {
+                start: all.start,
+                step: length / steps,
+                frames: frames.collect(),
+                repeats: all.repeats,
+                timeline: Timeline::Time,
+            },
+            self.node,
+        )
+    }
+}
+
+fn scroll_motion(
+    doc: &BaseDocument,
+    node: &Node,
+    key: &AnimationSetKey,
+    all: &ElementAnimationSet,
+    scale: f32,
+) -> Option<Motion> {
+    let mut set = ElementAnimationSet::default();
+    set.animations.clone_from(&all.animations);
+    let ranges: Vec<ScrollRange> = set
+        .animations
+        .iter()
+        .map(|animation| doc.scroll_range(node.id, key, animation))
+        .collect::<Option<_>>()?;
+    let first = *ranges.first()?;
+    if !ranges
+        .iter()
+        .all(|r| (r.scroller, r.is_vertical) == (first.scroller, first.is_vertical))
+    {
+        return None;
+    }
+    let from = ranges.iter().map(|r| r.from).fold(f64::INFINITY, f64::min);
+    let to = ranges
+        .iter()
+        .map(|r| r.to)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let length = (to - from) * scale as f64;
+    if length <= 0.0 {
+        return None;
+    }
+    let mut look = Look::of(node)?;
+    let steps = (length / SCROLL_STEP).ceil().min(MOST_STEPS);
+    let frames = (0..=steps as usize).map(|i| {
+        let offset = from + (to - from) * i as f64 / steps;
+        for (animation, range) in set.animations.iter_mut().zip(&ranges) {
+            range.seek(animation, offset);
+        }
+        let values = set.get_value_map_for_active_animations(0.0);
+        look.frame(
+            values.into_iter().flatten().map(|(_, value)| value),
+            node,
+            scale,
+        )
+    });
+    let timeline = Timeline::Scroll {
+        scroller: first.scroller,
+        is_vertical: first.is_vertical,
+    };
+    playable(
+        Motion {
+            start: from * scale as f64,
             step: length / steps,
             frames: frames.collect(),
-            repeats: all.repeats,
-        };
-        let is_turned = !motion.frames.iter().all(|(t, _)| is_upright(t));
-        (turns_slowly(&motion) && !(is_turned && has_glass(self.node))).then_some(motion)
+            repeats: false,
+            timeline,
+        },
+        node,
+    )
+}
+
+struct Look {
+    box_style: BoxStyle,
+    opacity: f32,
+}
+
+impl Look {
+    fn of(node: &Node) -> Option<Self> {
+        let styles = node.primary_styles()?;
+        let display = styles.get_box().display;
+        // An inline box is painted with the text around it.
+        if display.outside() == DisplayOutside::Inline && display.inside() == DisplayInside::Flow {
+            return None;
+        }
+        Some(Self {
+            box_style: styles.get_box().clone(),
+            opacity: styles.get_effects().opacity,
+        })
     }
+
+    fn frame(
+        &mut self,
+        values: impl IntoIterator<Item = AnimationValue>,
+        node: &Node,
+        scale: f32,
+    ) -> (Affine, f32) {
+        for value in values {
+            match value {
+                AnimationValue::Transform(v) => self.box_style.transform = v,
+                AnimationValue::Translate(v) => self.box_style.translate = v,
+                AnimationValue::Rotate(v) => self.box_style.rotate = v,
+                AnimationValue::Scale(v) => self.box_style.scale = v,
+                AnimationValue::Opacity(v) => self.opacity = v,
+                _ => {}
+            }
+        }
+        let transform = node.transform_with(&self.box_style, scale);
+        (transform.unwrap_or_default(), self.opacity)
+    }
+}
+
+fn playable(motion: Motion, node: &Node) -> Option<Motion> {
+    let is_turned = !motion.frames.iter().all(|(t, _)| is_upright(t));
+    (turns_slowly(&motion) && !(is_turned && has_glass(node))).then_some(motion)
 }
 
 fn is_upright(transform: &Affine) -> bool {
@@ -243,12 +338,20 @@ pub fn begin(doc: &BaseDocument, began: RangeInclusive<f64>, at: f64) {
     }
 }
 
+/// Whether anything moves by itself, which what follows a scroll doesn't.
+pub fn is_moving(doc: &BaseDocument) -> bool {
+    doc.motions().values().any(|m| m.timeline == Timeline::Time)
+}
+
 /// The motions of all elements that have one, and whether anything is animated beside them.
 pub fn motions(
     doc: &BaseDocument,
     tracks: &HashMap<NodeId, Vec<Track>>,
 ) -> (HashMap<NodeId, Motion>, bool) {
     let mut has_others = false;
+    let scale = doc.viewport().scale();
+    let is_scrolled_by_display = doc.viewport().pointer == Some(Pointer::Coarse);
+    let mut motions = HashMap::new();
     let mut sets: HashMap<NodeId, ElementAnimationSet> = tracks
         .keys()
         .map(|id| (*id, ElementAnimationSet::default()))
@@ -269,14 +372,19 @@ pub fn motions(
         for map in starts.filter_map(|at| set.get_value_map_for_active_animations(at)) {
             has_others |= !map.keys().all(|property| is_move(property.as_borrowed()));
         }
+        let id = doc.tree().id_from_opaque(key.node);
         if key.pseudo_element.is_some() {
             has_others |= !set.animations.is_empty();
         } else if !set.is_empty() {
-            sets.insert(doc.tree().id_from_opaque(key.node), set);
+            sets.insert(id, set);
+        } else if is_scrolled_by_display
+            && !sets.contains_key(&id)
+            && let Some(node) = doc.get_node(id)
+            && let Some(motion) = scroll_motion(doc, node, key, all, scale)
+        {
+            motions.insert(id, motion);
         }
     }
-    let scale = doc.viewport().scale();
-    let mut motions = HashMap::new();
     for (id, set) in sets {
         let Some(node) = doc.get_node(id) else {
             continue;

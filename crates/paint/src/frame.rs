@@ -12,8 +12,9 @@ use crate::programs::Sort;
 use crate::shapes::{Rounded, is_upright};
 use crate::tint::Tint;
 
-use anyrender::{Motion, Still};
+use anyrender::{Motion, Still, Timeline};
 use kurbo::{Affine, Point, Rect, Vec2};
+use std::collections::HashMap;
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -71,16 +72,17 @@ pub struct Frame {
     pub overdraw: f64,
 }
 
-/// All in ms.
+/// All in ms, with where what scrolls is scrolled to then, in device pixels.
 #[derive(Clone, Copy)]
-pub struct Clock {
+pub struct Clock<'a> {
     pub now: f64,
     /// When the recording was painted, and how much later it was first shown.
     pub painted: f64,
     pub late: f64,
+    pub scrolled: &'a HashMap<u64, Vec2>,
 }
 
-impl Clock {
+impl Clock<'_> {
     /// The time for a motion, as one that began as it was painted begins as it is shown.
     fn of(&self, motion: &Motion) -> f64 {
         let is_new = (motion.start - self.painted).abs() < 1e-3;
@@ -311,7 +313,7 @@ impl Frame {
         &mut self,
         drawing: &Drawing,
         (width, height): (u32, u32),
-        clock: Clock,
+        clock: Clock<'_>,
         is_opaque: impl Fn(u64) -> bool,
         mut has: impl FnMut(Sort) -> bool,
     ) {
@@ -342,7 +344,7 @@ impl Frame {
         }
     }
 
-    fn add(&mut self, drawing: &Drawing, around: &Around, clock: Clock) {
+    fn add(&mut self, drawing: &Drawing, around: &Around, clock: Clock<'_>) {
         let mut places = Places {
             panes: vec![None; drawing.glasses.len()],
             cuts: vec![None; drawing.cuts.len()],
@@ -357,9 +359,37 @@ impl Frame {
                     ..Still::AT_REST
                 },
                 Place::Moving(motion) => {
-                    let now = clock.of(motion);
-                    self.is_moving |= !motion.is_over(now);
+                    let now = match motion.timeline {
+                        Timeline::Time => {
+                            let now = clock.of(motion);
+                            self.is_moving |= !motion.is_over(now);
+                            now
+                        }
+                        Timeline::Scroll {
+                            scroller,
+                            is_vertical,
+                        } => {
+                            let offset = clock.scrolled.get(&scroller).copied();
+                            let offset = offset.unwrap_or_default();
+                            if is_vertical { offset.y } else { offset.x }
+                        }
+                    };
                     motion.at(now)
+                }
+                Place::Scrolled {
+                    scroller,
+                    at,
+                    is_pinned,
+                } => {
+                    let by = clock
+                        .scrolled
+                        .get(scroller)
+                        .map_or(Vec2::ZERO, |now| *now - *at);
+                    let by = if *is_pinned { by } else { -by };
+                    Still {
+                        transform: Affine::translate(by.round()),
+                        ..Still::AT_REST
+                    }
                 }
             };
             let cut = self.cut(drawing, inner.cut, around, &mut places);
@@ -376,7 +406,7 @@ impl Frame {
         self.add_quads(drawing, next..drawing.quads.len(), around, &mut places);
     }
 
-    fn add_flat(&mut self, drawing: &Drawing, around: &Around, clock: Clock) {
+    fn add_flat(&mut self, drawing: &Drawing, around: &Around, clock: Clock<'_>) {
         let mut frame = Frame {
             size: self.size,
             flat_count: self.flat_count,

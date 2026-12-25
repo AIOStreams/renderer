@@ -17,7 +17,7 @@ pub use blitz_dom::parse_transform_matrix;
 pub use blitz_traits::shell::Pointer;
 pub use faces::{FontSource, is_font};
 pub use field::{Edit, FieldBoxes, FieldState, Pick, To};
-pub use measure::{Metrics, Resized};
+pub use measure::{Metrics, Reach, Resized};
 pub use motion::Span;
 pub use pace::Pace;
 pub use pointer::Phase;
@@ -137,7 +137,7 @@ pub struct Document {
     /// Boxes whose size is watched, with the size last told.
     watched: HashMap<u32, [f32; 4]>,
     scrolled: HashSet<u32>,
-    /// Scrolled by a layout, which the page is yet to be told.
+    /// Scrolled by a layout or the display, which the page is yet to be told.
     held: Vec<u32>,
     tracks: HashMap<NodeId, Vec<Track>>,
     parts: views::Parts,
@@ -447,7 +447,7 @@ impl Document {
     /// is called again. A clock left standing over a frame catches up too, or a transition that a change
     /// starts would begin in the past and be over by its first frame.
     pub fn let_time_pass(&mut self) {
-        self.is_late = !self.doc.motions().is_empty() || self.elapsed() - self.now > FRAME;
+        self.is_late = motion::is_moving(&self.doc) || self.elapsed() - self.now > FRAME;
     }
 
     fn elapsed(&self) -> f64 {
@@ -464,7 +464,7 @@ impl Document {
 
     /// The time by now, which is the screen's while something moves on it.
     pub fn clock(&self) -> f64 {
-        let is_moving = !self.doc.motions().is_empty();
+        let is_moving = motion::is_moving(&self.doc);
         self.elapsed() + if is_moving { self.ahead } else { 0.0 }
     }
 

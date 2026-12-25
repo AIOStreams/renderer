@@ -2,7 +2,7 @@ use crate::{Document, ROOT};
 use blitz_dom::local_name;
 use blitz_dom::{BaseDocument, Node};
 use blitz_traits::node_id::NodeId;
-use kurbo::{Affine, Rect, Size};
+use kurbo::{Affine, Rect, Size, Vec2};
 
 /// A node's sizes, in CSS pixels. The root's scroll and client boxes are the window's.
 #[derive(Default)]
@@ -13,6 +13,22 @@ pub struct Metrics {
     pub client_size: (f64, f64),
     pub offset: (f64, f64),
     pub offset_size: (f64, f64),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Reach {
+    pub offset: Vec2,
+    pub min: Vec2,
+    pub max: Vec2,
+}
+
+impl Reach {
+    pub fn clamp(&self, offset: Vec2) -> Vec2 {
+        Vec2::new(
+            offset.x.clamp(self.min.x, self.max.x),
+            offset.y.clamp(self.min.y, self.max.y),
+        )
+    }
 }
 
 /// A watched box whose size changed.
@@ -111,6 +127,42 @@ impl Document {
             node.paint_weight.set((0, 0));
         }
         self.is_settled = false;
+    }
+
+    pub fn scroll_key(&self, number: u32) -> Option<u64> {
+        self.id(number).map(NodeId::as_u64)
+    }
+
+    /// In device pixels.
+    pub fn reach(&mut self, key: u64) -> Option<Reach> {
+        let number = self.number(Some(NodeId::from_u64(key)))?;
+        let m = self.metrics(number);
+        let scale = self.shape.scale as f64;
+        let [offset, min, room] = [
+            m.scroll,
+            m.scroll_min,
+            (
+                m.scroll_size.0 - m.client_size.0,
+                m.scroll_size.1 - m.client_size.1,
+            ),
+        ]
+        .map(|(x, y)| Vec2::new(x, y));
+        Some(Reach {
+            offset: offset * scale,
+            min: min * scale,
+            max: (min + Vec2::new(room.x.max(0.0), room.y.max(0.0))) * scale,
+        })
+    }
+
+    /// In device pixels. Answers with where it ended up.
+    pub fn scroll_shown(&mut self, key: u64, to: Vec2) -> Vec2 {
+        let Some(number) = self.number(Some(NodeId::from_u64(key))) else {
+            return to;
+        };
+        let to = to / self.shape.scale as f64;
+        self.scroll_to(number, to.x, to.y);
+        self.held.push(number);
+        self.reach(key).map_or(to, |reach| reach.offset)
     }
 
     pub fn computed_style(&mut self, number: u32, property: &str) -> String {

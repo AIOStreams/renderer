@@ -71,6 +71,7 @@ pub const ALL: &[(&str, Handler)] = &[
     ("scrollTo", |p, c| {
         p.document.scroll_to(c.node(0), c.number(1), c.number(2))
     }),
+    ("scrollOnDisplay", scroll_on_display),
     ("computedStyle", |p, c| {
         c.give_text(&p.document.computed_style(c.node(0), c.text(1)))
     }),
@@ -287,6 +288,22 @@ fn rect(page: &mut Page, call: &Call) {
     let r = page.document.rect(call.node(0));
     page.script
         .set_numbers(&[r.x0, r.y0, r.width(), r.height()]);
+}
+
+fn scroll_on_display(page: &mut Page, call: &Call) {
+    let Some(key) = page.document.scroll_key(call.node(0)) else {
+        return;
+    };
+    let Some(reach) = page.document.reach(key) else {
+        return;
+    };
+    let scale = page.document.scale() as f64;
+    let pans = [call.number(2) == 1.0, call.number(3) == 1.0];
+    let at = kurbo::Vec2::new(call.number(4), call.number(5)) * scale;
+    let pointer = call.number(1) as u32;
+    page.handle
+        .scrolls
+        .hand_over(pointer, key, reach, pans, at, scale);
 }
 
 fn metrics(page: &mut Page, call: &Call) {
