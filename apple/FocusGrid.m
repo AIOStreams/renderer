@@ -108,9 +108,11 @@ static NSInteger columnOf(CGRect shown) {
   return @[ _posters ];
 }
 
+#if TARGET_OS_TV
 - (UIFocusSoundIdentifier)soundIdentifierForFocusUpdateInContext:(UIFocusUpdateContext *)context {
   return _quiet ? UIFocusSoundIdentifierNone : UIFocusSoundIdentifierDefault;
 }
+#endif
 
 // A move the app makes has no heading, so the page hears nothing of it.
 - (void)rested {
