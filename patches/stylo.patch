@@ -267,26 +267,43 @@ index 0a898f0..271b494 100644
              host,
              invalidation.kind,
 diff --git a/style/matching.rs b/style/matching.rs
-index 1d255ea..3ed929f 100644
+index 1d255ea..a80e89a 100644
 --- a/style/matching.rs
 +++ b/style/matching.rs
-@@ -685,6 +685,15 @@ trait PrivateMatchMethods: TElement {
+@@ -685,6 +685,32 @@ trait PrivateMatchMethods: TElement {
              .remove(&key)
              .unwrap_or_default();
  
++        // The before-change style has animations as they are now, but the old style still has what those
++        // that have ended since set, as of whenever it was last resolved.
++        let mut before_change = None;
++        if might_need_transitions_update {
++            let now = shared_context.current_time_for_animations;
++            let ended = animation_set.properties_of_ended_animations(now);
++            if let Some(old) = old_values.as_ref().filter(|_| !ended.is_empty()) {
++                before_change = StyleResolverForElement::new(
++                    *self,
++                    context,
++                    RuleInclusion::All,
++                    PseudoElementResolution::IfApplicable,
++                )
++                .without_animated_values(old, &ended);
++            }
++        }
++
 +        // Before animations change, so the before-change style has the ones the after-change
 +        // style was matched with.
 +        animation_set.update_transitions_for_new_style(
 +            might_need_transitions_update,
 +            &shared_context,
-+            old_values.as_ref(),
++            before_change.as_ref().or(old_values.as_ref()),
 +            after_change_style.as_ref().unwrap_or(new_values),
 +        );
 +
          // Starting animations is expensive, because we have to recalculate the style
          // for all the keyframes. We only want to do this if we think that there's a
          // chance that the animations really changed.
-@@ -704,13 +713,6 @@ trait PrivateMatchMethods: TElement {
+@@ -704,13 +730,6 @@ trait PrivateMatchMethods: TElement {
              );
          }
  
@@ -618,7 +635,7 @@ index d5cb851..8772d34 100644
                  name: local_name,
                  lower_name: local_name,
 diff --git a/style/servo/animation.rs b/style/servo/animation.rs
-index 75d3742..c0eeb91 100644
+index 75d3742..8e1643d 100644
 --- a/style/servo/animation.rs
 +++ b/style/servo/animation.rs
 @@ -29,7 +29,7 @@ use crate::style_resolver::StyleResolverForElement;
@@ -643,7 +660,31 @@ index 75d3742..c0eeb91 100644
      }
  
      /// Given the current time, advances this animation to the next iteration,
-@@ -1294,6 +1298,7 @@ impl ElementAnimationSet {
+@@ -1227,6 +1231,23 @@ impl ElementAnimationSet {
+         }
+     }
+ 
++    /// The properties that animations which have ended, and don't fill forwards, no longer set.
++    pub fn properties_of_ended_animations(&self, now: f64) -> PropertyDeclarationIdSet {
++        let mut properties = PropertyDeclarationIdSet::default();
++        for animation in &self.animations {
++            let fills = matches!(
++                animation.fill_mode,
++                AnimationFillMode::Forwards | AnimationFillMode::Both
++            );
++            if !fills && animation.has_ended(now) {
++                for property in animation.properties_changed.iter() {
++                    properties.insert(property);
++                }
++            }
++        }
++        properties
++    }
++
+     /// Clear all canceled animations and transitions from this `ElementAnimationSet`.
+     pub fn clear_canceled_animations(&mut self) {
+         self.animations
+@@ -1294,6 +1315,7 @@ impl ElementAnimationSet {
          for animation in self.animations.iter_mut() {
              if animation.is_cancelled_in_new_style(new_style) {
                  animation.state = AnimationState::Canceled;
@@ -651,7 +692,7 @@ index 75d3742..c0eeb91 100644
              }
          }
  
-@@ -1823,7 +1828,18 @@ pub fn maybe_start_animations<E>(
+@@ -1823,7 +1845,18 @@ pub fn maybe_start_animations<E>(
          };
  
          debug!("maybe_start_animations: name={}", name);
@@ -671,7 +712,7 @@ index 75d3742..c0eeb91 100644
          if duration == 0. {
              continue;
          }
-@@ -1837,7 +1853,11 @@ pub fn maybe_start_animations<E>(
+@@ -1837,7 +1870,11 @@ pub fn maybe_start_animations<E>(
          // NB: This delay may be negative, meaning that the animation may be created
          // in a state where we have advanced one or more iterations or even that the
          // animation begins in a finished state.
@@ -684,7 +725,7 @@ index 75d3742..c0eeb91 100644
  
          let iteration_count = style.animation_iteration_count_mod(i);
          let iteration_state = if iteration_count.0.is_infinite() {
-@@ -1861,8 +1881,8 @@ pub fn maybe_start_animations<E>(
+@@ -1861,8 +1898,8 @@ pub fn maybe_start_animations<E>(
          let started_at = now + delay;
          let starting_progress = (now - started_at) / duration;
          let state = match style.animation_play_state_mod(i) {
@@ -695,6 +736,52 @@ index 75d3742..c0eeb91 100644
          };
  
          // Determine the set of animating properties. This is not equivalent to the set of changed properties
+diff --git a/style/style_resolver.rs b/style/style_resolver.rs
+index 5b60acd..845c7f4 100644
+--- a/style/style_resolver.rs
++++ b/style/style_resolver.rs
+@@ -11,6 +11,8 @@ use crate::data::{EagerPseudoStyles, ElementStyles};
+ use crate::dom::{TElement, TNode};
+ use crate::matching::MatchMethods;
+ use crate::properties::longhands::display::computed_value::T as Display;
++#[cfg(feature = "servo")]
++use crate::properties::{PropertyDeclarationIdSet, animated_properties::AnimationValue};
+ use crate::properties::{AnimationDeclarations, CascadeReparenting, ComputedValues};
+ use crate::rule_tree::{RuleCascadeFlags, RuleTree, StrongRuleNode};
+ use crate::selector_parser::{PseudoElement, SelectorImpl};
+@@ -686,4 +688,32 @@ where
+         let style = self.cascade_style_and_visited_with_default_parents(inputs);
+         Some(style.0)
+     }
++
++    /// `style` with `properties` as they are without animations, or nothing if it has none.
++    #[cfg(feature = "servo")]
++    pub fn without_animated_values(
++        &mut self,
++        style: &Arc<ComputedValues>,
++        properties: &PropertyDeclarationIdSet,
++    ) -> Option<Arc<ComputedValues>> {
++        let rule_tree = self.context.shared.stylist.rule_tree();
++        let without_animation_rules = rule_tree.remove_animation_rules(style.rules())?;
++        let inputs = CascadeInputs {
++            rules: Some(without_animation_rules),
++            visited_rules: style.visited_rules().cloned(),
++            flags: style.flags.for_cascade_inputs(),
++            included_cascade_flags: RuleCascadeFlags::empty(),
++        };
++        let still = self.cascade_style_and_visited_with_default_parents(inputs).0;
++        // Only these, as what is inherited may have changed since.
++        let mut result = Arc::clone(style);
++        let values = Arc::make_mut(&mut result);
++        for property in properties.iter() {
++            let property = property.to_physical(style.writing_mode);
++            if let Some(value) = AnimationValue::from_computed_values(property, &still) {
++                value.set_in_style_for_servo(values, self.context.shared);
++            }
++        }
++        Some(result)
++    }
+ }
 diff --git a/style/stylesheets/rule_parser.rs b/style/stylesheets/rule_parser.rs
 index a47bdee..dab2dbb 100644
 --- a/style/stylesheets/rule_parser.rs
