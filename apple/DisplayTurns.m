@@ -19,7 +19,7 @@ static const int kIdleTurns = 60;
   _turn = dispatch_semaphore_create(0);
   _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
   _refreshRate = UIScreen.mainScreen.maximumFramesPerSecond;
-  _link.preferredFrameRateRange = CAFrameRateRangeMake(60, _refreshRate, _refreshRate);
+  _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(60, _refreshRate), _refreshRate, _refreshRate);
   [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
   return self;
 }
