@@ -50,6 +50,7 @@ swash = "0.2"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
+unicode-script = "0.5"
 ureq = "3"
 url = "2"
 

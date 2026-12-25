@@ -5,8 +5,10 @@ use parley::fontique::{
     Blob, Collection, CollectionOptions, FamilyId, FontInfoOverride, FontStyle, FontWeight,
     FontWidth, GenericFamily, Script, SourceCache, SourceKind,
 };
-use std::path::PathBuf;
+use skrifa::{FontRef, MetadataProvider};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use unicode_script::UnicodeScript;
 
 static SYSTEM: OnceLock<Mutex<Collection>> = OnceLock::new();
 
@@ -158,12 +160,38 @@ pub fn file(name: &FontFamilyName, bold: bool) -> Option<(PathBuf, u32)> {
         FontFamilyName::Named(name) => fonts.family_id(name),
         FontFamilyName::Generic(generic) => fonts.generic_families(*generic).next(),
     }?;
+    face_file(&mut fonts, id, weight)
+}
+
+pub fn file_with(family: &str, ch: char) -> Option<(PathBuf, u32)> {
+    let script = Script::from_bytes(ch.script().short_name().as_bytes().try_into().ok()?);
+    let files: Vec<_> = {
+        let mut fonts = SYSTEM.get()?.lock().unwrap();
+        let mut ids: Vec<FamilyId> = fonts.family_id(family).into_iter().collect();
+        ids.extend(fonts.fallback_families(script));
+        ids.into_iter()
+            .filter_map(|id| face_file(&mut fonts, id, FontWeight::NORMAL))
+            .collect()
+    };
+    files
+        .into_iter()
+        .find(|(path, index)| has(path, *index, ch))
+}
+
+fn face_file(fonts: &mut Collection, id: FamilyId, weight: FontWeight) -> Option<(PathBuf, u32)> {
     let family = fonts.family(id)?;
     let font = family.match_font(FontWidth::NORMAL, FontStyle::Normal, weight, false)?;
     match &font.source().kind {
         SourceKind::Path(path) => Some((path.to_path_buf(), font.index())),
         SourceKind::Memory(_) => None,
     }
+}
+
+fn has(path: &Path, index: u32, ch: char) -> bool {
+    let Ok(data) = std::fs::read(path) else {
+        return false;
+    };
+    FontRef::from_index(&data, index).is_ok_and(|font| font.charmap().map(ch).is_some())
 }
 
 fn ids(fonts: &mut Collection, names: &[&str]) -> Vec<FamilyId> {

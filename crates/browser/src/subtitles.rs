@@ -58,7 +58,8 @@ impl Layers {
         }
         let font = document::font_file("sans-serif", false)
             .and_then(|(path, _)| path.to_str().map(String::from));
-        let Some(layer) = Layer::new(font, shared.cache_mb, wake) else {
+        let fallback = Box::new(document::font_file_with);
+        let Some(layer) = Layer::new(font, Some(fallback), shared.cache_mb, wake) else {
             return false;
         };
         layer.order(Order::FrameSize(size.0 as i32, size.1 as i32));

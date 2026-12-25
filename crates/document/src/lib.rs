@@ -46,6 +46,18 @@ pub fn font_file(families: &str, bold: bool) -> Option<(PathBuf, u32)> {
     names.find_map(|name| system_font(&name, bold))
 }
 
+/// The file of a system font with `ch` and the face's index in it, once a page has started: `family`'s if it has it,
+/// else one the page would fall back on.
+pub fn font_file_with(family: &str, ch: char) -> Option<(PathBuf, u32)> {
+    #[cfg(feature = "system-fonts")]
+    return fonts::file_with(family, ch);
+    #[cfg(not(feature = "system-fonts"))]
+    {
+        let _ = (family, ch);
+        None
+    }
+}
+
 fn system_font(name: &FontFamilyName, bold: bool) -> Option<(PathBuf, u32)> {
     #[cfg(feature = "system-fonts")]
     return fonts::file(name, bold);

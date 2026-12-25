@@ -63,6 +63,15 @@ pub const OVERRIDE_BIT_BLUR: c_int = 1 << 11;
 /// The `va_list` goes unread, so its form doesn't matter.
 pub type Message = unsafe extern "C" fn(c_int, *const c_char, *mut c_void, *mut c_void);
 
+pub type FontFallback = unsafe extern "C" fn(
+    data: *mut c_void,
+    family: *const c_char,
+    codepoint: u32,
+    path: *mut c_char,
+    size: usize,
+    index: *mut c_int,
+) -> c_int;
+
 unsafe extern "C" {
     pub fn ass_library_init() -> *mut Library;
     pub fn ass_library_done(library: *mut Library);
@@ -87,6 +96,11 @@ unsafe extern "C" {
         provider: c_int,
         config: *const c_char,
         update: c_int,
+    );
+    pub fn ass_set_font_fallback(
+        renderer: *mut Renderer,
+        fallback: Option<FontFallback>,
+        data: *mut c_void,
     );
     pub fn ass_set_selective_style_override_enabled(renderer: *mut Renderer, bits: c_int);
     pub fn ass_set_selective_style_override(renderer: *mut Renderer, style: *const Style);

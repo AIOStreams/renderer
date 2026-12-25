@@ -7,7 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-system-fonts = ["blitz-dom/system-fonts", "dep:fontique"]
+system-fonts = ["blitz-dom/system-fonts", "dep:fontique", "dep:unicode-script"]
 
 [dependencies]
 anyrender.workspace = true
@@ -20,6 +20,7 @@ kurbo.workspace = true
 parley.workspace = true
 skrifa.workspace = true
 stylo.workspace = true
+unicode-script = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fontique = { version = "0.14", default-features = false, features = ["fontconfig-dlopen"], optional = true }

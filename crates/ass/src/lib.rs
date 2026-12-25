@@ -2,8 +2,12 @@
 
 mod sys;
 
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::PathBuf;
 use std::ptr::{self, NonNull};
+
+/// The file of a font with a character and the face's index in it, given the family asked for.
+pub type Fallback = dyn Fn(&str, char) -> Option<(PathBuf, u32)> + Send + Sync;
 
 /// Laid out by libass, one mask over the frame each.
 pub struct Image<'a> {
@@ -60,6 +64,8 @@ pub struct Ass {
     renderer: NonNull<sys::Renderer>,
     track: Option<NonNull<sys::Track>>,
     default_font: Option<CString>,
+    // Boxed again for a thin pointer that libass can hold.
+    fallback: Option<Box<Box<Fallback>>>,
     settings: Settings,
 }
 
@@ -68,9 +74,38 @@ unsafe impl Send for Ass {}
 
 unsafe extern "C" fn quiet(_: c_int, _: *const c_char, _: *mut c_void, _: *mut c_void) {}
 
+unsafe extern "C" fn find_fallback(
+    data: *mut c_void,
+    family: *const c_char,
+    codepoint: u32,
+    path: *mut c_char,
+    size: usize,
+    index: *mut c_int,
+) -> c_int {
+    let fallback = unsafe { &*data.cast::<Box<Fallback>>() };
+    let family = unsafe { CStr::from_ptr(family) }
+        .to_str()
+        .unwrap_or_default();
+    let Some((file, face)) = char::from_u32(codepoint).and_then(|ch| fallback(family, ch)) else {
+        return 0;
+    };
+    let Ok(file) = CString::new(file.into_os_string().into_encoded_bytes()) else {
+        return 0;
+    };
+    let file = file.as_bytes_with_nul();
+    if file.len() > size {
+        return 0;
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(file.as_ptr(), path.cast::<u8>(), file.len());
+        *index = face as c_int;
+    }
+    1
+}
+
 impl Ass {
-    /// `default_font` is drawn where a script's fonts are missing.
-    pub fn new(default_font: Option<&str>) -> Option<Self> {
+    /// `default_font` is drawn where neither a script's fonts nor `fallback`'s have a character.
+    pub fn new(default_font: Option<&str>, fallback: Option<Box<Fallback>>) -> Option<Self> {
         unsafe {
             let library = NonNull::new(sys::ass_library_init())?;
             sys::ass_set_message_cb(library.as_ptr(), quiet, ptr::null_mut());
@@ -84,6 +119,7 @@ impl Ass {
                 renderer,
                 track: None,
                 default_font: default_font.and_then(|font| CString::new(font).ok()),
+                fallback: fallback.map(Box::new),
                 settings: Settings {
                     font_scale: 1.0,
                     ..Default::default()
@@ -100,6 +136,12 @@ impl Ass {
             .default_font
             .as_ref()
             .map_or(ptr::null(), |f| f.as_ptr());
+        if let Some(fallback) = &self.fallback {
+            let data = ptr::from_ref::<Box<Fallback>>(fallback).cast_mut().cast();
+            unsafe {
+                sys::ass_set_font_fallback(self.renderer.as_ptr(), Some(find_fallback), data)
+            };
+        }
         unsafe {
             sys::ass_set_fonts(
                 self.renderer.as_ptr(),

@@ -114,6 +114,7 @@ impl Layer {
     /// `wake` asks the display to look again, as a moment is ready that it may be waiting for.
     pub fn new(
         default_font: Option<String>,
+        fallback: Option<Box<ass::Fallback>>,
         cache_mb: i32,
         wake: impl Fn() + Send + 'static,
     ) -> Option<Self> {
@@ -121,7 +122,7 @@ impl Layer {
         let queue: Arc<Mutex<Queue>> = Default::default();
         let masks = MaskStore::new(KEPT_BYTES);
         let retired = masks.retired();
-        let mut ass = ass::Ass::new(default_font.as_deref())?;
+        let mut ass = ass::Ass::new(default_font.as_deref(), fallback)?;
         ass.set_cache_mb(cache_mb);
         let worker = Worker {
             ass,
