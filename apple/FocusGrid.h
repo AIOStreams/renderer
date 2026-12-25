@@ -5,5 +5,6 @@
 /// remote rests.
 @interface FocusGrid : UIView
 @property(nonatomic, copy) void (^onStep)(UIFocusHeading heading);
+@property(nonatomic, getter=isQuiet) BOOL quiet;
 - (instancetype)initWithFrame:(CGRect)frame;
 @end

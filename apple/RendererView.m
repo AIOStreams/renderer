@@ -155,6 +155,7 @@ static void logLine(int level, const char *line) {
   _grid.onStep = ^(UIFocusHeading heading) {
     [weakSelf step:heading];
   };
+  _grid.quiet = _seeThrough;
   [self addSubview:_grid];
 #else
   _input = [[FieldInput alloc] initWithEdit:^(int kind, uint32_t a, uint32_t b, NSString *text) {
@@ -376,6 +377,10 @@ static int kindOf(UITouch *touch) {
 - (void)setSeeThrough:(BOOL)seeThrough {
   _seeThrough = seeThrough;
   self.layer.opaque = !seeThrough;
+#if TARGET_OS_TV
+  // Focus sounds mix into what plays beneath, which breaks audio passed through to a receiver.
+  _grid.quiet = seeThrough;
+#endif
   if (_renderer) renderer_see_through(_renderer, seeThrough);
 }
 

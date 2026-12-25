@@ -108,6 +108,10 @@ static NSInteger columnOf(CGRect shown) {
   return @[ _posters ];
 }
 
+- (UIFocusSoundIdentifier)soundIdentifierForFocusUpdateInContext:(UIFocusUpdateContext *)context {
+  return _quiet ? UIFocusSoundIdentifierNone : UIFocusSoundIdentifierDefault;
+}
+
 // A move the app makes has no heading, so the page hears nothing of it.
 - (void)rested {
   NSInteger row = _at.item / kAcross, column = _at.item % kAcross;
