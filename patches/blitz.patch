@@ -11,6 +11,21 @@ index 219bf74..5efb57f 100644
  # WOFF decoding (using the "wuff" crate which is pure Rust)
  woff = ["dep:wuff"]
  accessibility = ["accesskit"]
+diff --git a/packages/blitz-dom/assets/default.css b/packages/blitz-dom/assets/default.css
+index 3396183..c17cfd1 100644
+--- a/packages/blitz-dom/assets/default.css
++++ b/packages/blitz-dom/assets/default.css
+@@ -18,8 +18,8 @@
+  * spec's bidi rendering section rather than Gecko's internal pseudo-classes
+  * (:-moz-dir-attr-rtl and friends), which this engine's selector parser
+  * does not know: it dropped these rules, and the dir attribute did nothing.
+- * dir=auto keeps its isolation but not the content-based direction, which
+- * needs bidi analysis no selector can express.
++ * dir=auto keeps its isolation here, and inline layout takes its direction
++ * from its content, which no selector can express.
+  */
+ 
+ [dir="ltr" i] {
 diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
 index 7cf4f49..a110013 100644
 --- a/packages/blitz-dom/src/document.rs
@@ -1389,13 +1404,17 @@ index 65d8386..4a61ebd 100644
  
                          Some(ImageResourceData::new(new_url.clone()))
 diff --git a/packages/blitz-dom/src/layout/inline/build.rs b/packages/blitz-dom/src/layout/inline/build.rs
-index 2685fa9..9dfce7f 100644
+index 2685fa9..26c5963 100644
 --- a/packages/blitz-dom/src/layout/inline/build.rs
 +++ b/packages/blitz-dom/src/layout/inline/build.rs
-@@ -3,8 +3,9 @@ use markup5ever::local_name;
+@@ -2,21 +2,24 @@ use blitz_traits::node_id::NodeId;
+ use markup5ever::local_name;
  use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, WhiteSpaceCollapse};
  use style::{
-     computed_values::position::T as PositionProperty,
+-    computed_values::position::T as PositionProperty,
++    computed_values::{
++        direction::T as Direction, position::T as PositionProperty, unicode_bidi::T as UnicodeBidi,
++    },
 +    properties::ComputedValues,
      values::{
 -        computed::{Display, Float},
@@ -1403,7 +1422,12 @@ index 2685fa9..9dfce7f 100644
          specified::box_::{DisplayInside, DisplayOutside},
      },
  };
-@@ -16,7 +17,7 @@ use crate::{
+ use stylo_taffy::CopyStyleGetters;
+ 
+ use crate::{
+-    NodeData,
++    ElementData, NodeData,
+     layout::list::BULLET_FONT_FAMILY,
      layout::replaced::is_inline_box_element,
      node::{
          InlineLayoutBox, InlineLayoutBoxKind, ListItemLayout, ListItemLayoutPosition, Marker,
@@ -1412,15 +1436,19 @@ index 2685fa9..9dfce7f 100644
      },
      text::parley::stylo_to_parley,
  };
-@@ -62,6 +63,7 @@ pub(crate) fn build_inline_layout_into(
+@@ -62,7 +65,10 @@ pub(crate) fn build_inline_layout_into(
          text_transform,
          std::mem::take(&mut text_layout.text),
      );
+-    if let Some(style) = root_node_style.as_deref() {
 +    builder.set_line_break_override(Some(parley::CHROMIUM_LINE_BREAK_OVERRIDE));
-     if let Some(style) = root_node_style.as_deref() {
++    if root_node.element_data().is_some_and(has_auto_direction) {
++        builder.set_base_direction(parley::BaseDirection::Auto);
++    } else if let Some(style) = root_node_style.as_deref() {
          builder.set_base_direction(stylo_to_parley::base_direction(
              style.clone_direction(),
-@@ -107,6 +109,52 @@ pub(crate) fn build_inline_layout_into(
+             style.clone_unicode_bidi(),
+@@ -107,6 +113,52 @@ pub(crate) fn build_inline_layout_into(
      text_layout.offset_map = offset_map;
      return;
  
@@ -1473,17 +1501,31 @@ index 2685fa9..9dfce7f 100644
      fn build_inline_children(
          builder: &mut Builder,
          boxes: &mut Vec<InlineLayoutBox>,
-@@ -190,7 +238,9 @@ pub(crate) fn build_inline_layout_into(
+@@ -183,6 +235,7 @@ pub(crate) fn build_inline_layout_into(
+                             || !node.children.is_empty()
+                             || node.after().is_some()
+                         {
++                            let controls = style.and_then(|s| bidi_controls(element_data, s));
+                             let style = style
+                                 .map(|s| stylo_to_parley::style(node.id, s))
+                                 .unwrap_or_else(|| parley::TextStyle {
+@@ -190,7 +243,15 @@ pub(crate) fn build_inline_layout_into(
                                      ..Default::default()
                                  });
                              builder.push_span(style, text_transform);
 +                            push_edge(builder, node, true);
++                            if let Some((start, _)) = &controls {
++                                builder.push_bidi_control(start);
++                            }
                              build_inline_children(builder, boxes, nodes, node);
++                            if let Some((_, end)) = controls {
++                                builder.push_bidi_control(end);
++                            }
 +                            push_edge(builder, node, false);
                              builder.pop_span();
                          }
                      }
-@@ -222,10 +272,15 @@ pub(crate) fn build_inline_layout_into(
+@@ -222,10 +283,15 @@ pub(crate) fn build_inline_layout_into(
                                      .map(|s| stylo_to_parley::vertical_align(s))
                                      .unwrap_or_default(),
                              };
@@ -1503,6 +1545,41 @@ index 2685fa9..9dfce7f 100644
                          };
                          boxes.push(InlineLayoutBox {
                              node_id,
+@@ -243,3 +309,34 @@ pub(crate) fn build_inline_layout_into(
+         }
+     }
+ }
++
++fn has_auto_direction(element: &ElementData) -> bool {
++    match element.attr(local_name!("dir")) {
++        Some(dir) if dir.eq_ignore_ascii_case("auto") => true,
++        Some(dir) if dir.eq_ignore_ascii_case("ltr") || dir.eq_ignore_ascii_case("rtl") => false,
++        _ => element.name.local == local_name!("bdi"),
++    }
++}
++
++/// <https://drafts.csswg.org/css-writing-modes-3/#bidi-control-codes-injection-table>
++fn bidi_controls(element: &ElementData, style: &ComputedValues) -> Option<(String, &'static str)> {
++    const FSI: char = '\u{2068}';
++    const PDI: &str = "\u{2069}";
++    const PDF: &str = "\u{202C}";
++    let is_rtl = style.clone_direction() == Direction::Rtl;
++    let isolate = match (has_auto_direction(element), is_rtl) {
++        (true, _) => FSI,
++        (false, false) => '\u{2066}',
++        (false, true) => '\u{2067}',
++    };
++    let embed = if is_rtl { '\u{202B}' } else { '\u{202A}' };
++    let over = if is_rtl { '\u{202E}' } else { '\u{202D}' };
++    Some(match style.clone_unicode_bidi() {
++        UnicodeBidi::Normal => return None,
++        UnicodeBidi::Embed => (embed.into(), PDF),
++        UnicodeBidi::Isolate => (isolate.into(), PDI),
++        UnicodeBidi::BidiOverride => (over.into(), PDF),
++        UnicodeBidi::IsolateOverride => ([isolate, over].iter().collect(), "\u{202C}\u{2069}"),
++        UnicodeBidi::Plaintext => (FSI.into(), PDI),
++    })
++}
 diff --git a/packages/blitz-dom/src/layout/inline/layout.rs b/packages/blitz-dom/src/layout/inline/layout.rs
 index e083856..133a293 100644
 --- a/packages/blitz-dom/src/layout/inline/layout.rs
@@ -6761,10 +6838,23 @@ index f92d732..49a3726 100644
      }
  
 diff --git a/packages/parley_web/src/builder.rs b/packages/parley_web/src/builder.rs
-index 52081ce..05f8977 100644
+index 52081ce..ebf1b96 100644
 --- a/packages/parley_web/src/builder.rs
 +++ b/packages/parley_web/src/builder.rs
-@@ -190,6 +190,19 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
+@@ -172,6 +172,12 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
+             .push_generated(&mut self.runs, style, node, text, white_space);
+     }
+ 
++    /// Pushes bidi control characters, which white space collapses across.
++    pub fn push_bidi_control(&mut self, controls: &str) {
++        let style = self.current_style();
++        self.collapser.push_control(&mut self.runs, style, controls);
++    }
++
+     /// Pushes a forced line break (e.g. `<br>`) for `node`.
+     pub fn push_line_break(&mut self, node: u64) {
+         let style = self.current_style();
+@@ -190,6 +196,19 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
          index
      }
  
@@ -6785,7 +6875,7 @@ index 52081ce..05f8977 100644
      /// text, and returns that offset. It takes up no text and doesn't end a collapsible run.
      pub fn push_floated_box(&mut self, node: u64, floated_box: FloatedBox) -> usize {
 diff --git a/packages/parley_web/src/collapse.rs b/packages/parley_web/src/collapse.rs
-index 360cebf..a22c8b5 100644
+index 360cebf..d433882 100644
 --- a/packages/parley_web/src/collapse.rs
 +++ b/packages/parley_web/src/collapse.rs
 @@ -60,6 +60,8 @@ impl WhiteSpace {
@@ -6797,7 +6887,7 @@ index 360cebf..a22c8b5 100644
  fn collapsed_space(space: CollapsedSpace) -> &'static str {
      match space {
          CollapsedSpace::Space => " ",
-@@ -108,6 +110,10 @@ pub(crate) struct Collapser {
+@@ -108,6 +110,13 @@ pub(crate) struct Collapser {
      /// The collapsed text committed so far (pending white space isn't).
      text: String,
      ends_with_break: bool,
@@ -6805,10 +6895,21 @@ index 360cebf..a22c8b5 100644
 +    has_content: bool,
 +    /// Whether a block ended the line, so what comes next starts another.
 +    is_past_block: bool,
++    /// Whether the last text is a collapsed space that only edges and controls follow, which
++    /// white space after them joins.
++    is_after_space: bool,
      pending: Option<PendingWhiteSpace>,
      /// The first of the current text node's changes not yet committed.
      next_change: usize,
-@@ -182,6 +188,30 @@ impl Collapser {
+@@ -174,6 +183,7 @@ impl Collapser {
+     ) {
+         self.map.begin_node(node);
+         self.pending = None;
++        self.is_after_space = false;
+         let start = self.text.len();
+         self.map.push(UnitKind::Identity, 0, start);
+         self.text.push('\n');
+@@ -182,6 +192,30 @@ impl Collapser {
          self.map.end_node(1, self.text.len());
      }
  
@@ -6839,7 +6940,7 @@ index 360cebf..a22c8b5 100644
      pub(crate) fn push_inline_box(
          &mut self,
          runs: &mut StyleRunBuilder<'_, impl Brush>,
-@@ -189,8 +219,9 @@ impl Collapser {
+@@ -189,8 +223,9 @@ impl Collapser {
          node: u64,
          inline_box: InlineBox,
      ) -> usize {
@@ -6850,10 +6951,11 @@ index 360cebf..a22c8b5 100644
          let index = self.text.len();
          self.map.push(UnitKind::Variable, 0, index);
          self.text.push(INLINE_BOX_CHAR);
-@@ -200,10 +231,30 @@ impl Collapser {
+@@ -200,10 +235,43 @@ impl Collapser {
              ..inline_box
          });
          self.ends_with_break = false;
++        self.is_after_space = false;
 +        self.has_content = true;
          self.map.end_node(1, self.text.len());
          index
@@ -6878,23 +6980,39 @@ index 360cebf..a22c8b5 100644
 +        runs.push_inline_box(InlineBox { index, ..edge });
 +    }
 +
++    pub(crate) fn push_control(
++        &mut self,
++        runs: &mut StyleRunBuilder<'_, impl Brush>,
++        style: SpanStyle,
++        control: &str,
++    ) {
++        self.flush(runs);
++        let start = self.text.len();
++        self.text.push_str(control);
++        runs.push_style_run(style.style, start..self.text.len());
++    }
++
      pub(crate) fn push_out_of_flow_box(&mut self, node: u64) -> usize {
          self.map.begin_node(node);
          let index = self.text.len();
-@@ -345,7 +396,7 @@ impl Collapser {
+@@ -345,9 +413,10 @@ impl Collapser {
          let Some(pending) = self.pending.take() else {
              return;
          };
 -        if self.text.is_empty() || self.ends_with_break {
-+        if !self.has_content || self.ends_with_break || self.is_past_block {
++        if !self.has_content || self.ends_with_break || self.is_past_block || self.is_after_space {
              return;
          }
++        self.is_after_space = true;
          let start = self.text.len();
-@@ -371,6 +422,8 @@ impl Collapser {
+         self.text.push_str(pending.space);
+         let range = start..self.text.len();
+@@ -371,6 +440,9 @@ impl Collapser {
          range: Range<usize>,
          exact: UnitKind,
      ) {
 +        self.has_content = true;
++        self.is_after_space = false;
 +        self.end_block(runs, style);
          let (base, start) = (self.text.len(), range.start);
          let layout = |at: usize| base + at - start;
