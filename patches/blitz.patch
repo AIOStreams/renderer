@@ -5321,7 +5321,7 @@ index 448797a..e7a8f22 100644
  fn build_custom_widget_scenes(
      custom_widget_scenes: &mut CustomWidgetSceneMap,
 diff --git a/packages/blitz-paint/src/render.rs b/packages/blitz-paint/src/render.rs
-index fa8956d..a9fcae8 100644
+index fa8956d..88f33d3 100644
 --- a/packages/blitz-paint/src/render.rs
 +++ b/packages/blitz-paint/src/render.rs
 @@ -20,14 +20,18 @@ use crate::layers::LayerManager;
@@ -6206,14 +6206,16 @@ index fa8956d..a9fcae8 100644
  
              // Render text selection highlight (if any) using cached selection ranges
              if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
-@@ -1072,24 +1512,180 @@ impl ElementCx<'_, '_> {
+@@ -1072,24 +1512,182 @@ impl ElementCx<'_, '_> {
                  );
              }
  
 +            let is_clipped = !matches!(self.style.get_box().overflow_x, Overflow::Visible);
 +            let overflow = &self.style.get_text().text_overflow.second;
 +            let cut = crate::text::LineCut {
-+                width: self.frame.content_box().width() as f32,
++                // Rounded to whole pixels, a box sized to its text can come out narrower than it.
++                width: (self.node.unrounded_layout().content_box_width() as f64 * self.scale)
++                    as f32,
 +                cuts_long: is_clipped && matches!(overflow, TextOverflowSide::Ellipsis),
 +                last: limit.map(|limit| limit - 1),
 +            };
@@ -6388,7 +6390,7 @@ index fa8956d..a9fcae8 100644
      fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
          // Render the text in text inputs
          if let Some(input_data) = self.text_input {
-@@ -1148,16 +1744,25 @@ impl ElementCx<'_, '_> {
+@@ -1148,16 +1746,25 @@ impl ElementCx<'_, '_> {
              }
  
              // Render text
@@ -6416,7 +6418,7 @@ index fa8956d..a9fcae8 100644
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1218,6 +1823,7 @@ impl ElementCx<'_, '_> {
+@@ -1218,6 +1825,7 @@ impl ElementCx<'_, '_> {
                      scale: self.scale,
                      brush_override: None,
                      hint: self.visual_zoom == 1.0,
@@ -6424,7 +6426,7 @@ index fa8956d..a9fcae8 100644
                  },
                  self.node.id,
                  &mut draw_text_context,
-@@ -1225,6 +1831,61 @@ impl ElementCx<'_, '_> {
+@@ -1225,6 +1833,61 @@ impl ElementCx<'_, '_> {
          }
      }
  
@@ -6486,7 +6488,7 @@ index fa8956d..a9fcae8 100644
      fn draw_children(
          &self,
          scene: &mut impl PaintScene,
-@@ -1234,37 +1895,33 @@ impl ElementCx<'_, '_> {
+@@ -1234,37 +1897,33 @@ impl ElementCx<'_, '_> {
          // Negative z_index hoisted nodes
  
          if let Some(hoisted) = &self.node.stacking_context {
@@ -6543,7 +6545,7 @@ index fa8956d..a9fcae8 100644
                  } else if let Some(offset) = child.lifted_paint_offset(self.node.id) {
                      parent_style_transform.pre_translate(kurbo::Vec2 {
                          x: offset.x as f64 * self.scale,
-@@ -1273,24 +1930,18 @@ impl ElementCx<'_, '_> {
+@@ -1273,24 +1932,18 @@ impl ElementCx<'_, '_> {
                  } else {
                      parent_style_transform
                  };
@@ -6574,7 +6576,7 @@ index fa8956d..a9fcae8 100644
              }
          }
      }
-@@ -1349,6 +2000,7 @@ impl ElementCx<'_, '_> {
+@@ -1349,6 +2002,7 @@ impl ElementCx<'_, '_> {
          // An inline `<svg>`'s `transform` attribute is applied inside the tree, so its
          // viewport clip is left to `overflow`.
          if self.node.data.is_element_with_tag_name(&local_name!("svg")) {
@@ -6582,7 +6584,7 @@ index fa8956d..a9fcae8 100644
              self.with_replaced_content_clip(
                  scene,
                  container_size,
-@@ -1359,6 +2011,7 @@ impl ElementCx<'_, '_> {
+@@ -1359,6 +2013,7 @@ impl ElementCx<'_, '_> {
                      self.draw_svg_image(scene, &svg.tree, transform);
                  },
              );
@@ -6590,7 +6592,7 @@ index fa8956d..a9fcae8 100644
              return;
          }
  
-@@ -1588,6 +2241,17 @@ fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64) -> CssBo
+@@ -1588,6 +2243,17 @@ fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64) -> CssBo
  /// that f32 path coordinates keep the clipped edges exact.
  const UNCLIPPED_REACH: f64 = 1.0e6;
  
