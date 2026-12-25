@@ -4,12 +4,14 @@
 #import <EGL/eglext.h>
 #import <EGL/eglext_angle.h>
 #include <stdio.h>
+#include <string.h>
 
 @implementation AngleSurface {
   CAMetalLayer *_layer;
   EGLDisplay _display;
   EGLConfig _config;
   EGLContext _context;
+  BOOL _es2;
   EGLSurface _surface;
   char _problem[64];
 }
@@ -38,6 +40,7 @@
     for (EGLint version = 3; version >= 2 && !_context; version--) {
       const EGLint asked[] = {EGL_CONTEXT_CLIENT_VERSION, version, EGL_NONE};
       _context = eglCreateContext(_display, _config, EGL_NO_CONTEXT, asked);
+      if (_context) _es2 = version == 2;
     }
     if (!_context) return [self failed:"no context"];
   }
@@ -59,6 +62,13 @@
 }
 
 - (const void *)functionNamed:(const char *)name {
+  // ANGLE exposes the ES 3 entry points even on ES 2, where only the OES ones work.
+  if (_es2) {
+    if (!strcmp(name, "glGenVertexArrays")) name = "glGenVertexArraysOES";
+    else if (!strcmp(name, "glBindVertexArray")) name = "glBindVertexArrayOES";
+    else if (!strcmp(name, "glDeleteVertexArrays")) name = "glDeleteVertexArraysOES";
+    else if (!strcmp(name, "glIsVertexArray")) name = "glIsVertexArrayOES";
+  }
   return (const void *)eglGetProcAddress(name);
 }
 
