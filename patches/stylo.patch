@@ -266,6 +266,40 @@ index 0a898f0..271b494 100644
              std::ptr::from_ref(outer_dependency),
              host,
              invalidation.kind,
+diff --git a/style/matching.rs b/style/matching.rs
+index 1d255ea..3ed929f 100644
+--- a/style/matching.rs
++++ b/style/matching.rs
+@@ -685,6 +685,15 @@ trait PrivateMatchMethods: TElement {
+             .remove(&key)
+             .unwrap_or_default();
+ 
++        // Before animations change, so the before-change style has the ones the after-change
++        // style was matched with.
++        animation_set.update_transitions_for_new_style(
++            might_need_transitions_update,
++            &shared_context,
++            old_values.as_ref(),
++            after_change_style.as_ref().unwrap_or(new_values),
++        );
++
+         // Starting animations is expensive, because we have to recalculate the style
+         // for all the keyframes. We only want to do this if we think that there's a
+         // chance that the animations really changed.
+@@ -704,13 +713,6 @@ trait PrivateMatchMethods: TElement {
+             );
+         }
+ 
+-        animation_set.update_transitions_for_new_style(
+-            might_need_transitions_update,
+-            &shared_context,
+-            old_values.as_ref(),
+-            after_change_style.as_ref().unwrap_or(new_values),
+-        );
+-
+         // This should change the computed values in the style, so we don't need
+         // to mark this set as dirty.
+         animation_set
 diff --git a/style/properties/helpers/animated_properties.mako.rs b/style/properties/helpers/animated_properties.mako.rs
 index 58cc911..399b34d 100644
 --- a/style/properties/helpers/animated_properties.mako.rs
