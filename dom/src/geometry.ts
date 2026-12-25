@@ -108,12 +108,14 @@ function shiftTo(where: string, part: Span, view: Span): number {
   return Math.abs(start) < Math.abs(end) ? start : end;
 }
 
-/** Scrolls every box around an element, from the innermost out. */
+/** Scrolls every box around an element, from the innermost out, stopping at a fixed one. */
 export function scrollIntoView(element: Element, options?: boolean | IntoViewOptions): void {
   const { block = 'start', inline = 'nearest' } = typeof options === 'object' ? options : { block: options === false ? 'end' : 'start' };
-  for (let box = element.parentElement; box; box = box.parentElement) {
+  const styleOf = (box: Element, property: string) => host.computedStyle(numberOf(box), property);
+  for (let inner = element, box = element.parentElement; box; inner = box, box = box.parentElement) {
+    if (styleOf(inner, 'position') === 'fixed') break;
     const isPage = !box.parentElement;
-    const overflow = isPage ? '' : host.computedStyle(numberOf(box), 'overflow-x') + host.computedStyle(numberOf(box), 'overflow-y');
+    const overflow = isPage ? '' : styleOf(box, 'overflow-x') + styleOf(box, 'overflow-y');
     if (!isPage && /^(visible|clip)+$/.test(overflow)) continue;
     const view = isPage ? new DOMRect(0, 0, WIDTH, HEIGHT) : rectOf(box);
     const rect = rectOf(element);
