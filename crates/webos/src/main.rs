@@ -16,6 +16,8 @@
 //! - `{"type":"video-bind","mediaId":…,"paused":…}` tells of a load the pipeline completed, which webOS 4 and older
 //!   show only once it is bound to the window, and with a null `mediaId` ends a bind under way.
 //! - `{"type":"loopback","url":…}` is answered with `{"type":"loopback","url":…}`, where the TV's player can fetch it.
+//!   With `"files":[{"name":…,"kind":…,"text"|"bytes"|"parts":…}]` instead, the answer is the folder they are served in.
+//!   A file of `parts`, each an address and the track number its fragments get, is fetched and joined as it is asked for.
 //! - `{"type":"crash-report"}` is answered with the last run's `at`, `cause` and `log` where it ended without quitting,
 //!   until `{"type":"crash-seen","at":…}`.
 #[cfg(target_os = "linux")]
@@ -30,7 +32,9 @@ fn main() {}
 mod run {
     extern crate emutls;
 
-    use browser::{App, Field, Fling, Folder, Handle, Hole, Preferences, Setup, Shape};
+    use browser::{
+        App, Client, Field, Fling, Folder, Handle, Hole, Preferences, Request, Setup, Shape,
+    };
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::ffi::CString;
@@ -39,11 +43,15 @@ mod run {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
     use webos::luna::{self, Subscription};
-    use webos::{Keyboard, Loopback, Runs, Tasks, Tv, VideoPlane, quit};
+    use webos::{
+        Content, Fetch, File, Keyboard, Loopback, Part, Runs, Tasks, Tv, VideoPlane, quit,
+    };
 
     const OS_INFO: &str = "/var/run/nyx/os_info.json";
     const DEVELOPER: &str = "/media/developer/temp";
     const TOAST: &str = "luna://com.webos.notification/createToast";
+    const USER_AGENT: &str =
+        "Mozilla/5.0 (Web0S; Linux) AppleWebKit/537.36 (KHTML, like Gecko) AIOStreams";
     const LOG_TAIL_LINES: usize = 80;
 
     type Started = Arc<OnceLock<Handle>>;
@@ -187,14 +195,30 @@ mod run {
         }
 
         fn serve(&self, message: &Value) {
-            let url = message["url"].as_str().unwrap_or_default();
             let mut loopback = self.loopback.lock().unwrap();
             if loopback.is_none() {
-                match Loopback::open() {
+                // As the page's own requests go, since some links play only from the address that asked for them.
+                let client = Client::new(USER_AGENT);
+                let fetch: Fetch = Arc::new(move |url| {
+                    let request = Request {
+                        method: "GET".into(),
+                        url: url.into(),
+                        headers: String::new(),
+                        body: Vec::new(),
+                    };
+                    client.send(&request).map(|r| (r.status, r.body))
+                });
+                match Loopback::open(fetch) {
                     Ok(opened) => *loopback = Some(opened),
                     Err(error) => log::warn!("no loopback: {error}"),
                 }
             }
+            if let Some(files) = message["files"].as_array() {
+                let files = files.iter().map(file).collect();
+                let folder = loopback.as_mut().map(|loopback| loopback.serve(files));
+                return post(&self.page, json!({ "type": "loopback", "url": folder }));
+            }
+            let url = message["url"].as_str().unwrap_or_default();
             let url = match loopback.as_mut() {
                 Some(loopback) => loopback.playable(url),
                 None => url.to_string(),
@@ -261,6 +285,27 @@ mod run {
                 Ok(bus) => bus.call(TOAST, &toast.to_string(), |_| quit()),
                 Err(_) => quit(),
             }
+        }
+    }
+
+    fn file(message: &Value) -> File {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        let content = if let Some(parts) = message["parts"].as_array() {
+            let part = |part: &Value| Part {
+                url: text(&part["url"]),
+                track: part["track"].as_u64().map(|track| track as u32),
+            };
+            Content::Parts(parts.iter().map(part).collect())
+        } else if let Some(bytes) = message["bytes"].as_array() {
+            let byte = |byte: &Value| byte.as_u64().unwrap_or_default() as u8;
+            Content::Bytes(bytes.iter().map(byte).collect())
+        } else {
+            Content::Bytes(text(&message["text"]).into_bytes())
+        };
+        File {
+            name: text(&message["name"]),
+            kind: text(&message["kind"]),
+            content,
         }
     }
 
@@ -371,9 +416,7 @@ mod run {
             address: page_info["address"].as_str().unwrap_or_default().into(),
             start_script,
             port: page_info["port"].as_str().unwrap_or_default().into(),
-            user_agent:
-                "Mozilla/5.0 (Web0S; Linux) AppleWebKit/537.36 (KHTML, like Gecko) AIOStreams"
-                    .into(),
+            user_agent: USER_AGENT.into(),
             language,
             cache: data.join("cache"),
             picture_cache_bytes: 64 << 20,

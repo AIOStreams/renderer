@@ -26,6 +26,7 @@ use document::Pace;
 pub use document::{Phase, Pointer, Preferences, Shape};
 pub use fields::{Area, Edit, Field, Other};
 pub use folder::Folder;
+pub use net::{Client, Request};
 pub use paint::Hole;
 use script::Script;
 use scrolls::Scrolls;

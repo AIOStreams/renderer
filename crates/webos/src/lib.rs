@@ -8,7 +8,7 @@ mod screen;
 mod sdl;
 mod video;
 
-pub use loopback::Loopback;
+pub use loopback::{Content, Fetch, File, Loopback, Part};
 pub use runs::Runs;
 pub use video::VideoPlane;
 
