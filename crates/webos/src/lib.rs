@@ -1,4 +1,5 @@
 #![cfg(target_os = "linux")]
+pub mod discovery;
 mod dl;
 mod keys;
 mod loopback;

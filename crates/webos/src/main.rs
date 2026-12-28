@@ -18,6 +18,8 @@
 //! - `{"type":"loopback","url":…}` is answered with `{"type":"loopback","url":…}`, where the TV's player can fetch it.
 //! - `{"type":"crash-report"}` is answered with the last run's `at`, `cause` and `log` where it ended without quitting,
 //!   until `{"type":"crash-seen","at":…}`.
+//! - `{"type":"find-servers"}` is answered with `{"type":"find-servers","servers":[…]}`, the Jellyfin servers on the
+//!   local network as `{"id","name","address"}`.
 #[cfg(target_os = "linux")]
 fn main() {
     run::main();
@@ -237,6 +239,14 @@ mod run {
                 "video-bind" => self.bind_video(&message),
                 "player-frame" => self.frame_video(&message),
                 "loopback" => self.serve(&message),
+                "find-servers" => {
+                    let page = self.page.clone();
+                    // Not on `tasks`, whose turns the video window waits for.
+                    std::thread::spawn(move || {
+                        let servers = webos::discovery::find_servers();
+                        post(&page, json!({ "type": "find-servers", "servers": servers }));
+                    });
+                }
                 _ => {}
             }
         }
