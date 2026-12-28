@@ -1,3 +1,5 @@
+mod app;
+
 use crate::dl::{self, Ptr};
 use serde_json::json;
 use std::collections::HashMap;
@@ -118,8 +120,12 @@ pub struct Bus {
 unsafe impl Send for Bus {}
 unsafe impl Sync for Bus {}
 
-#[derive(Clone, Copy)]
-pub struct Subscription(u32);
+pub struct Subscription(Kind);
+
+enum Kind {
+    Bus(u32),
+    App(app::Subscription),
+}
 
 static BUS: OnceLock<Result<Bus, String>> = OnceLock::new();
 
@@ -190,6 +196,9 @@ impl Bus {
     }
 
     pub fn call(&'static self, uri: &str, payload: &str, reply: impl FnMut(&str) + Send + 'static) {
+        if app::takes(uri) {
+            return app::call(uri, payload, reply);
+        }
         self.send(uri, payload, false, Box::new(reply));
     }
 
@@ -199,12 +208,19 @@ impl Bus {
         payload: &str,
         reply: impl FnMut(&str) + Send + 'static,
     ) -> Subscription {
-        Subscription(self.send(uri, payload, true, Box::new(reply)))
+        Subscription(match app::takes(uri) {
+            true => Kind::App(app::subscribe(uri, payload, reply)),
+            false => Kind::Bus(self.send(uri, payload, true, Box::new(reply))),
+        })
     }
 
     pub fn cancel(&'static self, subscription: Subscription) {
+        let id = match subscription.0 {
+            Kind::Bus(id) => id,
+            Kind::App(subscription) => return subscription.cancel(),
+        };
         self.on_bus(move |bus| {
-            let Some(call) = bus.calls.lock().unwrap().remove(&subscription.0) else {
+            let Some(call) = bus.calls.lock().unwrap().remove(&id) else {
                 return;
             };
             let cancel = bus.lib.cancel;

@@ -1,11 +1,14 @@
-//! LG's helper library, whose place on the bus goes by the app's id. In Developer Mode the names a player registers
-//! can be refused by services that take calls from this one.
+//! The bus as the app itself, through LG's helper library, whose place on the bus goes by the app's id. In Developer
+//! Mode the names a player registers can be refused by services that take calls from this one.
 use crate::dl::{self, Ptr};
 use std::cell::UnsafeCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_ulong};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+/// In Developer Mode, refused to the names the player registers on the bus.
+const POWER: &str = "luna://com.webos.service.tvpower/";
 
 type Reply = Box<dyn FnMut(&str) + Send>;
 
@@ -53,36 +56,39 @@ fn lib() -> Option<&'static Lib> {
         .ok()
 }
 
-pub fn is_here() -> bool {
-    lib().is_some()
+pub(super) fn takes(uri: &str) -> bool {
+    uri.starts_with(POWER) && lib().is_some()
 }
 
-pub struct Subscription(&'static Call);
+pub(super) struct Subscription(Option<&'static Call>);
 
 // Its reply is behind a lock, and the library alone uses the context.
 unsafe impl Send for Subscription {}
 
 impl Subscription {
-    pub fn cancel(self) {
-        self.0.is_cancelled.store(true, Ordering::Release);
-        self.0.reply.lock().unwrap().take();
+    pub(super) fn cancel(self) {
+        let Some(call) = self.0 else {
+            return;
+        };
+        call.is_cancelled.store(true, Ordering::Release);
+        call.reply.lock().unwrap().take();
         if let Some(lib) = lib() {
-            unsafe { (lib.unregister)(self.0.context.get()) };
+            unsafe { (lib.unregister)(call.context.get()) };
         }
     }
 }
 
-pub fn call(uri: &str, payload: &str, reply: impl FnMut(&str) + Send + 'static) {
+pub(super) fn call(uri: &str, payload: &str, reply: impl FnMut(&str) + Send + 'static) {
     send(uri, payload, false, Box::new(reply));
 }
 
-pub fn subscribe(
+pub(super) fn subscribe(
     uri: &str,
     payload: &str,
     reply: impl FnMut(&str) + Send + 'static,
-) -> Option<Subscription> {
-    let call = send(uri, payload, true, Box::new(reply))?;
-    Some(Subscription(unsafe { &*call }))
+) -> Subscription {
+    let call = send(uri, payload, true, Box::new(reply));
+    Subscription(call.map(|call| unsafe { &*call }))
 }
 
 fn send(uri: &str, payload: &str, is_subscription: bool, mut reply: Reply) -> Option<*mut Call> {
