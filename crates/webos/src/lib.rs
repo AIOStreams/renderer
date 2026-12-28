@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 mod dl;
+pub mod helper;
 mod keys;
 mod loopback;
 pub mod luna;

@@ -38,15 +38,22 @@ mod run {
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
-    use webos::luna::{self, Subscription};
     use webos::{Keyboard, Loopback, Runs, Tasks, Tv, VideoPlane, quit};
+    use webos::{helper, luna};
 
     const OS_INFO: &str = "/var/run/nyx/os_info.json";
     const DEVELOPER: &str = "/media/developer/temp";
     const TOAST: &str = "luna://com.webos.notification/createToast";
+    /// In Developer Mode, refused to the names the player registers on the bus.
+    const POWER: &str = "luna://com.webos.service.tvpower/";
     const LOG_TAIL_LINES: usize = 80;
 
     type Started = Arc<OnceLock<Handle>>;
+
+    enum Subscription {
+        Bus(luna::Subscription),
+        Helper(helper::Subscription),
+    }
 
     /// In the screen's pixels.
     #[derive(Default)]
@@ -93,6 +100,18 @@ mod run {
                     json!({ "type": "luna-reply", "id": id, "payload": payload }),
                 );
             };
+            let is_subscription = message["subscribe"].as_bool() == Some(true);
+            if uri.starts_with(POWER) && helper::is_here() {
+                match (is_subscription, message["id"].as_u64()) {
+                    (true, Some(id)) => {
+                        if let Some(subscription) = helper::subscribe(uri, &payload, reply) {
+                            self.keep(id, Subscription::Helper(subscription));
+                        }
+                    }
+                    _ => helper::call(uri, &payload, reply),
+                }
+                return;
+            }
             let bus = match luna::open(&self.bus_names) {
                 Ok(bus) => bus,
                 Err(error) => {
@@ -100,15 +119,19 @@ mod run {
                     return reply(&failure.to_string());
                 }
             };
-            match (message["subscribe"].as_bool(), message["id"].as_u64()) {
-                (Some(true), Some(id)) => {
+            match (is_subscription, message["id"].as_u64()) {
+                (true, Some(id)) => {
                     let subscription = bus.subscribe(uri, &payload, reply);
-                    let ended = self.subscriptions.lock().unwrap().insert(id, subscription);
-                    if let Some(ended) = ended {
-                        bus.cancel(ended);
-                    }
+                    self.keep(id, Subscription::Bus(subscription));
                 }
                 _ => bus.call(uri, &payload, reply),
+            }
+        }
+
+        fn keep(&self, id: u64, subscription: Subscription) {
+            let ended = self.subscriptions.lock().unwrap().insert(id, subscription);
+            if let Some(ended) = ended {
+                self.end(ended);
             }
         }
 
@@ -116,9 +139,20 @@ mod run {
             let Some(id) = message["id"].as_u64() else {
                 return;
             };
-            let subscription = self.subscriptions.lock().unwrap().remove(&id);
-            if let (Some(subscription), Ok(bus)) = (subscription, luna::open(&self.bus_names)) {
-                bus.cancel(subscription);
+            let ended = self.subscriptions.lock().unwrap().remove(&id);
+            if let Some(ended) = ended {
+                self.end(ended);
+            }
+        }
+
+        fn end(&self, subscription: Subscription) {
+            match subscription {
+                Subscription::Helper(subscription) => subscription.cancel(),
+                Subscription::Bus(subscription) => {
+                    if let Ok(bus) = luna::open(&self.bus_names) {
+                        bus.cancel(subscription);
+                    }
+                }
             }
         }
 
