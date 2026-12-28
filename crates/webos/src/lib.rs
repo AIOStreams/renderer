@@ -19,9 +19,16 @@ use std::ffi::{CStr, CString};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const WHEEL_STEP: f32 = 120.0;
+const CURSOR_SHOW: i32 = 484;
 const CURSOR_HIDE: i32 = 485;
+/// A hand holding the remote is never still, so a cursor put away by an arrow key comes back for a movement of
+/// this many pixels, begun after the key has settled and not broken off for longer than the pause.
+const CURSOR_WAKES_AFTER: f32 = 40.0;
+const CURSOR_SETTLES: Duration = Duration::from_millis(350);
+const CURSOR_PAUSE: Duration = Duration::from_millis(300);
 /// What LG's keyboard covers of the screen's bottom, which SDL doesn't say.
 const KEYBOARD_SHARE: f32 = 0.41;
 const KEYBOARD_CHECK_MS: i32 = 32;
@@ -178,6 +185,7 @@ impl Tv {
         });
         let mut held = HashMap::new();
         let mut mouse = Mouse::default();
+        let mut cursor = Cursor::new();
         let mut event = sdl::Event::new(0);
         let has_keyboard = unsafe { sdl::SDL_HasScreenKeyboardSupport() != 0 };
         loop {
@@ -217,6 +225,16 @@ impl Tv {
                         page.pointer(mouse.input(Phase::Leave));
                         continue;
                     }
+                    if key.scancode == CURSOR_SHOW {
+                        if event.kind == sdl::KEYDOWN {
+                            cursor.shown_by_tv();
+                        }
+                        continue;
+                    }
+                    let is_moving_focus = matches!(key.scancode, 40 | 79..=82);
+                    if event.kind == sdl::KEYDOWN && is_moving_focus && cursor.put_away() {
+                        page.pointer(mouse.input(Phase::Leave));
+                    }
                     let repeats = repeats_of(&mut held, key);
                     let is_typing = self.is_typing.load(Ordering::Relaxed);
                     let is_typed = is_typing && key.sym >= 0x20 && key.sym < 0x7F;
@@ -227,6 +245,9 @@ impl Tv {
                 sdl::MOUSEMOTION => {
                     let motion = unsafe { event.get::<sdl::MouseMotionEvent>() };
                     (mouse.x, mouse.y) = (motion.x as f32, motion.y as f32);
+                    if !cursor.wakes(mouse.x, mouse.y) {
+                        continue;
+                    }
                     page.pointer(mouse.input(Phase::Move));
                 }
                 sdl::MOUSEBUTTONDOWN | sdl::MOUSEBUTTONUP => {
@@ -240,6 +261,9 @@ impl Tv {
                         _ => continue,
                     };
                     let is_down = event.kind == sdl::MOUSEBUTTONDOWN;
+                    if is_down && cursor.bring_back() {
+                        page.pointer(mouse.input(Phase::Move));
+                    }
                     mouse.buttons = if is_down {
                         mouse.buttons | bit
                     } else {
@@ -248,6 +272,9 @@ impl Tv {
                     page.pointer(mouse.input(if is_down { Phase::Down } else { Phase::Up }));
                 }
                 sdl::MOUSEWHEEL => {
+                    if cursor.bring_back() {
+                        page.pointer(mouse.input(Phase::Move));
+                    }
                     let wheel = unsafe { event.get::<sdl::MouseWheelEvent>() };
                     let turned = if wheel.direction == 1 { -1.0 } else { 1.0 };
                     page.wheel(Wheel {
@@ -281,6 +308,87 @@ impl Drop for Tv {
             sdl::SDL_DestroyWindow(self.window);
             sdl::SDL_Quit();
         }
+    }
+}
+
+struct Cursor {
+    /// Not in every TV's SDL.
+    show: Option<unsafe extern "C" fn(i32) -> i32>,
+    away: Option<Away>,
+}
+
+struct Away {
+    since: Instant,
+    /// Where the movement under way began, and when it last went on.
+    movement: Option<(f32, f32, Instant)>,
+}
+
+impl Cursor {
+    fn new() -> Self {
+        let show = dl::open(&[c"libSDL2-2.0.so.0"])
+            .and_then(|sdl| unsafe { dl::function(sdl, c"SDL_webOSCursorVisibility") })
+            .ok();
+        Self { show, away: None }
+    }
+
+    /// Whether it was out until now. Without the TV's call for it, it stays out until the TV hides it.
+    fn put_away(&mut self) -> bool {
+        let Some(show) = self.show else {
+            return false;
+        };
+        unsafe { show(0) };
+        let away = Away {
+            since: Instant::now(),
+            movement: None,
+        };
+        self.away.replace(away).is_none()
+    }
+
+    /// The TV may put its cursor back out for the shake of the key press itself. Later on it is a hand on the
+    /// remote: hidden again, the cursor would send no movement to come back for.
+    fn shown_by_tv(&mut self) {
+        let Some(since) = self.away.as_ref().map(|away| away.since.elapsed()) else {
+            return;
+        };
+        if let Some(show) = self.show {
+            unsafe { show((since >= CURSOR_SETTLES).into()) };
+        }
+    }
+
+    /// Whether the cursor is out as it moves here.
+    fn wakes(&mut self, x: f32, y: f32) -> bool {
+        let Some(away) = &mut self.away else {
+            return true;
+        };
+        if !away.moves(x, y, Instant::now()) {
+            return false;
+        }
+        self.bring_back()
+    }
+
+    /// Whether it was away.
+    fn bring_back(&mut self) -> bool {
+        if self.away.take().is_none() {
+            return false;
+        }
+        if let Some(show) = self.show {
+            unsafe { show(1) };
+        }
+        true
+    }
+}
+
+impl Away {
+    fn moves(&mut self, x: f32, y: f32, now: Instant) -> bool {
+        if now.duration_since(self.since) < CURSOR_SETTLES {
+            return false;
+        }
+        let (from_x, from_y) = match self.movement {
+            Some((x, y, last)) if now.duration_since(last) <= CURSOR_PAUSE => (x, y),
+            _ => (x, y),
+        };
+        self.movement = Some((from_x, from_y, now));
+        (x - from_x).hypot(y - from_y) >= CURSOR_WAKES_AFTER
     }
 }
 
