@@ -195,8 +195,8 @@ impl Shown {
                 section(c"idle", || from.recv_timeout(rest))
             };
             match order {
-                // All there are, as each frame waits for the screen: a finger's movements come as often, and the
-                // page's next recording would wait behind them.
+                // Every waiting order before drawing: a draw waits for the screen, so taking one a frame would queue
+                // the page's next recording behind a finger's moves.
                 Ok(order) => {
                     self.take(order);
                     while let Ok(order) = from.try_recv() {
