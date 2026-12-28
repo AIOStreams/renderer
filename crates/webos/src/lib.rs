@@ -384,7 +384,9 @@ impl Away {
             return false;
         }
         let (from_x, from_y) = match self.movement {
-            Some((x, y, last)) if now.duration_since(last) <= CURSOR_PAUSE => (x, y),
+            Some((from_x, from_y, last)) if now.duration_since(last) <= CURSOR_PAUSE => {
+                (from_x, from_y)
+            }
             _ => (x, y),
         };
         self.movement = Some((from_x, from_y, now));
