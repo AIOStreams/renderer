@@ -247,7 +247,7 @@ static void logLine(int level, const char *line) {
 - (void)keyboardMoved:(NSNotification *)note {
   CGRect frame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
   CGRect covered = CGRectIntersection(self.bounds, [self convertRect:frame fromCoordinateSpace:UIScreen.mainScreen.coordinateSpace]);
-  _keyboard = CGRectIsNull(covered) ? 0 : CGRectGetMaxY(self.bounds) - CGRectGetMinY(covered);
+  _keyboard = CGRectIsEmpty(covered) ? 0 : CGRectGetMaxY(self.bounds) - CGRectGetMinY(covered);
   [self reshape];
 }
 #endif
