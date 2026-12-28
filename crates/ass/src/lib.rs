@@ -29,7 +29,8 @@ pub enum Override {
     None,
     /// Only scaled to the user's size.
     Scale,
-    /// The user's font, size, colours and border in place of the script's.
+    /// The user's font, size, colours, bold and border in place of the script's. As with mpv's `force`, the
+    /// script's styles also lose their italics, though tags in the lines still apply.
     Force,
 }
 
@@ -376,6 +377,7 @@ unsafe fn override_style(renderer: *mut sys::Renderer, how: Override, style: &St
         bits |= sys::OVERRIDE_BIT_FONT_NAME
             | sys::OVERRIDE_BIT_FONT_SIZE_FIELDS
             | sys::OVERRIDE_BIT_COLORS
+            | sys::OVERRIDE_BIT_ATTRIBUTES
             | sys::OVERRIDE_BIT_BORDER
             | sys::OVERRIDE_BIT_BLUR;
     }

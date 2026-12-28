@@ -57,6 +57,7 @@ pub const OVERRIDE_BIT_SELECTIVE_FONT_SCALE: c_int = 1 << 1;
 pub const OVERRIDE_BIT_FONT_SIZE_FIELDS: c_int = 1 << 2;
 pub const OVERRIDE_BIT_FONT_NAME: c_int = 1 << 3;
 pub const OVERRIDE_BIT_COLORS: c_int = 1 << 4;
+pub const OVERRIDE_BIT_ATTRIBUTES: c_int = 1 << 5;
 pub const OVERRIDE_BIT_BORDER: c_int = 1 << 6;
 pub const OVERRIDE_BIT_BLUR: c_int = 1 << 11;
 
