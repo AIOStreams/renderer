@@ -128,6 +128,10 @@ interface Host {
   /** `deflate`, `deflate-raw` or `gzip`. None for data that doesn't unpack. */
   inflate(format: string, data: Uint8Array): Uint8Array | undefined;
   random(count: number): Uint8Array;
+  /** By WebCrypto's name for the hash; none for another. */
+  digest(hash: string, data: Uint8Array): Uint8Array | undefined;
+  /** `length` bytes of PBKDF2 with the HMAC of `hash`; none for another hash or no iterations. */
+  pbkdf2(hash: string, secret: Uint8Array, salt: Uint8Array, iterations: number, length: number): Uint8Array | undefined;
   parseUrl(url: string, base?: string): string | undefined;
   changeUrl(url: string, part: string, value: string): string | undefined;
 

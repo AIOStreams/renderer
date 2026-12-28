@@ -125,7 +125,64 @@ function describe(value: unknown): string {
 const logAs = (level: string) => (...all: unknown[]) => host.log(`${level}: ${all.map(describe).join(' ').slice(0, 1200)}`);
 const ignore = () => undefined;
 
+type Bytes = ArrayBuffer | ArrayBufferView;
+type Algorithm = string | { name?: string };
+
+const HASHES = ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'];
+
+/** Its name as `among` spells it, matched without case as WebCrypto's are. */
+function algorithm(given: unknown, among: string[]): string | undefined {
+  const name = typeof given === 'string' ? given : (given as { name?: unknown } | null)?.name;
+  return typeof name === 'string' ? among.find((known) => known.toLowerCase() === name.toLowerCase()) : undefined;
+}
+
+const unsupported = () => new DOMException('The algorithm is not supported.', 'NotSupportedError');
+
+class CryptoKey {
+  readonly type = 'secret';
+  readonly extractable = false;
+  constructor(
+    readonly algorithm: { name: string },
+    readonly usages: string[],
+  ) {}
+}
+const secrets = new WeakMap<CryptoKey, Uint8Array>();
+
+/** Digests and PBKDF2. The rest rejects as an algorithm a browser lacks does, so libraries use their own code. */
+const subtle = {
+  async digest(hash: Algorithm, bytes: Bytes) {
+    const name = algorithm(hash, HASHES);
+    const out = name && host.digest(name, data.bytesOf(bytes));
+    if (!out) throw unsupported();
+    return out.slice().buffer;
+  },
+  async importKey(format: string, bytes: Bytes, kind: Algorithm, extractable: boolean, usages: string[]) {
+    if (format !== 'raw' || algorithm(kind, ['PBKDF2']) !== 'PBKDF2') throw unsupported();
+    if (extractable) throw new DOMException('A PBKDF2 key cannot be extractable.', 'SyntaxError');
+    const key = new CryptoKey({ name: 'PBKDF2' }, [...usages]);
+    secrets.set(key, data.bytesOf(bytes).slice());
+    return key;
+  },
+  async deriveBits(params: { name?: string; hash?: Algorithm; salt?: Bytes; iterations?: number }, key: CryptoKey, length: number) {
+    const secret = secrets.get(key);
+    if (algorithm(params, ['PBKDF2']) !== 'PBKDF2' || !secret) throw unsupported();
+    if (!key.usages.includes('deriveBits')) throw new DOMException('The key cannot derive bits.', 'InvalidAccessError');
+    if (!length || length % 8 || !params.iterations) throw new DOMException('PBKDF2 needs iterations and whole bytes.', 'OperationError');
+    const hash = algorithm(params.hash, HASHES);
+    const out = hash && host.pbkdf2(hash, secret, data.bytesOf(params.salt), params.iterations, length / 8);
+    if (!out) throw unsupported();
+    return out.slice().buffer;
+  },
+  ...Object.fromEntries(
+    ['encrypt', 'decrypt', 'sign', 'verify', 'generateKey', 'deriveKey', 'exportKey', 'wrapKey', 'unwrapKey'].map((name) => [
+      name,
+      () => Promise.reject(unsupported()),
+    ]),
+  ),
+};
+
 const crypto = {
+  subtle,
   getRandomValues<T extends ArrayBufferView>(into: T): T {
     data.bytesOf(into).set(host.random(into.byteLength));
     return into;

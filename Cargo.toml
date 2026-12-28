@@ -20,6 +20,7 @@ paint = { path = "crates/paint" }
 script = { path = "crates/script" }
 subtitles = { path = "crates/subtitles" }
 anyrender = "0.16"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 blitz-dom = { path = "sources/blitz/packages/blitz-dom", default-features = false, features = ["svg", "woff", "autofocus", "floats"] }
 blitz-html = { path = "sources/blitz/packages/blitz-html" }
 blitz-paint = { path = "sources/blitz/packages/blitz-paint", default-features = false, features = ["svg"] }

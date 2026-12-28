@@ -16,6 +16,7 @@ libass = ["paint/subtitles", "dep:subtitles"]
 
 [dependencies]
 subtitles = { workspace = true, optional = true }
+aws-lc-rs.workspace = true
 document.workspace = true
 paint.workspace = true
 script.workspace = true

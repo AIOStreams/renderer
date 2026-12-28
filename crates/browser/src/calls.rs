@@ -5,6 +5,7 @@ use crate::net::Request;
 use crate::page::{Page, with};
 use crate::pictures::Loaded;
 use crate::saved::Job;
+use aws_lc_rs::{digest, pbkdf2};
 #[cfg(feature = "libass")]
 use document::FontSource;
 use document::{Shown, Span};
@@ -13,6 +14,7 @@ use script::{Arg, Call, RawCall};
 use std::ffi::c_int;
 use std::fs::File;
 use std::io::{Read, Write};
+use std::num::NonZeroU32;
 use std::path::Path;
 #[cfg(feature = "libass")]
 use subtitles::{Face, Order, Override, Style};
@@ -221,6 +223,12 @@ pub const ALL: &[(&str, Handler)] = &[
         c.give_text(&String::from_utf8_lossy(c.bytes(0)))
     }),
     ("inflate", inflate),
+    ("digest", |_, c| {
+        if let Some((hash, _)) = hash(c.text(0)) {
+            c.give_bytes(digest::digest(hash, c.bytes(1)).as_ref());
+        }
+    }),
+    ("pbkdf2", derive_bits),
     ("random", random),
     ("parseUrl", parse_url),
     ("changeUrl", change_url),
@@ -354,6 +362,28 @@ fn inflate(_: &mut Page, call: &Call) {
     if read.is_ok() {
         call.give_bytes(&out);
     }
+}
+
+/// A hash by its WebCrypto name, with the HMAC of it that PBKDF2 runs.
+fn hash(name: &str) -> Option<(&'static digest::Algorithm, pbkdf2::Algorithm)> {
+    Some(match name {
+        "SHA-1" => (&digest::SHA1_FOR_LEGACY_USE_ONLY, pbkdf2::PBKDF2_HMAC_SHA1),
+        "SHA-256" => (&digest::SHA256, pbkdf2::PBKDF2_HMAC_SHA256),
+        "SHA-384" => (&digest::SHA384, pbkdf2::PBKDF2_HMAC_SHA384),
+        "SHA-512" => (&digest::SHA512, pbkdf2::PBKDF2_HMAC_SHA512),
+        _ => return None,
+    })
+}
+
+fn derive_bits(_: &mut Page, call: &Call) {
+    let (Some((_, hmac)), Some(iterations)) =
+        (hash(call.text(0)), NonZeroU32::new(call.number(3) as u32))
+    else {
+        return;
+    };
+    let mut bytes = vec![0; call.number(4) as usize];
+    pbkdf2::derive(hmac, iterations, call.bytes(2), call.bytes(1), &mut bytes);
+    call.give_bytes(&bytes);
 }
 
 fn read(page: &mut Page, call: &Call) {
