@@ -25,6 +25,12 @@ const NAMED: &[(i32, &str, u32)] = &[
     (261, "MediaPlay", 415),
     (285, "MediaRewind", 412),
     (286, "MediaFastForward", 417),
+    // LG's own SDL numbers these apart, with no keycode.
+    (300, "ChannelUp", 33),
+    (301, "ChannelDown", 34),
+    (450, "MediaPlay", 415),
+    (451, "MediaFastForward", 417),
+    (452, "MediaRewind", 412),
     (480, "ChannelUp", 33),
     (481, "ChannelDown", 34),
     (482, "GoBack", 461),
