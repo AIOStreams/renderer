@@ -29,8 +29,8 @@ pub enum Override {
     None,
     /// Only scaled to the user's size.
     Scale,
-    /// The user's font, size, colours, bold and border in place of the script's. As with mpv's `force`, the
-    /// script's styles also lose their italics, though tags in the lines still apply.
+    /// The user's font, size, colours, bold and border in place of the script's, whose styles lose their italics too.
+    /// Tags in the lines still apply.
     Force,
 }
 

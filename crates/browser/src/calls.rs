@@ -364,7 +364,6 @@ fn inflate(_: &mut Page, call: &Call) {
     }
 }
 
-/// A hash by its WebCrypto name, with the HMAC of it that PBKDF2 runs.
 fn hash(name: &str) -> Option<(&'static digest::Algorithm, pbkdf2::Algorithm)> {
     Some(match name {
         "SHA-1" => (&digest::SHA1_FOR_LEGACY_USE_ONLY, pbkdf2::PBKDF2_HMAC_SHA1),

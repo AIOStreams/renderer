@@ -1,4 +1,3 @@
-//! Jellyfin's discovery: servers answer a broadcast on UDP 7359 with where they are.
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, UdpSocket};
@@ -8,7 +7,6 @@ const PORT: u16 = 7359;
 const QUESTION: &[u8] = b"who is JellyfinServer?";
 const LISTEN: Duration = Duration::from_secs(2);
 
-/// Each as `{"id","name","address"}`, after listening for them. A TV is on one network, which the broadcast reaches.
 pub fn find_servers() -> Vec<Value> {
     let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else {
         return Vec::new();

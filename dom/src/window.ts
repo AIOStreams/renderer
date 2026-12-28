@@ -130,7 +130,6 @@ type Algorithm = string | { name?: string };
 
 const HASHES = ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'];
 
-/** Its name as `among` spells it, matched without case as WebCrypto's are. */
 function algorithm(given: unknown, among: string[]): string | undefined {
   const name = typeof given === 'string' ? given : (given as { name?: unknown } | null)?.name;
   return typeof name === 'string' ? among.find((known) => known.toLowerCase() === name.toLowerCase()) : undefined;
@@ -148,7 +147,6 @@ class CryptoKey {
 }
 const secrets = new WeakMap<CryptoKey, Uint8Array>();
 
-/** Digests and PBKDF2. The rest rejects as an algorithm a browser lacks does, so libraries use their own code. */
 const subtle = {
   async digest(hash: Algorithm, bytes: Bytes) {
     const name = algorithm(hash, HASHES);
