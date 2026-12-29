@@ -1,5 +1,6 @@
 //! The bus as the app itself, through LG's helper library, whose place on the bus goes by the app's id. In Developer
-//! Mode the names a player registers can be refused by services that take calls from this one.
+//! Mode the names a player registers can be refused by services that take calls from this one, and an app registers
+//! for its relaunches as itself.
 use crate::dl::{self, Ptr};
 use std::cell::UnsafeCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_ulong};
@@ -9,6 +10,8 @@ use std::sync::{Mutex, OnceLock};
 
 /// In Developer Mode, refused to the names the player registers on the bus.
 const POWER: &str = "luna://com.webos.service.tvpower/";
+/// Tells the app of its own launches, so only the app may call it.
+pub(super) const REGISTER_APP: &str = "luna://com.webos.service.applicationmanager/registerApp";
 
 type Reply = Box<dyn FnMut(&str) + Send>;
 
@@ -57,7 +60,7 @@ fn lib() -> Option<&'static Lib> {
 }
 
 pub(super) fn takes(uri: &str) -> bool {
-    uri.starts_with(POWER) && lib().is_some()
+    (uri.starts_with(POWER) || uri == REGISTER_APP) && lib().is_some()
 }
 
 pub(super) struct Subscription(Option<&'static Call>);

@@ -2,6 +2,8 @@
 //! `start.js` to run before it if there is one, and in `page.json` the address the page believes it has and the
 //! name of the port the app's messages arrive through.
 //!
+//! `appinfo.json` needs `"nativeLifeCycleInterfaceVersion": 2`, for the app to be told of relaunches and closing.
+//!
 //! In `start.js`, `__APPINFO__` stands for the app's `appinfo.json` and `__OS_INFO__` for what the TV says of its
 //! system, as objects. The port also takes these messages, as JSON:
 //! - `{"type":"exit"}` quits.
@@ -20,6 +22,8 @@
 //!   until `{"type":"crash-seen","at":…}`.
 //! - `{"type":"find-servers"}` is answered with `{"type":"find-servers","servers":[…]}`, the Jellyfin servers on the
 //!   local network as `{"id","name","address"}`.
+//! - `{"type":"links-ready"}` is answered with `{"type":"link","url":…}`, the `aiostreams://` link the app was opened
+//!   with as its `link` parameter, if any, and from then on each link it is relaunched with is sent the same way.
 #[cfg(target_os = "linux")]
 fn main() {
     run::main();
@@ -39,7 +43,8 @@ mod run {
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock, mpsc};
+    use std::time::Duration;
     use webos::luna::{self, Subscription};
     use webos::{Keyboard, Loopback, Runs, Tasks, Tv, VideoPlane, quit};
 
@@ -47,6 +52,7 @@ mod run {
     const DEVELOPER: &str = "/media/developer/temp";
     const TOAST: &str = "luna://com.webos.notification/createToast";
     const LOG_TAIL_LINES: usize = 80;
+    const REGISTERED_WITHIN: Duration = Duration::from_secs(1);
 
     type Started = Arc<OnceLock<Handle>>;
 
@@ -57,7 +63,57 @@ mod run {
         frame: Option<[f32; 4]>,
     }
 
+    #[derive(Default)]
+    struct Links {
+        pending: Option<String>,
+        asked: bool,
+    }
+
+    impl Links {
+        /// Keeps `link` if there is one, and gives up the one kept once the page has asked.
+        fn send(&mut self, link: Option<String>, page: &Started) {
+            if link.is_some() {
+                self.pending = link;
+            }
+            if self.asked
+                && page.get().is_some()
+                && let Some(url) = self.pending.take()
+            {
+                post(page, json!({ "type": "link", "url": url }));
+            }
+        }
+    }
+
+    // At the top when relaunched, under `parameters` when launched.
+    fn find_link(value: &Value) -> Option<String> {
+        value["link"]
+            .as_str()
+            .or_else(|| value["parameters"]["link"].as_str())
+            .filter(|link| link.starts_with("aiostreams://"))
+            .map(str::to_owned)
+    }
+
+    fn on_app_event(text: &str, links: &Mutex<Links>, page: &Started, raise: &impl Fn()) {
+        let reply = serde_json::from_str::<Value>(text).unwrap_or_default();
+        // Never the parameters themselves: a link may name the user's server.
+        log::info!(
+            "registerApp: event={} errorText={}",
+            reply["event"],
+            reply["errorText"]
+        );
+        match reply["event"].as_str() {
+            Some("relaunch") => {
+                raise();
+                let link = find_link(&reply["parameters"]);
+                links.lock().unwrap().send(link, page);
+            }
+            Some("close") => quit(),
+            _ => {}
+        }
+    }
+
     struct Host {
+        links: Arc<Mutex<Links>>,
         id: String,
         page: Started,
         keyboard: Keyboard,
@@ -239,6 +295,11 @@ mod run {
                 "video-bind" => self.bind_video(&message),
                 "player-frame" => self.frame_video(&message),
                 "loopback" => self.serve(&message),
+                "links-ready" => {
+                    let mut links = self.links.lock().unwrap();
+                    links.asked = true;
+                    links.send(None, &self.page);
+                }
                 "find-servers" => {
                     let page = self.page.clone();
                     // Not on `tasks`, whose turns the video window waits for.
@@ -329,6 +390,25 @@ mod run {
                 data.display()
             );
         }
+        webos::name_app(&id);
+        let started = Started::default();
+        let launched_with = std::env::args()
+            .nth(1)
+            .and_then(|parameters| serde_json::from_str::<Value>(&parameters).ok());
+        let links = Arc::new(Mutex::new(Links {
+            pending: launched_with.as_ref().and_then(find_link),
+            asked: false,
+        }));
+        // What a native app's role lets it take on the bus, the second while the hub still holds the first
+        // for a process that died.
+        let bus_names = vec![
+            format!("com.webos.media.client.{id}"),
+            format!("com.webos.media.client.{id}.{}", std::process::id()),
+        ];
+        let raiser = Arc::new(OnceLock::<Box<dyn Fn() + Send + Sync>>::new());
+        let (on_event, raise) = (started.clone(), raiser.clone());
+        let pending = Arc::clone(&links);
+        let (answered, first_answer) = mpsc::channel();
         let tv = match Tv::open(&id) {
             Ok(tv) => tv,
             Err(e) => {
@@ -336,6 +416,22 @@ mod run {
                 return;
             }
         };
+        let _ = raiser.set(Box::new(tv.raiser()));
+        // After SDL, which registers too: the TV sends relaunches to the last one.
+        let registered = luna::register_app(&bus_names, move |text| {
+            let _ = answered.send(());
+            let raise = || {
+                if let Some(raise) = raise.get() {
+                    raise();
+                }
+            };
+            on_app_event(text, &pending, &on_event, &raise);
+        });
+        if let Err(error) = registered {
+            log::warn!("registerApp: {error}");
+        } else if first_answer.recv_timeout(REGISTERED_WITHIN).is_err() {
+            log::warn!("registerApp: no answer yet");
+        }
         let size = tv.size();
         let scale = size.1 as f32 / 720.0;
         let language = std::env::var("LANG").unwrap_or_default();
@@ -346,9 +442,9 @@ mod run {
                 "__OS_INFO__",
                 &object(&fs::read_to_string(OS_INFO).unwrap_or_default()).to_string(),
             );
-        let started = Started::default();
         let video = Arc::default();
         let host = Host {
+            links: Arc::clone(&links),
             id: id.clone(),
             page: started.clone(),
             keyboard: tv.keyboard(),
@@ -357,12 +453,7 @@ mod run {
             placing: Arc::default(),
             screen: size,
             scale,
-            // What a native app's role lets it take on the bus, the second while the hub still holds the first
-            // for a process that died.
-            bus_names: vec![
-                format!("com.webos.media.client.{id}"),
-                format!("com.webos.media.client.{id}.{}", std::process::id()),
-            ],
+            bus_names: bus_names.clone(),
             subscriptions: Mutex::default(),
             loopback: Mutex::default(),
             log,
@@ -393,6 +484,8 @@ mod run {
             flags: String::new(),
         });
         let _ = started.set(page.clone());
+        // The page may have asked before there was a handle to answer through.
+        links.lock().unwrap().send(None, &started);
         tv.run(&page, shape);
         runs.end();
         let stopped = page.stop_and_wait();
@@ -404,5 +497,29 @@ mod run {
             std::mem::forget(tv);
         }
         luna::close();
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn keeps_a_link_until_there_is_a_page() {
+            let mut links = Links {
+                pending: Some("aiostreams://a".into()),
+                asked: true,
+            };
+            links.send(None, &Started::default());
+            assert!(links.pending.is_some());
+        }
+
+        #[test]
+        fn reads_the_link_parameter() {
+            let link = Some("aiostreams://a".to_string());
+            assert_eq!(find_link(&json!({ "link": "aiostreams://a" })), link);
+            let launch = json!({ "parameters": { "link": "aiostreams://a" } });
+            assert_eq!(find_link(&launch), link);
+            assert_eq!(find_link(&json!({ "link": "https://a" })), None);
+        }
     }
 }

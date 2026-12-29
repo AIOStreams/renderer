@@ -43,8 +43,12 @@ pub struct Tv {
     is_lgs_sdl: bool,
 }
 
+// An event pushed before SDL is up is lost.
+static IS_QUITTING: AtomicBool = AtomicBool::new(false);
+
 /// Ends `Tv::run`, from any thread.
 pub fn quit() {
+    IS_QUITTING.store(true, Ordering::Relaxed);
     unsafe { sdl::SDL_PushEvent(&mut sdl::Event::new(sdl::QUIT)) };
 }
 
@@ -87,19 +91,23 @@ fn hint(name: &CStr, value: &CStr) {
     unsafe { sdl::SDL_SetHint(name.as_ptr(), value.as_ptr()) };
 }
 
+/// Names the process to the TV. Before anything talks to it, and before any thread starts.
+pub fn name_app(app_id: &str) {
+    // SDL-webOS registers the window by the app's id. The TV shows no window without it.
+    for (name, value) in [
+        ("APPID", app_id),
+        ("LS2_APPID", app_id),
+        ("SDL_VIDEODRIVER", "wayland"),
+    ] {
+        if std::env::var_os(name).is_none() {
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+}
+
 impl Tv {
     /// On the thread that will run it.
     pub fn open(app_id: &str) -> Result<Self, String> {
-        // SDL-webOS registers the window by the app's id. The TV shows no window without it.
-        for (name, value) in [
-            ("APPID", app_id),
-            ("LS2_APPID", app_id),
-            ("SDL_VIDEODRIVER", "wayland"),
-        ] {
-            if std::env::var_os(name).is_none() {
-                unsafe { std::env::set_var(name, value) };
-            }
-        }
         hint(c"SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", c"true");
         hint(c"SDL_WEBOS_CURSOR_SLEEP_TIME", c"5000");
         let title = CString::new(app_id).map_err(|e| e.to_string())?;
@@ -174,6 +182,12 @@ impl Tv {
         self.tasks.clone()
     }
 
+    /// Brings the window to the front, from any thread.
+    pub fn raiser(&self) -> impl Fn() + Send + Sync + 'static {
+        let (window, tasks) = (self.window as usize, self.tasks.clone());
+        move || tasks.run(move || unsafe { sdl::SDL_RaiseWindow(window as sdl::Window) })
+    }
+
     pub fn pointer(&self) -> Pointer {
         Pointer::Fine
     }
@@ -189,7 +203,7 @@ impl Tv {
         let mut cursor = Cursor::new();
         let mut event = sdl::Event::new(0);
         let has_keyboard = unsafe { sdl::SDL_HasScreenKeyboardSupport() != 0 };
-        loop {
+        while !IS_QUITTING.load(Ordering::Relaxed) {
             // LG puts its keyboard away on Back without an event and with text input left on, so while typing
             // the keyboard itself is watched.
             let is_typing = has_keyboard && self.is_typing.load(Ordering::Relaxed);
