@@ -93,17 +93,68 @@ export function showCanvases(): void {
   }
 }
 
-/** Part of some pixels, at another size by taking the nearest. */
-function take(from: ImageData, x: number, y: number, width: number, height: number, toWidth = width, toHeight = height): ImageData {
-  const to = new ImageData(toWidth, toHeight);
-  const copy = (fromX: number, fromY: number, count: number, at: number) => {
-    const start = (fromY * from.width + fromX) * 4;
-    to.data.set(from.data.subarray(start, start + count * 4), at * 4);
-  };
-  for (let row = 0; row < toHeight; row++) {
-    const fromRow = Math.floor(y + (row * height) / toHeight);
-    if (width === toWidth) copy(x, fromRow, width, row * toWidth);
-    else for (let i = 0; i < toWidth; i++) copy(Math.floor(x + (i * width) / toWidth), fromRow, 1, row * toWidth + i);
+/** Part of some pixels, clear where it lies outside them. */
+function take(from: ImageData, x: number, y: number, width: number, height: number): ImageData {
+  const to = new ImageData(width, height);
+  put(to, from, -x, -y);
+  return to;
+}
+
+function put(to: ImageData, from: ImageData, x: number, y: number): void {
+  const left = Math.max(0, -x);
+  const count = Math.min(from.width, to.width - x) - left;
+  if (count <= 0) return;
+  for (let row = Math.max(0, -y); row < Math.min(from.height, to.height - y); row++) {
+    const start = (row * from.width + left) * 4;
+    to.data.set(from.data.subarray(start, start + count * 4), ((y + row) * to.width + x + left) * 4);
+  }
+}
+
+function blends(from: number, to: number, smooth: boolean): { first: number; weights: number[] }[] {
+  const step = from / to;
+  const reach = Math.max(1, step);
+  return Array.from({ length: to }, (_, i) => {
+    if (!smooth) return { first: Math.floor((i + 0.5) * step), weights: [1] };
+    const centre = (i + 0.5) * step - 0.5;
+    const first = Math.max(0, Math.floor(centre - reach) + 1);
+    const last = Math.min(from - 1, Math.ceil(centre + reach) - 1);
+    const weights = Array.from({ length: last - first + 1 }, (_, k) => reach - Math.abs(first + k - centre));
+    const sum = weights.reduce((a, b) => a + b, 0);
+    return { first, weights: weights.map((w) => w / sum) };
+  });
+}
+
+/** Colours count by their opacity, so clear pixels don't darken the edges. */
+function resize(from: ImageData, width: number, height: number, smooth: boolean): ImageData {
+  if (width === from.width && height === from.height) return from;
+  const across = blends(from.width, width, smooth);
+  const rows = new Float32Array(width * from.height * 4);
+  for (let y = 0, at = 0; y < from.height; y++)
+    for (const { first, weights } of across) {
+      let p = (y * from.width + first) * 4;
+      for (const weight of weights) {
+        const alpha = from.data[p + 3] * weight;
+        if (alpha) for (let c = 0; c < 3; c++) rows[at + c] += from.data[p + c] * alpha;
+        rows[at + 3] += alpha;
+        p += 4;
+      }
+      at += 4;
+    }
+  const to = new ImageData(width, height);
+  const sums = new Float32Array(width * 4);
+  for (const [y, { first, weights }] of blends(from.height, height, smooth).entries()) {
+    sums.fill(0);
+    for (const [k, weight] of weights.entries()) {
+      const row = (first + k) * width * 4;
+      for (let i = 0; i < sums.length; i++) sums[i] += rows[row + i] * weight;
+    }
+    for (let i = 0; i < sums.length; i += 4) {
+      const alpha = sums[i + 3];
+      if (!alpha) continue;
+      const at = y * width * 4 + i;
+      for (let c = 0; c < 3; c++) to.data[at + c] = sums[i + c] / alpha;
+      to.data[at + 3] = alpha;
+    }
   }
   return to;
 }
@@ -134,28 +185,28 @@ export class CanvasRenderingContext2D {
     return take(pixelsOf(this.canvas), x, y, width, height);
   }
   putImageData(from: ImageData, x: number, y: number) {
-    const to = pixelsOf(this.canvas);
-    const width = Math.min(from.width, to.width - x);
-    for (let row = 0; row < Math.min(from.height, to.height - y); row++) {
-      const start = row * from.width * 4;
-      to.data.set(from.data.subarray(start, start + width * 4), ((y + row) * to.width + x) * 4);
-    }
+    put(pixelsOf(this.canvas), from, Math.trunc(x), Math.trunc(y));
     noteDrawn(this.canvas);
   }
   clearRect(x: number, y: number, width: number, height: number) {
-    this.putImageData(new ImageData(width, height), x, y);
+    this.putImageData(new ImageData(Math.round(width), Math.round(height)), Math.round(x), Math.round(y));
   }
   drawImage(source: ImageBitmap | HTMLCanvasElement, ...args: number[]) {
     const { width, height } = source;
     const whole = [0, 0, width, height];
-    const [x, y, partWidth, partHeight, toX, toY, toWidth = width, toHeight = height] = args.length > 4 ? args : [...whole, ...args];
+    const sides = args.length > 4 ? args : [...whole, ...args];
+    // To whole pixels, as nothing here draws a part of one.
+    const [x, y, partWidth, partHeight, toX, toY, toWidth = width, toHeight = height] = sides.map(Math.round);
+    if (toWidth < 1 || toHeight < 1 || partWidth < 1 || partHeight < 1) return;
     if (source instanceof ImageBitmap && source.id) {
       const rgba = host.readBitmap(source.id, x, y, partWidth, partHeight, toWidth, toHeight);
       if (rgba) this.putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer as ArrayBuffer), toWidth), toX, toY);
       return;
     }
     const pixels = source instanceof ImageBitmap ? source.pixels : pixelsOf(source);
-    if (pixels) this.putImageData(take(pixels, x, y, partWidth, partHeight, toWidth, toHeight), toX, toY);
+    if (!pixels) return;
+    const part = resize(take(pixels, x, y, partWidth, partHeight), toWidth, toHeight, this.imageSmoothingEnabled);
+    this.putImageData(part, toX, toY);
   }
 }
 
