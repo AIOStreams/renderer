@@ -82,7 +82,6 @@ struct Face {
     /// Whether it may have glyphs made of layers of gradients.
     is_layered: bool,
     /// Whether its glyphs are pictures in an `sbix` table.
-    #[cfg(target_vendor = "apple")]
     has_pictures: bool,
 }
 
@@ -270,7 +269,6 @@ impl Atlas {
                 is_layered: parsed
                     .as_ref()
                     .is_some_and(|f| f.colr().is_ok_and(|c| c.version() > 0)),
-                #[cfg(target_vendor = "apple")]
                 has_pictures: parsed.is_some_and(|f| {
                     let sbix = skrifa::raw::types::Tag::new(b"sbix");
                     f.table_data(sbix).is_some()
@@ -316,7 +314,14 @@ impl Atlas {
             if image.content != Content::Color {
                 return self.place(image.placement, &image.data).map(Drawn::Mask);
             }
-            let placement = image.placement;
+            let mut placement = image.placement;
+            if face.has_pictures
+                && matches!(image.source, Source::ColorBitmap(_))
+                && let Some((x, y)) = outline_corner(data, index, glyph, size)
+            {
+                placement.left += x;
+                placement.top += y;
+            }
             Some(Drawn::Color(ColorGlyph {
                 picture: image.data.into(),
                 width: placement.width,
@@ -473,6 +478,16 @@ impl Atlas {
         self.paths.insert(key, entry);
         entry
     }
+}
+
+/// The lower left corner, which `sbix` pictures are placed from and swash ignores.
+fn outline_corner(data: &[u8], index: u32, glyph: u32, size: f32) -> Option<(i32, i32)> {
+    let font = skrifa::FontRef::from_index(data, index).ok()?;
+    let units = font.head().ok()?.units_per_em();
+    let (loca, glyf) = (font.loca(None).ok()?, font.glyf().ok()?);
+    let outline = loca.get(glyph.into(), &glyf)?.into_glyph()?;
+    let scaled = |v: i16| (v as f32 * size / units as f32).round() as i32;
+    Some((scaled(outline.x_min()), scaled(outline.y_min())))
 }
 
 pub(crate) fn points_of(el: &PathEl) -> ([Point; 3], usize) {
