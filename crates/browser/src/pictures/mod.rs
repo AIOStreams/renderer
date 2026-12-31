@@ -1,5 +1,6 @@
 mod copies;
 mod decode;
+mod freshness;
 
 use crate::net::{Client, Order, Pool, Request};
 use crate::threads::PICTURES;
@@ -7,9 +8,10 @@ use crate::trace::section;
 use copies::Copies;
 use decode::{decode, fit};
 use document::Picture;
+use freshness::Freshness;
 use image::{DynamicImage, ImageReader, RgbaImage};
 use paint::{Blur, Pixels};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,7 @@ const UNUSED_BUDGET: usize = 32 << 20;
 /// Past this, a downloaded file is worth decoding once more to store it smaller.
 const LARGE_FILE: usize = 600 << 10;
 const FOLDER: &str = "pictures";
+const FRESHNESS: &str = "http";
 
 /// A picture the page can show, by the name the renderer has for it.
 pub struct Loaded {
@@ -52,6 +55,8 @@ struct Store {
     next_key: u64,
     /// What has been decoded and not drawn since, the oldest first: its key, blur and bytes.
     unused: VecDeque<(u64, u64, usize)>,
+    /// Those the page has been given, which the document reads itself.
+    svgs: HashSet<String>,
 }
 
 impl Store {
@@ -87,6 +92,27 @@ impl Store {
         };
         self.entries.insert(self.next_key, entry);
     }
+
+    fn forget(&mut self, name: &str) {
+        self.svgs.remove(name);
+        if let Some(key) = self.keys.remove(name) {
+            self.entries.remove(&key);
+            self.unused.retain(|one| one.0 != key);
+        }
+    }
+
+    fn loaded(&self) -> HashSet<String> {
+        let names = self.keys.keys().chain(&self.svgs);
+        names
+            .filter_map(|name| Some(base_of(name.strip_prefix(FOLDER)?).to_string()))
+            .collect()
+    }
+}
+
+struct Kept {
+    file: Vec<u8>,
+    name: String,
+    freshness: Freshness,
 }
 
 /// Pictures live on disk. One is decoded when it is first drawn, at the size it is drawn at, and again
@@ -142,16 +168,36 @@ impl Pictures {
         }
     }
 
-    /// Fetches a picture unless it is on disk.
+    /// Fetches a picture unless a fresh one is on disk.
     pub fn fetch(&self, url: String, done: impl FnOnce(Option<Loaded>) + Send + 'static) {
         let this = self.clone();
         self.files.run(move || {
             let name = name_for(&url);
-            if let Some((file, name)) = this.kept(&name) {
-                return done(this.know(name, &file));
+            match this.kept(&name) {
+                Some(kept) if kept.freshness.is_fresh() => done(this.know(kept.name, &kept.file)),
+                kept => {
+                    let again = this.clone();
+                    this.fetches
+                        .run(move || done(again.download(url, name, kept)));
+                }
             }
-            let again = this.clone();
-            this.fetches.run(move || done(again.download(url, name)));
+        });
+    }
+
+    /// Deletes what is on disk. What this run has loaded stays to be decoded from, and is fetched
+    /// anew when next asked for.
+    pub fn clear(&self) {
+        let loaded = self.store.lock().unwrap().loaded();
+        let folder = self.cache.join(FOLDER);
+        self.files.run(move || {
+            for file in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let name = file.file_name();
+                let name = name.to_string_lossy();
+                let is_freshness = name.ends_with(&format!(".{FRESHNESS}"));
+                if is_freshness || !loaded.contains(base_of(&name)) {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
         });
     }
 
@@ -163,26 +209,71 @@ impl Pictures {
         });
     }
 
-    fn kept(&self, name: &str) -> Option<(Vec<u8>, String)> {
-        [name.to_string(), format!("{name}.svg")]
+    fn kept(&self, name: &str) -> Option<Kept> {
+        let (file, stored) = [name.to_string(), format!("{name}.svg")]
             .into_iter()
-            .find_map(|name| Some((std::fs::read(self.cache.join(&name)).ok()?, name)))
+            .find_map(|stored| Some((std::fs::read(self.cache.join(&stored)).ok()?, stored)))?;
+        Some(Kept {
+            file,
+            name: stored,
+            freshness: Freshness::read(&self.freshness_of(name)),
+        })
     }
 
-    fn download(&self, url: String, name: String) -> Option<Loaded> {
+    fn freshness_of(&self, name: &str) -> PathBuf {
+        self.cache.join(format!("{name}.{FRESHNESS}"))
+    }
+
+    fn download(&self, url: String, name: String, kept: Option<Kept>) -> Option<Loaded> {
+        let conditions = kept.as_ref().map(|k| k.freshness.conditions());
         let answer = section(c"download", || {
             self.client.send(&Request {
                 method: "GET".into(),
                 url,
-                headers: "accept: image/webp,image/png,image/jpeg,*/*;q=0.5\n".into(),
+                headers: format!(
+                    "accept: image/webp,image/png,image/jpeg,*/*;q=0.5\n{}",
+                    conditions.unwrap_or_default()
+                ),
                 body: Vec::new(),
             })
         });
-        let answer = answer
-            .ok()
-            .filter(|r| r.status == 200 && !r.body.is_empty())?;
-        let (file, name) = self.write(name, answer.body)?;
-        self.know(name, &file)
+        match (answer, kept) {
+            (Ok(answer), Some(kept)) if answer.status == 304 => {
+                Freshness::of(&answer.headers, Some(kept.freshness))
+                    .write(&self.freshness_of(&name));
+                self.know(kept.name, &kept.file)
+            }
+            (Ok(answer), kept) if answer.status == 200 && !answer.body.is_empty() => {
+                if kept.is_some() {
+                    self.delete(&name);
+                }
+                let (file, stored) = self.write(name.clone(), answer.body)?;
+                Freshness::of(&answer.headers, None).write(&self.freshness_of(&name));
+                self.know(stored, &file)
+            }
+            // Offline, what was kept still shows.
+            (_, kept) => kept.and_then(|kept| self.know(kept.name, &kept.file)),
+        }
+    }
+
+    /// Its copies at other sizes go too, or they would be drawn in its place.
+    fn delete(&self, name: &str) {
+        let mut store = self.store.lock().unwrap();
+        store.forget(name);
+        store.forget(&format!("{name}.svg"));
+        drop(store);
+        let Some(base) = name.strip_prefix(FOLDER).map(base_of) else {
+            return;
+        };
+        for file in std::fs::read_dir(self.cache.join(FOLDER))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if base_of(&file.file_name().to_string_lossy()) == base {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
     }
 
     /// Takes a file the page has.
@@ -209,6 +300,7 @@ impl Pictures {
 
     fn know(&self, name: String, file: &[u8]) -> Option<Loaded> {
         let (width, height) = if name.ends_with(".svg") {
+            self.store.lock().unwrap().svgs.insert(name.clone());
             // What a browser gives one that doesn't say.
             (300, 150)
         } else {
@@ -344,6 +436,11 @@ impl paint::Pictures for Pictures {
         self.decode_soon(key, &name, size, blur, || ());
         None
     }
+}
+
+fn base_of(name: &str) -> &str {
+    let name = name.trim_start_matches('/');
+    name.split('.').next().unwrap_or(name)
 }
 
 fn size_of_file(file: &[u8]) -> Option<(u32, u32)> {

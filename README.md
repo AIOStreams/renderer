@@ -90,7 +90,7 @@ What it lacks:
 - Workers, modules, WebAssembly, frames, and audio or video elements
 - Shadow roots, text selection outside fields, and accessibility
 
-`console` messages and errors go to the log.
+`console` messages and errors go to the log. `renderer.clearPictures()` deletes the pictures kept on disk.
 
 ## How it works
 
@@ -100,7 +100,7 @@ Another thread draws the last recording, and draws it again for every refresh of
 
 The page's tree is kept twice. `dom/` has the nodes scripts see, and each node in the document has a copy, by number, that Blitz lays out. Changes go straight to the copy. Reading a size brings the layout up to date and answers through a shared array of numbers, as making an object for each answer would cost more than the answer.
 
-Pictures never enter JavaScript. The page has their names and sizes, and one is decoded when it is first drawn, at the size it is drawn at.
+Pictures never enter JavaScript. The page has their names and sizes, and one is decoded when it is first drawn, at the size it is drawn at. Their files are kept on disk for as long as their server's `Cache-Control` says, a day when it doesn't, and then asked about again with their `ETag` or `Last-Modified`.
 
 Everything becomes quads in a few draw calls, with rounded corners, borders, shadows, clips and fading edges computed in the shader. What covers much of the screen gets a program with only what it needs. Slow TVs have the least bandwidth for offscreen buffers, so few things use them: what shows through an element with a `backdrop-filter`, masks that are more than a gradient, content that turns or fades as one, and a picture whose new blur is still being decoded. They are drawn before the screen is, and kept for as long as nothing in them changes.
 

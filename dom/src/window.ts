@@ -315,6 +315,7 @@ export function setUpWindow(userAgent: string, language: string): void {
     close: ignore,
     focus: ignore,
     alert: ignore,
+    renderer: { clearPictures: () => host.clearPictures() },
   };
   for (const [name, value] of Object.entries(all)) define(name, value);
   for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent'] as const) define(name, EventTarget.prototype[name]);
