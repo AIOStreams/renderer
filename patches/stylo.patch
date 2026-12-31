@@ -270,12 +270,11 @@ diff --git a/style/matching.rs b/style/matching.rs
 index 1d255ea..a80e89a 100644
 --- a/style/matching.rs
 +++ b/style/matching.rs
-@@ -685,6 +685,32 @@ trait PrivateMatchMethods: TElement {
+@@ -685,6 +685,31 @@ trait PrivateMatchMethods: TElement {
              .remove(&key)
              .unwrap_or_default();
  
-+        // The before-change style has animations as they are now, but the old style still has what those
-+        // that have ended since set, as of whenever it was last resolved.
++        // The old style still has what animations that have ended since set.
 +        let mut before_change = None;
 +        if might_need_transitions_update {
 +            let now = shared_context.current_time_for_animations;
