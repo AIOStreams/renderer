@@ -115,7 +115,6 @@ impl Client {
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(60)))
             .max_idle_connections_per_host(6);
-        // The system's trust, so a server signed by a CA the person installed works.
         #[cfg(target_vendor = "apple")]
         let config = config.tls_config(
             ureq::tls::TlsConfig::builder()

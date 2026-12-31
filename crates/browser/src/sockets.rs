@@ -66,7 +66,6 @@ impl Sockets {
     }
 }
 
-/// The system's trust, as `net::Client` has.
 #[cfg(target_vendor = "apple")]
 fn trust() -> Option<Connector> {
     use rustls_platform_verifier::ConfigVerifierExt;
