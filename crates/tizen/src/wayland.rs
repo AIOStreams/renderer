@@ -136,7 +136,16 @@ impl Wayland {
                     window_new,
                     ..
                 } => window_new(display, null_mut(), 0, 0, w, h),
-                Calls::Wl { window_new, .. } => window_new(null_mut(), 0, 0, w, h, EGL_WINDOW),
+                Calls::Wl {
+                    window_new,
+                    surface_create,
+                    ..
+                } => {
+                    let window = window_new(null_mut(), 0, 0, w, h, EGL_WINDOW);
+                    // Its alpha is set on a surface it only makes when asked.
+                    surface_create(window);
+                    window
+                }
             }
         }
     }
