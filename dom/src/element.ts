@@ -93,7 +93,12 @@ export class Element extends ParentNode {
     const names = [...this.attributeMap.keys()];
     return this.#style?.length ? [...names, 'style'] : names;
   }
+  /** An HTML element's are lowercase, whatever case a script sets. */
+  #nameOf(name: string) {
+    return this.#namespaceURI === HTML ? name.toLowerCase() : name;
+  }
   getAttribute(name: string): string | null {
+    name = this.#nameOf(name);
     if (name === 'style') return this.#style?.length ? this.#style.cssText : null;
     return this.attributeMap.get(name) ?? null;
   }
@@ -104,11 +109,13 @@ export class Element extends ParentNode {
     return this.getAttributeNames().length > 0;
   }
   setAttribute(name: string, value: unknown) {
+    name = this.#nameOf(name);
     const text = String(value);
     if (name === 'style') return void (this.style.cssText = text);
     this.#changeAttribute(name, text);
   }
   removeAttribute(name: string) {
+    name = this.#nameOf(name);
     if (name === 'style') return void (this.style.cssText = '');
     if (this.attributeMap.has(name)) this.#changeAttribute(name, null);
   }
