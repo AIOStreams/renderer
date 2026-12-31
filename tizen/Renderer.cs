@@ -51,7 +51,7 @@ namespace Renderer.Tizen
             new[] { "libwayland-egl.so.1", "libwayland-egl.so" },
             new[] { "libecore.so.1", "libecore.so" },
             new[] { "libecore_input.so.1", "libecore_input.so" },
-            new[] { "libecore_wl2.so.1", "libecore_wl2.so" },
+            new[] { "libecore_wl2.so.1", "libecore_wl2.so", "libecore_wayland.so.1", "libecore_wayland.so" },
             new[] { "libdlog.so.0", "libdlog.so" },
         };
 
