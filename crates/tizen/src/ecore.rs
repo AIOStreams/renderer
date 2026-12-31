@@ -17,37 +17,6 @@ pub struct EventKey {
 
 pub type Handler = unsafe extern "C" fn(data: Ptr, kind: c_int, event: Ptr) -> u8;
 
-#[link(name = "ecore_wl2")]
-unsafe extern "C" {
-    pub fn ecore_wl2_init() -> c_int;
-    pub fn ecore_wl2_shutdown() -> c_int;
-    pub fn ecore_wl2_display_connect(name: *const c_char) -> Ptr;
-    pub fn ecore_wl2_display_disconnect(display: Ptr);
-    pub fn ecore_wl2_display_get(display: Ptr) -> Ptr;
-    pub fn ecore_wl2_display_screen_size_get(display: Ptr, w: *mut c_int, h: *mut c_int);
-    pub fn ecore_wl2_window_new(
-        display: Ptr,
-        parent: Ptr,
-        x: c_int,
-        y: c_int,
-        w: c_int,
-        h: c_int,
-    ) -> Ptr;
-    pub fn ecore_wl2_window_id_get(window: Ptr) -> c_int;
-    pub fn ecore_wl2_window_surface_get(window: Ptr) -> Ptr;
-    pub fn ecore_wl2_window_alpha_set(window: Ptr, alpha: u8);
-    pub fn ecore_wl2_window_show(window: Ptr);
-    pub fn ecore_wl2_window_free(window: Ptr);
-    pub fn ecore_wl2_window_keygrab_set(
-        window: Ptr,
-        key: *const c_char,
-        modifiers: c_int,
-        not_modifiers: c_int,
-        priority: c_int,
-        mode: c_int,
-    ) -> u8;
-}
-
 #[link(name = "ecore_input")]
 unsafe extern "C" {
     pub static ECORE_EVENT_KEY_DOWN: c_int;

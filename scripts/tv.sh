@@ -30,7 +30,7 @@ chmod +x "$tools/cc" "$tools/ar"
 # The TV's own libraries, empty, so that the library names none of them: the host loads them for everyone
 # first, by whichever name each TV gives them.
 mkdir -p "$tools/lib"
-for name in dlog ecore ecore_input ecore_wl2 EGL wayland-egl; do
+for name in dlog ecore ecore_input EGL wayland-egl; do
   "$tools/cc" -shared -x c /dev/null -o "$tools/lib/lib$name.so"
 done
 # Stubs under the soname of the TV's own SDL2, which the LG program runs with.
