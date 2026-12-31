@@ -136,6 +136,19 @@ pub fn open(names: &[String]) -> Result<&'static Bus, &'static str> {
         .map_err(String::as_str)
 }
 
+/// The app's own registration, which needs the player's bus only where there is no helper library.
+pub fn register_app(
+    names: &[String],
+    reply: impl FnMut(&str) + Send + 'static,
+) -> Result<(), &'static str> {
+    if app::takes(app::REGISTER_APP) {
+        app::subscribe(app::REGISTER_APP, "{}", reply);
+    } else {
+        open(names)?.subscribe(app::REGISTER_APP, "{}", reply);
+    }
+    Ok(())
+}
+
 pub fn close() {
     let Some(Ok(bus)) = BUS.get() else {
         return;

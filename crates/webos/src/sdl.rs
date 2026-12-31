@@ -147,6 +147,7 @@ unsafe extern "C" {
         flags: u32,
     ) -> Window;
     pub fn SDL_DestroyWindow(window: Window);
+    pub fn SDL_RaiseWindow(window: Window);
     pub fn SDL_GL_CreateContext(window: Window) -> Context;
     pub fn SDL_GL_DeleteContext(context: Context);
     pub fn SDL_GL_MakeCurrent(window: Window, context: Context) -> c_int;
