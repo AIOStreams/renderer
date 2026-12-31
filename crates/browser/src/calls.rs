@@ -145,6 +145,7 @@ pub const ALL: &[(&str, Handler)] = &[
     ("fetch", fetch),
     ("loadPicture", load_picture),
     ("preparePicture", prepare_picture),
+    ("clearPictures", |p, _| p.pictures.clear()),
     ("openBitmap", open_bitmap),
     ("readBitmap", read_bitmap),
     ("closeBitmap", |p, c| drop(p.bitmaps.remove(&c.node(0)))),
