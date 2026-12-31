@@ -100,7 +100,6 @@ function take(from: ImageData, x: number, y: number, width: number, height: numb
   return to;
 }
 
-/** Copies what fits. */
 function put(to: ImageData, from: ImageData, x: number, y: number): void {
   const left = Math.max(0, -x);
   const count = Math.min(from.width, to.width - x) - left;
@@ -111,7 +110,6 @@ function put(to: ImageData, from: ImageData, x: number, y: number): void {
   }
 }
 
-/** What each pixel along a side takes in of a side of another length: its nearest, or a blend of those it covers. */
 function blends(from: number, to: number, smooth: boolean): { first: number; weights: number[] }[] {
   const step = from / to;
   const reach = Math.max(1, step);
