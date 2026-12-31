@@ -171,6 +171,7 @@ internal class FieldConnection(
     override fun setComposingRegion(start: Int, end: Int): Boolean {
         val copy = editable ?: return false
         val (from, to) = minOf(start, end).coerceIn(0, copy.length) to maxOf(start, end).coerceIn(0, copy.length)
+        if (from == to) return finishComposingText()
         val caret = Selection.getSelectionEnd(copy)
         super.setComposingRegion(from, to)
         send(SELECT, from, to)
